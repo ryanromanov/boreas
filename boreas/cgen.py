@@ -696,7 +696,7 @@ class Compiler:
                 self.multi_types(f)                      # (refuses what it cannot handle)
             elif f.ret is not None:
                 rt = self.param_type(f.ret)
-                if rt is None or (rt.rank != 0 and (rt.kind not in CKINDS or rt.optional or not isinstance(f.ret, str))):
+                if rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
                     self.refuse(f"function '{f.name}' returns {f.ret if isinstance(f.ret, str) else str(f.ret) if isinstance(f.ret, (MapType, SetType)) else 'several values'}")
             for typ, name, intent in f.params:
                 pt = self.param_type(typ)
@@ -1972,6 +1972,8 @@ class Compiler:
             items = e.items if kind is ArrayLit else [x for row in e.rows for x in row]
             if kind is ArrayLit and any(isinstance(x, Gen) or (self.types.get(id(x)) is not None and self.types[id(x)].rank == 1) for x in items):
                 self.check_dynamic_literal(e)
+            elif kind is ArrayLit and self.text_literal(e):
+                pass
             elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
                      or isinstance(x, Gen) for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
@@ -2115,6 +2117,12 @@ class Compiler:
             self.refuse("cmplx() of two values that are not real numbers", e)
         if len(ts) == 1 and ts[0].kind not in ("int", "int32", "real", "real32", "complex"):
             self.refuse("cmplx() of something that is not a number", e)
+
+    def text_literal(self, e):
+        """`["a", name, first + "!"]`: at least one item, every one a single text that is certainly there."""
+        t = self.types.get(id(e))
+        return bool(e.items) and t is not None and t.kind == "string" and t.rank == 1 and all(
+            (x := self.types.get(id(item))) is not None and x.kind == "string" and x.rank == 0 and not x.optional for item in e.items)
 
     def check_dynamic_literal(self, e):
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
@@ -2791,6 +2799,12 @@ class Compiler:
             return V(Type("record", 1, False, name), res)
         if isinstance(e, ArrayLit) and any(isinstance(x, Gen) or self.types[id(x)].rank == 1 for x in e.items):
             return self.dynamic_literal(e, kind)
+        if kind == "string":
+            res = self.tmp_array(kind, 1)
+            self.emit(f"rt_alloc_string(&{res}, 1, {len(e.items)}, 1, 1, {self.line});")
+            for n, x in enumerate(e.items):               # each copied at once: a later item may change what it came from
+                self.emit(f"rt_str_set(&{res}.data[{n}], {self.scalar(x, kind)}, {self.line});")
+            return V(Type(kind, 1), res)
         if isinstance(e, ArrayLit):
             items, rows, cols = e.items, len(e.items), 1
         else:
