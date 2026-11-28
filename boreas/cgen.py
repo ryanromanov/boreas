@@ -994,6 +994,8 @@ class Compiler:
                 elif isrec(t) and s.init is not None:
                     self.same_record(s.init, s.type, s, t.rank)
                 elif s.init is not None and self.is_optional_value(s.init):
+                    if t.rank > 0:
+                        self.refuse("an array given a value that may be absent", s)
                     self.check_store(s.init, t, s)
             elif kind is Assign:
                 self.check_assign(s, fixed, body, f)
@@ -1227,6 +1229,8 @@ class Compiler:
         if tt is not None and (tt.optional or self.is_optional_value(s.value)):
             if isinstance(root, Apply):
                 self.refuse("a subscript on an optional value", s)
+            if tt.rank > 0 and not tt.optional:
+                self.refuse("an array given a value that may be absent", s)
             self.check_store(s.value, tt, s)
         elif isrec(tt):
             if isinstance(root, Apply):
@@ -1948,6 +1952,9 @@ class Compiler:
                     self.refuse(f"a record with the operator '{e.op}'", e)
             kinds = {self.types[id(x)].kind if self.types.get(id(x)) is not None else None
                      for x in ((e.operand,) if kind is Unary else (e.left, e.right))}
+            if any((x_t := self.types.get(id(x))) is not None and x_t.kind == "string" and x_t.rank > 0
+                   for x in ((e.operand,) if kind is Unary else (e.left, e.right))):
+                self.refuse(f"an array of texts with the operator '{e.op}'", e)
             if "string" in kinds:                       # text: joined with +, compared; anything else is the checker's error
                 ok = kind is Binary and e.op in ("+", "==", "/=", "<", "<=", ">", ">=", "??") and (kinds == {"string"} or (e.op in ("==", "/=", "??") and kinds <= {"string", "null"}))
                 if not ok:
@@ -4022,7 +4029,10 @@ class Compiler:
         """Store the array value `src` in the array variable `dst`, element by element (shapes already agree)."""
         k = self.loop_var()
         x = self.narrow(self.elem(src, k), src.t.kind, dst_kind, line, what)
-        self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {dst}.data[{k}] = {x};")
+        if dst_kind == "string":                                   # each element owns its text
+            self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) rt_str_set(&{dst}.data[{k}], {x}, {line});")
+        else:
+            self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {dst}.data[{k}] = {x};")
 
     def fill_records(self, dst, src, name):
         k = self.loop_var()
@@ -4252,7 +4262,10 @@ class Compiler:
             if v.t.rank == 0:                                           # one value in every element
                 atom = self.narrow(v.atom, v.t.kind, t.kind, line, f"line {line}")
                 k = self.loop_var()
-                self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) {name}.data[{k}] = {atom};")
+                if t.kind == "string":
+                    self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) rt_str_set(&{name}.data[{k}], {atom}, {line});")
+                else:
+                    self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) {name}.data[{k}] = {atom};")
             else:
                 self.emit(f'rt_init_shape_error({v.atom}.shape, {v.atom}.rank, {name}.shape, {name}.rank, "{s.name}", {line});')
                 self.copy_into(name, t.kind, v, line, f"line {line}")
