@@ -1948,6 +1948,9 @@ class Compiler:
                     self.refuse(f"a record with the operator '{e.op}'", e)
             kinds = {self.types[id(x)].kind if self.types.get(id(x)) is not None else None
                      for x in ((e.operand,) if kind is Unary else (e.left, e.right))}
+            if any((x_t := self.types.get(id(x))) is not None and x_t.kind == "string" and x_t.rank > 0
+                   for x in ((e.operand,) if kind is Unary else (e.left, e.right))):
+                self.refuse(f"an array of texts with the operator '{e.op}'", e)
             if "string" in kinds:                       # text: joined with +, compared; anything else is the checker's error
                 ok = kind is Binary and e.op in ("+", "==", "/=", "<", "<=", ">", ">=", "??") and (kinds == {"string"} or (e.op in ("==", "/=", "??") and kinds <= {"string", "null"}))
                 if not ok:

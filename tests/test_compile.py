@@ -732,6 +732,9 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(why):
                 self.refused(prog(body), why)
         self.refused(prog("  allocatable string[] :: p\n  call s(@p)", "subroutine s(inout string[] :: v)\n  println(1)\nend subroutine\n"), "an array of texts")
+        for expr, op in [("a + a", "+"), ('a + "!"', "+"), ('"!" + a', "+"), ("a == a", "=="), ('a /= "b"', "/="), ('a < "b"', "<")]:
+            with self.subTest(expr):                      # (these used to pass and then fail in the C compiler)
+                self.refused(prog(f'  allocatable string[] :: a\n  a = split("a b", " ")\n  println({expr})'), f"an array of texts with the operator '{op}'")
         self.refused(prog("  println(f())", "function f() -> string[]\n  allocatable string[] :: r\n  r = split(\"a\", \",\")\n  return r\nend function\n"), "returns")
 
     def test_what_is_not_handled_is_refused_as_a_whole(self):

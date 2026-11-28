@@ -5,7 +5,7 @@
 With no directory it runs the test suite with BOREAS_COMPILE_CORPUS set, so that every program the tests run is saved,
 then tries to compile each one. A program the compiler refuses is counted by the reason; one it compiles is run and
 its output, error text and exit code are compared with the interpreter's. Prints how many programs compiled and every
-difference (there should be none). Takes a few minutes."""
+difference (there should be none; a program it accepts but cannot turn into valid C counts as one). Takes a few minutes."""
 import collections, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -32,6 +32,9 @@ def main(directory=None):
         exe = os.path.join(tmp, "prog")
         built = run([sys.executable, "-m", "boreas", "build", path, "-o", exe])
         if built.returncode != 0:
+            if "the C compiler failed" in built.stderr:      # accepted, then not valid C: a bug, not a refusal
+                different.append((name, built.stderr.strip()[:200]))
+                continue
             m = re.search(r"yet: (.*?)( \(line \d+\))?$", built.stderr.strip().split("\n")[-1])
             refused[re.sub(r"'[^']*'", "'..'", m.group(1))[:70] if m else built.stderr.strip()[:80]] += 1
             continue
