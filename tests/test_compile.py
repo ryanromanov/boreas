@@ -771,6 +771,7 @@ class RefusalTests(unittest.TestCase):
 
     def test_a_module_variable_passed_to_a_procedure_that_may_assign_it_is_refused(self):
         why = "the module variable 'mv' passed to a procedure that may assign it"
+        used = "the module variable 'mv' passed to a procedure that may use it"
         def module(decl, body, more=""):
             return (f"module keep\n  public {decl}\n\n  public subroutine s({body}\n  end subroutine\n{more}end module\n\n")
         def main(setup, arg, names="mv, s"):
@@ -779,8 +780,14 @@ class RefusalTests(unittest.TestCase):
         self.refused(module("string :: mv", text) + main('@mv = "old"', "mv"), why)
         self.refused(module("string :: mv", "string :: a)\n    call other()\n    println(a)",
                             '\n  public subroutine other()\n    @mv = "new"\n  end subroutine\n') + main('@mv = "old"', "mv"), why)
-        self.refused(module("int :: mv", "inout int :: a)\n    @mv = mv + 1\n    @a = a + 10") + main("@mv = 1", "@mv"), why)
+        self.refused(module("int :: mv", "inout int :: a)\n    @mv = mv + 1\n    @a = a + 10") + main("@mv = 1", "@mv"), used)
         self.refused(module("allocatable int[] :: mv", "int[] :: a)\n    @mv = [7, 8, 9]\n    println(a)") + main("@mv = [1, 2]", "mv"), why)
+        # an inout or out parameter is a value of its own in the interpreter: looking at the variable inside the call tells them apart
+        self.refused(module("int :: mv", "inout int :: a)\n    @a = a + 10\n    println(mv)") + main("@mv = 1", "@mv"), used)
+        self.refused(module("int[2] :: mv", "inout int[] :: a)\n    @a[1] = 5\n    println(mv)") + main("@mv = [1, 2]", "@mv"), used)
+        self.refused(module("string :: mv", 'out string :: a)\n    @a = "x"\n    println(mv)') + main('@mv = "old"', "@mv"), used)
+        self.refused(module("int :: mv", "inout int :: a)\n    @a = a + 10\n    println(peek())",
+                            "\n  public function peek() -> int\n    return mv\n  end function\n") + main("@mv = 1", "@mv"), used)
 
     def test_a_module_constant_passed_as_inout_is_refused(self):
         defs = ("module cfg\n  public const map[string, int] :: limits = {\"a\": 1}\nend module\n\n"
