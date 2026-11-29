@@ -14,11 +14,12 @@ import shutil
 import sys
 import subprocess
 import tempfile
+from dataclasses import fields as dataclass_fields
 from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, CollLit, Comment, Cycle, Deallocate, Decl, Do, DoEach, DoWhile, MapType, SetType, Exit, FieldAccess, If, IsType,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
-from .effects import mark_problem
+from .effects import CHANGES, Effects, mark_problem, root_of
 from .interp import conformance
-from .tree import statements_in, walk
+from .tree import bodies, is_node, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
 
@@ -194,6 +195,7 @@ class Compiler:
         self.records = {}               # the record types the program defines (all of them are handled, or it is refused)
         self.rec_order = []             # their names, fields before the records that hold them
         self.methods = {}               # (record name, function name) -> Function: a record's own functions
+        self.writes = None              # what module_writes() worked out
         self.cnames = {}                # id(Function) -> the C name it is compiled under
         self.ifaces = {}                # the interfaces the program defines: name -> InterfaceDef
         self.members = {}               # interface name -> the records that fit it (a value of the interface holds one, tagged 1, 2, ...)
@@ -901,6 +903,36 @@ class Compiler:
         self.check_type_subject(e.subject, e)
         self.check_type_name(e.type, e)
 
+    def check_declared_first(self, body, declared, pending):
+        """Refuse a body that may reach a variable before its declaration has run (the interpreter stops there; C would
+        read whatever is in memory). A declaration counts for the rest of its block and the blocks inside it only."""
+        for s in body:
+            nested = bodies(s)
+            for n in self.own_nodes(s, nested):
+                names = [n.name] if isinstance(n, (Var, Apply, Allocate, Deallocate)) else [n.var] if isinstance(n, Do) \
+                    else n.vars if isinstance(n, DoEach) else []
+                for name in names:
+                    if name in pending and name not in declared:
+                        self.refuse(f"'{name}' used where its declaration may not have run", s)
+            if isinstance(s, Decl):
+                declared.add(s.name)
+            for inner in nested:
+                self.check_declared_first(inner, set(declared), pending)
+
+    def own_nodes(self, node, nested, hidden=frozenset()):
+        """`node` and every node inside it, leaving out the statement lists in `nested` and a generator's own variable."""
+        if isinstance(node, (list, tuple, dict)):
+            if any(node is b for b in nested):
+                return
+            for x in node.values() if isinstance(node, dict) else node:
+                yield from self.own_nodes(x, nested, hidden)
+        elif is_node(node):
+            if not (isinstance(node, Var) and node.name in hidden):
+                yield node
+            for fd in dataclass_fields(node):
+                inner = hidden | {node.var} if isinstance(node, Gen) and fd.name == "body" else hidden
+                yield from self.own_nodes(getattr(node, fd.name), nested, inner)
+
     def check_body(self, body, f):
         self.current_body = body
         self.cur_fn = f
@@ -912,6 +944,8 @@ class Compiler:
         if f is not None:
             for typ, pname, _ in f.params:
                 self.vtypes[pname] = self.param_type(typ)
+        params = {p[1] for p in f.params} if f is not None else set()
+        self.check_declared_first(body, set(), {d.name for d in statements_in(body) if isinstance(d, Decl)} - params)
         for d in statements_in(body):
             if isinstance(d, Decl) and d.name not in self.vtypes:
                 self.vtypes[d.name] = self.decl_type(d)
@@ -1460,11 +1494,80 @@ class Compiler:
         """A call gives every parameter a value, except that optional ones at the end may be left off."""
         return n == len(f.params) or (n < len(f.params) and all(isinstance(typ, str) and typ.endswith("?") for typ, _, _ in f.params[n:]))
 
+    def callees(self, s, owner):
+        """Every procedure the call statement `s` (in the procedure `owner`) may run, or None when that cannot be told (it calls
+        a procedure parameter)."""
+        if s.receiver is not None:
+            rt = self.types.get(id(s.receiver))
+            if rt is None or not isrec(rt):
+                return None
+            names = self.members.get(rt.name, ()) if rt.kind == "interface" else (rt.name,)
+            return [g for n in names if (g := self.methods.get((n, s.name))) is not None]
+        if owner is not None and any(pname == s.name and isinstance(typ, ProcType) for typ, pname, _ in owner.params):
+            return None
+        scope = self.interp.scopes[id(owner)] if owner is not None else self.interp.program_scope
+        g = scope.funcs.get(s.name)
+        return [g] if g is not None else []
+
+    def module_writes(self):
+        """For each procedure, the module variables (by the id of their slot) that running it may assign, itself or through what it
+        calls; None among them stands for "any of them"."""
+        if self.writes is None:
+            effects = Effects(self.interp)
+            procs = [f for f in all_functions(self) if id(f) in self.interp.scopes]
+            calls, writes = {}, {}
+            for f in procs:
+                effects.scan(f)
+                writes[id(f)] = set(effects.direct[id(f)])
+                shared = effects.module_vars(f, self.interp.scopes[id(f)])
+                calls[id(f)] = []
+                for c in statements_in(f.body):
+                    if not isinstance(c, Call) or (c.receiver is None and c.name in ("add", "remove")):
+                        continue
+                    targets = self.callees(c, f)
+                    if targets is None:
+                        writes[id(f)].add(None)
+                        continue
+                    args = ([c.receiver] if c.receiver is not None else []) + list(c.args)
+                    for g in targets:
+                        calls[id(f)].append(g)
+                        writes[id(f)] |= {id(shared[root_of(a)]) for (_, _, intent), a in zip(g.params, args)
+                                          if intent in CHANGES and root_of(a) in shared}
+            changed = True
+            while changed:
+                changed = False
+                for f in procs:
+                    for g in calls[id(f)]:
+                        more = writes.get(id(g), set()) - writes[id(f)]
+                        if more:
+                            writes[id(f)] |= more
+                            changed = True
+            self.writes = writes
+        return self.writes
+
+    def check_module_arguments(self, s, f, args):
+        """A module variable (or part of one) handed to a procedure that may assign that variable: the interpreter and C would not
+        agree on what the parameter then holds. A single number or logical passed `in` is a copy in both."""
+        targets = None if isinstance(f, ProcFn) else self.callees(s, self.cur_fn)
+        for a, (typ, _, intent) in zip(args, f.params):
+            root = root_of(a)
+            if root is None or root in self.locals_of_body or self.scope is None or root not in self.scope.consts \
+                    or self.scope.consts[root][3] != "module":
+                continue
+            pt = self.param_type(typ)
+            if intent == "in" and pt is not None and pt.rank == 0 and not pt.optional and pt.kind in CKINDS:
+                continue
+            writes, slot = self.module_writes(), id(self.scope.consts[root])
+            touched = set().union(*writes.values()) if targets is None else set().union(set(), *(writes.get(id(g), {None}) for g in targets))
+            if slot in touched or None in touched:
+                self.refuse(f"the module variable '{root}' passed to a procedure that may assign it", s)
+
     def check_aliasing(self, s, fixed=()):
         f, args = self.call_target(s)
         if not self.arity_ok(f, len(args)):
             self.refuse(f"a call of '{s.name}' with missing arguments", s)
         self.check_call_args(f, args, s)
+        self.check_module_arguments(s, f, args)
         roots = [self.root_name(a) for a in args]
         for a, (typ, pname, intent) in zip(args, f.params):
             if intent in ("out", "inout") and not isinstance(a, (Var, FieldAccess, Apply)):
@@ -4049,6 +4152,13 @@ class Compiler:
             self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {dst}.data[{k}] = {x};")
 
     def fill_records(self, dst, src, name):
+        if self.deep[name]:                    # a copy first: the value may be one of the elements about to be replaced
+            self.n += 1
+            held = f"t{self.n}"
+            self.emit(f"r_{name} {held} = {{0}};")
+            self.temps.append((f"rec_{name}", held))
+            self.store(held, src, name)
+            src = held
         k = self.loop_var()
         self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {{")
         self.depth += 1
