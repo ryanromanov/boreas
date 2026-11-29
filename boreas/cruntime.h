@@ -545,6 +545,22 @@ static void rt_same_shape(const int64_t *a, int ra, const int64_t *b, int rb, in
     rt_shape_text(x, a, ra); rt_shape_text(y, b, rb);
     rt_fail(line, "array shape mismatch: %s vs %s", x, y);
 }
+/* max and min over several arrays: the message names the two smallest of the different shapes, as the interpreter does */
+static int rt_shape_order(const int64_t *a, int ra, const int64_t *b, int rb) {
+    for (int d = 0; d < ra && d < rb; d++) if (a[d] != b[d]) return a[d] < b[d] ? -1 : 1;
+    return ra < rb ? -1 : ra > rb;
+}
+static void rt_common_shape(int n, const int64_t *const *shape, const int *rank, int line) {
+    int low = 0, next = -1;
+    for (int i = 1; i < n; i++) if (rt_shape_order(shape[i], rank[i], shape[low], rank[low]) < 0) low = i;
+    for (int i = 0; i < n; i++)
+        if (rt_shape_order(shape[i], rank[i], shape[low], rank[low]) > 0 &&
+            (next < 0 || rt_shape_order(shape[i], rank[i], shape[next], rank[next]) < 0)) next = i;
+    if (next < 0) return;
+    char x[80], y[80];
+    rt_shape_text(x, shape[low], rank[low]); rt_shape_text(y, shape[next], rank[next]);
+    rt_fail(line, "array shape mismatch: %s vs %s", x, y);
+}
 static void rt_elem_shapes(const char *name, const int64_t *a, int ra, const int64_t *b, int rb, int line) {
     int same = ra == rb;
     for (int d = 0; same && d < ra; d++) same = a[d] == b[d];
