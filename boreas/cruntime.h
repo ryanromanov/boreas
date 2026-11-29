@@ -1581,10 +1581,12 @@ static int64_t rt_len_trim(rt_str s) {
 static rt_str rt_str_trim(rt_str s, int line) { return rt_str_new(rt_cs(s), rt_len_trim(s), line); }
 static rt_str rt_str_repeat(rt_str s, int64_t k, int line) {
     if (k < 0) rt_fail(line, "repeat(): the count must be a whole number of 0 or more, got %lld", (long long)k);
+    if (s.n == 0) k = 0;                                              /* nothing, however many times */
+    else if (k > INT64_MAX / s.n) rt_fail(line, "repeat(): repeated string is too long");
     rt_str r;
     r.p = (char *)malloc((size_t)(s.n * k) + 1);
     if (!r.p) rt_fail(line, "out of memory");
-    for (int64_t i = 0; i < k; i++) if (s.n > 0) memcpy(r.p + i * s.n, s.p, (size_t)s.n);
+    for (int64_t i = 0; i < k; i++) memcpy(r.p + i * s.n, s.p, (size_t)s.n);
     r.n = s.n * k; r.p[r.n] = 0;
     return r;
 }

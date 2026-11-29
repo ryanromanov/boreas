@@ -48,6 +48,9 @@ for _k in ("int", "int32"):
             EXTREME_CASES[f"sign {_k} {_j} {_b}"] = lowest(_k) + f"  {_j} :: b\n  b = {_b}\n  println(sign(a, b))"
         EXTREME_CASES[f"dim {_k} {_j}"] = f"  {_k} :: a\n  {_j} :: b\n  a = 2147483647\n  b = -3\n  println(dim(a, b))\n" + lowest(_j, "c") + "  println(dim(1, c))"
     EXTREME_CASES[f"abs {_k}"] = lowest(_k) + "  println(abs(a))"
+for _text, _k in (("ab", "9223372036854775807"), ("ab", "4611686018427387904"), ("abcd", "4611686018427387905"), ("abcd", "2305843009213693952"),
+                  ("", "9223372036854775807"), ("", "0"), ("ab", "0"), ("ab", "3")):
+    EXTREME_CASES[f"repeat {_text!r} {_k}"] = f'  int :: k\n  k = {_k}\n  println("[" + repeat("{_text}", k) + "]")'
 for _x in ("0.0", "-0.0", "1.5", "0.001", "-1234.5678"):
     for _n in ("800", "2147483649", "4294967298", "9223372036854775807"):
         for _fn, _tail in (("fixed", ""), ("fixed", ", 12"), ("scientific", ""), ("general", ""), ("scientific", ', 12, "fortran"'), ("general", ', 12, "fortran"')):
