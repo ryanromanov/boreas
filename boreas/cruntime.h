@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <math.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -443,7 +444,7 @@ static inline int32_t rt_mod32(int32_t a, int32_t b, int line) {
     return a % b;
 }
 static inline int32_t rt_abs32(int32_t a, int line) {
-    if (a == INT32_MIN) rt_fail(line, "abs(): integer overflow (%lld does not fit in 32 bits)", -(long long)a);
+    if (a == INT32_MIN) rt_fail(line, "abs(): %lld does not fit in int32 (32 bits)", -(long long)a);
     return a < 0 ? -a : a;
 }
 /* a whole number stored where an int32 is wanted (an assignment, an argument, a result): checked against the value */
@@ -1383,13 +1384,21 @@ static inline float rt_atanhf(float x, int line) {
 #endif
     return atanhf(x);
 }
-static inline int64_t rt_sign_int(int64_t a, int64_t b, int line) {
+static inline int64_t rt_sign_int(int64_t a, int64_t b, bool mixed, int line) {     /* mixed: an int next to an int32 */
+    if (a == INT64_MIN) {                                             /* its negative fits only as itself */
+        if (b < 0) return a;
+        char t[48]; rt_i128_text(-(rt_i128)a, t);
+        if (mixed) rt_fail(line, "sign(): %s does not fit in int (64 bits)", t);
+        rt_fail(line, "sign(): integer overflow (%s does not fit in 64 bits)", t);
+    }
     int64_t m = a < 0 ? -a : a;
-    if (a == INT64_MIN) { char t[48]; rt_fail(line, "sign(): integer overflow (%s does not fit in 64 bits)", rt_i128_text(-(rt_i128)a, t)); }
     return b < 0 ? -m : m;
 }
 static inline int32_t rt_sign_int32(int32_t a, int32_t b, int line) {
-    if (a == INT32_MIN) rt_fail(line, "sign(): 2147483648 does not fit in int32 (32 bits)");
+    if (a == INT32_MIN) {
+        if (b < 0) return a;
+        rt_fail(line, "sign(): 2147483648 does not fit in int32 (32 bits)");
+    }
     int32_t m = a < 0 ? -a : a;
     return b < 0 ? -m : m;
 }
@@ -1412,6 +1421,7 @@ static inline int64_t rt_dim_int(int64_t a, int64_t b, int bits, int line) {
     if (bits == 32 ? d > INT32_MAX : d > INT64_MAX) {
         char t[48];
         if (bits == 32) rt_fail(line, "dim(): %s does not fit in int32 (32 bits)", rt_i128_text(d, t));
+        if (bits == 0) rt_fail(line, "dim(): %s does not fit in int (64 bits)", rt_i128_text(d, t));      /* an int next to an int32 */
         rt_fail(line, "dim(): integer overflow (%s does not fit in 64 bits)", rt_i128_text(d, t));
     }
     return (int64_t)d;
@@ -2075,11 +2085,14 @@ static rt_str rt_pad(const char *fn, rt_str text, bool is_text, int64_t width, r
     }
     return rt_align(rt_cs(text), text.n, width, fill.p[0], right, line);
 }
-static char *rt_snprintf_alloc(int line, const char *fmt, int prec, double x) {
-    int n = snprintf(NULL, 0, fmt, prec, x);
+/* `x` printed with `prec` digits, for the built-in `fn`. A count past an int is the interpreter's "precision too big"; one just under
+   it, whose text C cannot make (it would be longer than an int holds), stops the same way instead of writing past the buffer. */
+static char *rt_snprintf_alloc(const char *fn, int line, const char *fmt, int64_t prec, double x) {
+    int n = prec > INT_MAX ? -1 : snprintf(NULL, 0, fmt, (int)prec, x);
+    if (n < 0) rt_fail(line, "%s(): precision too big", fn);
     char *p = (char *)malloc((size_t)n + 1);
     if (!p) rt_fail(line, "out of memory");
-    snprintf(p, (size_t)n + 1, fmt, prec, x);
+    if (snprintf(p, (size_t)n + 1, fmt, (int)prec, x) != n) rt_fail(line, "%s(): precision too big", fn);
     return p;
 }
 /* NaN / Infinity as the interpreter writes them in a field of `width` (-1: no width); 0 for an ordinary number */
@@ -2117,12 +2130,12 @@ static rt_str rt_fit_text(char *text, int64_t width, bool fortran, int line) {  
     free(text);
     return r;
 }
-static rt_str rt_fixed(double x, int64_t decimals, int64_t width, int line) {              /* INT64_MIN: no width */
+static rt_str rt_fixed_for(const char *fn, double x, int64_t decimals, int64_t width, int line) {     /* `fn`: who asked */
     rt_need_count("fixed", "the number of decimals", decimals, line);
     if (width != INT64_MIN) rt_need_count("fixed", "the width", width, line);
     char sp[16];
     if (rt_special(x, width, sp)) return width > 0 ? rt_special_text(sp, width, line) : rt_str_cstr(sp, line);
-    char *text = rt_snprintf_alloc(line, "%.*f", (int)decimals, x);
+    char *text = rt_snprintf_alloc(fn, line, "%.*f", decimals, x);
     if (decimals == 0) { char *t = (char *)malloc(strlen(text) + 2); strcpy(t, text); strcat(t, "."); free(text); text = t; }
     if (width <= 0) return rt_take(text);
     int64_t n = (int64_t)strlen(text);
@@ -2135,49 +2148,52 @@ static rt_str rt_fixed(double x, int64_t decimals, int64_t width, int line) {   
     free(text);
     return r;
 }
+static rt_str rt_fixed(double x, int64_t decimals, int64_t width, int line) {              /* INT64_MIN: no width */
+    return rt_fixed_for("fixed", x, decimals, width, line);
+}
 static const char *rt_minus(double x) { return signbit(x) ? "-" : ""; }
 static void rt_exp_text(char *out, int e, bool fortran) {
     int a = e < 0 ? -e : e;
     if (a <= 99 || !fortran) sprintf(out, "E%c%02d", e < 0 ? '-' : '+', a);
     else sprintf(out, "%c%03d", e < 0 ? '-' : '+', a);
 }
-/* |x| to `digits` significant digits: the digit string (no point) and the exponent, |x| = d.ddd * 10**e */
-static void rt_significant(double x, int64_t digits, char *d, int *e) {
-    char *s = rt_snprintf_alloc(0, "%.*e", (int)(digits - 1), fabs(x));
+/* |x| to `digits` significant digits: the digit string (no point, to be freed) and the exponent, |x| = d.ddd * 10**e */
+static char *rt_significant(const char *fn, int line, double x, int64_t digits, int *e) {
+    char *s = rt_snprintf_alloc(fn, line, "%.*e", digits - 1, fabs(x));
     char *ex = strchr(s, 'e');
     int k = 0;
-    for (char *c = s; c < ex; c++) if (*c != '.') d[k++] = *c;
-    d[k] = 0;
     *e = atoi(ex + 1);
-    free(s);
+    for (char *c = s; c < ex; c++) if (*c != '.') s[k++] = *c;
+    s[k] = 0;
+    return s;
 }
 static char *rt_cat3(const char *a, const char *b, const char *c) {
     char *p = (char *)malloc(strlen(a) + strlen(b) + strlen(c) + 1);
     strcpy(p, a); strcat(p, b); strcat(p, c);
     return p;
 }
-static char *rt_scientific_text(double x, int64_t digits, bool fortran) {
+static char *rt_scientific_text(const char *fn, int line, double x, int64_t digits, bool fortran) {
     char ex[16];
     if (fortran) {
         if (x == 0) {
             rt_exp_text(ex, 0, true);
             char *zeros = (char *)malloc((size_t)digits + 1);
+            if (!zeros) rt_fail(line, "out of memory");
             memset(zeros, '0', (size_t)digits); zeros[digits] = 0;
             char *mid = rt_cat3("0.", zeros, ex);
             char *r = rt_cat3(rt_minus(x), mid, "");
             free(zeros); free(mid);
             return r;
         }
-        char *d = (char *)malloc((size_t)digits + 8);
         int e;
-        rt_significant(x, digits, d, &e);
+        char *d = rt_significant(fn, line, x, digits, &e);
         rt_exp_text(ex, e + 1, true);
         char *mid = rt_cat3("0.", d, ex);
         char *r = rt_cat3(rt_minus(x), mid, "");
         free(d); free(mid);
         return r;
     }
-    char *s = rt_snprintf_alloc(0, "%.*e", (int)digits, fabs(x));
+    char *s = rt_snprintf_alloc(fn, line, "%.*e", digits, fabs(x));
     char *p = strchr(s, 'e');
     int e = atoi(p + 1);
     *p = 0;
@@ -2192,7 +2208,7 @@ static rt_str rt_scientific(double x, int64_t digits, int64_t width, bool fortra
     if (fortran && digits < 1) rt_fail(line, "scientific(): the \"fortran\" style needs at least 1 digit");
     char sp[16];
     if (rt_special(x, width, sp)) return width > 0 ? rt_special_text(sp, width, line) : rt_str_cstr(sp, line);
-    return rt_fit_text(rt_scientific_text(x, digits, fortran), width, fortran, line);
+    return rt_fit_text(rt_scientific_text("scientific", line, x, digits, fortran), width, fortran, line);
 }
 static void rt_strip_zeros(char *s) {
     if (!strchr(s, '.')) return;
@@ -2209,11 +2225,11 @@ static rt_str rt_general(double x, int64_t digits, int64_t width, bool fortran, 
     char dg[400]; int e = 0;
     if (fortran) {
         int k = 0;
-        if (x != 0) { char *d = (char *)malloc((size_t)digits + 8); rt_significant(x, digits, d, &e); free(d); k = e + 1; }
+        if (x != 0) { free(rt_significant("general", line, x, digits, &e)); k = e + 1; }
         if (x == 0 || (0 <= k && k <= digits)) {
             int64_t decimals = x == 0 ? digits - 1 : digits - k;
             int64_t w = width > 0 ? (width - 4 > 0 ? width - 4 : 0) : INT64_MIN;
-            rt_str body = rt_fixed(x, decimals, w, line);
+            rt_str body = rt_fixed_for("general", x, decimals, w, line);
             if (strchr(rt_cs(body), '*')) { rt_free_str(&body); return rt_stars(width, line); }
             char *t = rt_cat3(rt_cs(body), "    ", "");
             rt_free_str(&body);
@@ -2221,23 +2237,21 @@ static rt_str rt_general(double x, int64_t digits, int64_t width, bool fortran, 
             free(t);
             return r;
         }
-        return rt_fit_text(rt_scientific_text(x, digits, true), width, true, line);
+        return rt_fit_text(rt_scientific_text("general", line, x, digits, true), width, true, line);
     }
     char *text;
     if (x == 0) text = rt_cat3(rt_minus(x), "0", "");
     else {
-        char *d = (char *)malloc((size_t)digits + 8);
-        rt_significant(x, digits, d, &e);
-        free(d);
+        free(rt_significant("general", line, x, digits, &e));
         if (e < -4 || e >= digits) {
-            char *s = rt_snprintf_alloc(line, "%.*e", (int)(digits - 1), fabs(x));
+            char *s = rt_snprintf_alloc("general", line, "%.*e", digits - 1, fabs(x));
             *strchr(s, 'e') = 0;
             rt_strip_zeros(s);
             char ex[16]; rt_exp_text(ex, e, false);
             text = rt_cat3(rt_minus(x), s, ex);
             free(s);
         } else {
-            char *s = rt_snprintf_alloc(line, "%.*f", (int)(digits - 1 - e), fabs(x));
+            char *s = rt_snprintf_alloc("general", line, "%.*f", digits - 1 - e, fabs(x));
             rt_strip_zeros(s);
             text = rt_cat3(rt_minus(x), s, "");
             free(s);

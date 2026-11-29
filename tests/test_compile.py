@@ -35,6 +35,27 @@ def prog(body, defs=""):
 
 
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
+# one program per case: each stops with an error, or prints, at the very ends of the integer ranges
+def lowest(kind, name="a"):
+    text = {"int": "-9223372036854775807", "int32": "-2147483647"}[kind]
+    return f"  {kind} :: {name}\n  {name} = {text}\n  {name} = {name} - 1\n"
+
+
+EXTREME_CASES = {}
+for _k in ("int", "int32"):
+    for _j in ("int", "int32"):
+        for _b in ("-3", "0", "3"):
+            EXTREME_CASES[f"sign {_k} {_j} {_b}"] = lowest(_k) + f"  {_j} :: b\n  b = {_b}\n  println(sign(a, b))"
+        EXTREME_CASES[f"dim {_k} {_j}"] = f"  {_k} :: a\n  {_j} :: b\n  a = 2147483647\n  b = -3\n  println(dim(a, b))\n" + lowest(_j, "c") + "  println(dim(1, c))"
+    EXTREME_CASES[f"abs {_k}"] = lowest(_k) + "  println(abs(a))"
+for _x in ("0.0", "-0.0", "1.5", "0.001", "-1234.5678"):
+    for _n in ("800", "2147483649", "4294967298", "9223372036854775807"):
+        for _fn, _tail in (("fixed", ""), ("fixed", ", 12"), ("scientific", ""), ("general", ""), ("scientific", ', 12, "fortran"'), ("general", ', 12, "fortran"')):
+            if _x.endswith("0.0") and "fortran" in _tail and _fn == "scientific" and _n != "800":
+                continue                     # (the interpreter writes that many zeros)
+            EXTREME_CASES[f"{_fn} {_x} {_n} {_tail}"] = f"  println({_fn}({_x}, {_n}{_tail}))"
+
+
 class ProgramTests(unittest.TestCase):
     def test_the_examples_in_tests_compiled(self):
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "compiled", "*.bor"))):
@@ -537,6 +558,12 @@ class ErrorTests(unittest.TestCase):
     def test_a_literal_next_to_a_real32_or_int32_argument_takes_its_kind(self):
         """In a call of a built-in function, as in the interpreter (it changes the value, the width and the messages)."""
         for name, body in LITERAL_WIDTH_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, prog(body))
+
+    def test_the_ends_of_the_integer_ranges_and_huge_digit_counts_match_the_interpreter(self):
+        """sign, dim and abs at the lowest values (the value, or the message), and counts of digits too large to print."""
+        for name, body in EXTREME_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, prog(body))
 

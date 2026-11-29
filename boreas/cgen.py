@@ -3884,10 +3884,11 @@ class Compiler:
                 if name == "dim":
                     return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_dim_int({ia}, {ib}, 32, {line}))"))
                 return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_modulo({ia}, {ib}, {line}))"))
+            mixed = "int32" in kinds              # (the interpreter then words an overflow another way)
             if name == "sign":
-                return V(Type("int"), self.tmp("int64_t", f"rt_sign_int({ia}, {ib}, {line})"))
+                return V(Type("int"), self.tmp("int64_t", f"rt_sign_int({ia}, {ib}, {'true' if mixed else 'false'}, {line})"))
             if name == "dim":
-                return V(Type("int"), self.tmp("int64_t", f"rt_dim_int({ia}, {ib}, 64, {line})"))
+                return V(Type("int"), self.tmp("int64_t", f"rt_dim_int({ia}, {ib}, {0 if mixed else 64}, {line})"))
             return V(Type("int"), self.tmp("int64_t", f"rt_modulo({ia}, {ib}, {line})"))
         if name == "sign":
             r = f"copysign(fabs({d[0]}), {d[1]})"
