@@ -2589,7 +2589,8 @@ class Compiler:
             number = a if isinstance(a, Num) else a.operand if isinstance(a, Unary) and isinstance(a.operand, Num) else None
             if number is not None and v.t.rank == 0:
                 raw = self.last_raw[id(a)].t.kind
-                if "int32" in kinds and raw == "int" and abs(number.value) < 2 ** 31:
+                signed = -number.value if number is not a and a.op == "-" else number.value
+                if "int32" in kinds and raw == "int" and -2 ** 31 <= signed < 2 ** 31:
                     v = V(Type("int32"), self.tmp("int32_t", f"((int32_t){v.atom})"))
                 elif "real32" in kinds and raw == "real":
                     v = V(Type("real32"), self.tmp("float", f"rt_r32({self.last_raw[id(a)].atom}, {line})"))
@@ -3927,7 +3928,7 @@ class Compiler:
         if name in BESSEL or name in SYSTEM:
             return self.system_function(e)
         if name == "cmplx":
-            vals = [self.value(a) for a in e.args]
+            vals = self.adapt_literal_args(e.args, [self.value(a) for a in e.args], line)
             if len(vals) == 1 and vals[0].t.kind == "complex":
                 return vals[0]
             re = self.cast(vals[0].atom, vals[0].t.kind, "real")
