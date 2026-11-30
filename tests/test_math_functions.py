@@ -53,6 +53,25 @@ class DimTests(unittest.TestCase):
             fails(self, M + f"  println(sum(m, {dim}))", "dimension must be 1..2")
 
 
+class ModTests(unittest.TestCase):
+    def test_large_whole_numbers_are_exact(self):
+        """Above 2**53 a real cannot hold every whole number."""
+        body = """  int :: a = 9007199254740993
+  int :: low = -9223372036854775807
+  int[2] :: v = [9007199254740993, -9007199254740993]
+  low = low - 1
+  println(mod(a, 10), mod(-a, 10), mod(a, -10))
+  println(mod(low, 9223372036854775807), mod(low, -1), mod(9223372036854775807, a))
+  println(mod(v, 10))"""
+        self.assertEqual(show(body), ["3 -3 3", "-1 0 9007199254739968", "[3, -3]"])
+
+    def test_signs_follow_the_first_number(self):
+        self.assertEqual(show("  println(mod(7, 3), mod(-7, 3), mod(7, -3), mod(-7, -3), mod(6, 3))"), ["1 -1 1 -1 0"])
+
+    def test_zero_divisor(self):
+        fails(self, "  println(mod(5, 0))", "mod(5, 0): division by zero")
+
+
 class BitTests(unittest.TestCase):
     def test_and_or_xor_not(self):
         self.assertEqual(show("  println(iand(12, 10), ior(12, 10), ieor(12, 10), bitnot(5), bitnot(0))"), ["8 14 6 -6 -1"])
