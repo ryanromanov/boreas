@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <float.h>
+#define RT_MAX_COUNT 1000000         /* interp.py's MAX_COUNT */
 
 typedef __int128 rt_i128;
 
@@ -443,7 +444,7 @@ static inline int32_t rt_mod32(int32_t a, int32_t b, int line) {
     return a % b;
 }
 static inline int32_t rt_abs32(int32_t a, int line) {
-    if (a == INT32_MIN) rt_fail(line, "abs(): integer overflow (%lld does not fit in 32 bits)", -(long long)a);
+    if (a == INT32_MIN) rt_fail(line, "abs(): %lld does not fit in int32 (32 bits)", -(long long)a);
     return a < 0 ? -a : a;
 }
 /* a whole number stored where an int32 is wanted (an assignment, an argument, a result): checked against the value */
@@ -543,6 +544,22 @@ static void rt_same_shape(const int64_t *a, int ra, const int64_t *b, int rb, in
         if (!less) { rt_shape_text(x, b, rb); rt_shape_text(y, a, ra); rt_fail(line, "array shape mismatch: %s vs %s", x, y); }
     }
     rt_shape_text(x, a, ra); rt_shape_text(y, b, rb);
+    rt_fail(line, "array shape mismatch: %s vs %s", x, y);
+}
+/* max and min over several arrays: the message names the two smallest of the different shapes, as the interpreter does */
+static int rt_shape_order(const int64_t *a, int ra, const int64_t *b, int rb) {
+    for (int d = 0; d < ra && d < rb; d++) if (a[d] != b[d]) return a[d] < b[d] ? -1 : 1;
+    return ra < rb ? -1 : ra > rb;
+}
+static void rt_common_shape(int n, const int64_t *const *shape, const int *rank, int line) {
+    int low = 0, next = -1;
+    for (int i = 1; i < n; i++) if (rt_shape_order(shape[i], rank[i], shape[low], rank[low]) < 0) low = i;
+    for (int i = 0; i < n; i++)
+        if (rt_shape_order(shape[i], rank[i], shape[low], rank[low]) > 0 &&
+            (next < 0 || rt_shape_order(shape[i], rank[i], shape[next], rank[next]) < 0)) next = i;
+    if (next < 0) return;
+    char x[80], y[80];
+    rt_shape_text(x, shape[low], rank[low]); rt_shape_text(y, shape[next], rank[next]);
     rt_fail(line, "array shape mismatch: %s vs %s", x, y);
 }
 static void rt_elem_shapes(const char *name, const int64_t *a, int ra, const int64_t *b, int rb, int line) {
@@ -1367,13 +1384,21 @@ static inline float rt_atanhf(float x, int line) {
 #endif
     return atanhf(x);
 }
-static inline int64_t rt_sign_int(int64_t a, int64_t b, int line) {
+static inline int64_t rt_sign_int(int64_t a, int64_t b, bool mixed, int line) {     /* mixed: an int next to an int32 */
+    if (a == INT64_MIN) {                                             /* its negative fits only as itself */
+        if (b < 0) return a;
+        char t[48]; rt_i128_text(-(rt_i128)a, t);
+        if (mixed) rt_fail(line, "sign(): %s does not fit in int (64 bits)", t);
+        rt_fail(line, "sign(): integer overflow (%s does not fit in 64 bits)", t);
+    }
     int64_t m = a < 0 ? -a : a;
-    if (a == INT64_MIN) { char t[48]; rt_fail(line, "sign(): integer overflow (%s does not fit in 64 bits)", rt_i128_text(-(rt_i128)a, t)); }
     return b < 0 ? -m : m;
 }
 static inline int32_t rt_sign_int32(int32_t a, int32_t b, int line) {
-    if (a == INT32_MIN) rt_fail(line, "sign(): 2147483648 does not fit in int32 (32 bits)");
+    if (a == INT32_MIN) {
+        if (b < 0) return a;
+        rt_fail(line, "sign(): 2147483648 does not fit in int32 (32 bits)");
+    }
     int32_t m = a < 0 ? -a : a;
     return b < 0 ? -m : m;
 }
@@ -1396,6 +1421,7 @@ static inline int64_t rt_dim_int(int64_t a, int64_t b, int bits, int line) {
     if (bits == 32 ? d > INT32_MAX : d > INT64_MAX) {
         char t[48];
         if (bits == 32) rt_fail(line, "dim(): %s does not fit in int32 (32 bits)", rt_i128_text(d, t));
+        if (bits == 0) rt_fail(line, "dim(): %s does not fit in int (64 bits)", rt_i128_text(d, t));      /* an int next to an int32 */
         rt_fail(line, "dim(): integer overflow (%s does not fit in 64 bits)", rt_i128_text(d, t));
     }
     return (int64_t)d;
@@ -1555,10 +1581,12 @@ static int64_t rt_len_trim(rt_str s) {
 static rt_str rt_str_trim(rt_str s, int line) { return rt_str_new(rt_cs(s), rt_len_trim(s), line); }
 static rt_str rt_str_repeat(rt_str s, int64_t k, int line) {
     if (k < 0) rt_fail(line, "repeat(): the count must be a whole number of 0 or more, got %lld", (long long)k);
+    if (s.n == 0) k = 0;                                              /* nothing, however many times */
+    else if (k > RT_MAX_COUNT / s.n) rt_fail(line, "repeat(): the result cannot be longer than %d characters", RT_MAX_COUNT);
     rt_str r;
     r.p = (char *)malloc((size_t)(s.n * k) + 1);
     if (!r.p) rt_fail(line, "out of memory");
-    for (int64_t i = 0; i < k; i++) if (s.n > 0) memcpy(r.p + i * s.n, s.p, (size_t)s.n);
+    for (int64_t i = 0; i < k; i++) memcpy(r.p + i * s.n, s.p, (size_t)s.n);
     r.n = s.n * k; r.p[r.n] = 0;
     return r;
 }
@@ -2020,6 +2048,7 @@ static rt_str rt_text_bool(bool v, int line) { return rt_str_cstr(v ? "true" : "
 static rt_str rt_str_copy(rt_str s, int line) { return rt_str_new(rt_cs(s), s.n, line); }
 static void rt_need_count(const char *fn, const char *what, int64_t n, int line) {
     if (n < 0) rt_fail(line, "%s(): %s must be a whole number of 0 or more, got %lld", fn, what, (long long)n);
+    if (n > RT_MAX_COUNT) rt_fail(line, "%s(): %s cannot be more than %d", fn, what, RT_MAX_COUNT);
 }
 /* `n` characters of `s` right- or left-aligned in `width` (blank-filled unless `fill`), `s` returned as is when it is already as wide */
 static rt_str rt_align(const char *s, int64_t n, int64_t width, char fill, bool right, int line) {
@@ -2059,11 +2088,13 @@ static rt_str rt_pad(const char *fn, rt_str text, bool is_text, int64_t width, r
     }
     return rt_align(rt_cs(text), text.n, width, fill.p[0], right, line);
 }
-static char *rt_snprintf_alloc(int line, const char *fmt, int prec, double x) {
-    int n = snprintf(NULL, 0, fmt, prec, x);
+/* `x` printed with `prec` digits, for the built-in `fn` (the counts are limited, so the text always fits) */
+static char *rt_snprintf_alloc(const char *fn, int line, const char *fmt, int64_t prec, double x) {
+    int n = snprintf(NULL, 0, fmt, (int)prec, x);
+    if (n < 0) rt_fail(line, "%s(): precision too big", fn);
     char *p = (char *)malloc((size_t)n + 1);
     if (!p) rt_fail(line, "out of memory");
-    snprintf(p, (size_t)n + 1, fmt, prec, x);
+    snprintf(p, (size_t)n + 1, fmt, (int)prec, x);
     return p;
 }
 /* NaN / Infinity as the interpreter writes them in a field of `width` (-1: no width); 0 for an ordinary number */
@@ -2101,12 +2132,12 @@ static rt_str rt_fit_text(char *text, int64_t width, bool fortran, int line) {  
     free(text);
     return r;
 }
-static rt_str rt_fixed(double x, int64_t decimals, int64_t width, int line) {              /* INT64_MIN: no width */
+static rt_str rt_fixed_for(const char *fn, double x, int64_t decimals, int64_t width, int line) {     /* `fn`: who asked */
     rt_need_count("fixed", "the number of decimals", decimals, line);
     if (width != INT64_MIN) rt_need_count("fixed", "the width", width, line);
     char sp[16];
     if (rt_special(x, width, sp)) return width > 0 ? rt_special_text(sp, width, line) : rt_str_cstr(sp, line);
-    char *text = rt_snprintf_alloc(line, "%.*f", (int)decimals, x);
+    char *text = rt_snprintf_alloc(fn, line, "%.*f", decimals, x);
     if (decimals == 0) { char *t = (char *)malloc(strlen(text) + 2); strcpy(t, text); strcat(t, "."); free(text); text = t; }
     if (width <= 0) return rt_take(text);
     int64_t n = (int64_t)strlen(text);
@@ -2119,49 +2150,52 @@ static rt_str rt_fixed(double x, int64_t decimals, int64_t width, int line) {   
     free(text);
     return r;
 }
+static rt_str rt_fixed(double x, int64_t decimals, int64_t width, int line) {              /* INT64_MIN: no width */
+    return rt_fixed_for("fixed", x, decimals, width, line);
+}
 static const char *rt_minus(double x) { return signbit(x) ? "-" : ""; }
 static void rt_exp_text(char *out, int e, bool fortran) {
     int a = e < 0 ? -e : e;
     if (a <= 99 || !fortran) sprintf(out, "E%c%02d", e < 0 ? '-' : '+', a);
     else sprintf(out, "%c%03d", e < 0 ? '-' : '+', a);
 }
-/* |x| to `digits` significant digits: the digit string (no point) and the exponent, |x| = d.ddd * 10**e */
-static void rt_significant(double x, int64_t digits, char *d, int *e) {
-    char *s = rt_snprintf_alloc(0, "%.*e", (int)(digits - 1), fabs(x));
+/* |x| to `digits` significant digits: the digit string (no point, to be freed) and the exponent, |x| = d.ddd * 10**e */
+static char *rt_significant(const char *fn, int line, double x, int64_t digits, int *e) {
+    char *s = rt_snprintf_alloc(fn, line, "%.*e", digits - 1, fabs(x));
     char *ex = strchr(s, 'e');
     int k = 0;
-    for (char *c = s; c < ex; c++) if (*c != '.') d[k++] = *c;
-    d[k] = 0;
     *e = atoi(ex + 1);
-    free(s);
+    for (char *c = s; c < ex; c++) if (*c != '.') s[k++] = *c;
+    s[k] = 0;
+    return s;
 }
 static char *rt_cat3(const char *a, const char *b, const char *c) {
     char *p = (char *)malloc(strlen(a) + strlen(b) + strlen(c) + 1);
     strcpy(p, a); strcat(p, b); strcat(p, c);
     return p;
 }
-static char *rt_scientific_text(double x, int64_t digits, bool fortran) {
+static char *rt_scientific_text(const char *fn, int line, double x, int64_t digits, bool fortran) {
     char ex[16];
     if (fortran) {
         if (x == 0) {
             rt_exp_text(ex, 0, true);
             char *zeros = (char *)malloc((size_t)digits + 1);
+            if (!zeros) rt_fail(line, "out of memory");
             memset(zeros, '0', (size_t)digits); zeros[digits] = 0;
             char *mid = rt_cat3("0.", zeros, ex);
             char *r = rt_cat3(rt_minus(x), mid, "");
             free(zeros); free(mid);
             return r;
         }
-        char *d = (char *)malloc((size_t)digits + 8);
         int e;
-        rt_significant(x, digits, d, &e);
+        char *d = rt_significant(fn, line, x, digits, &e);
         rt_exp_text(ex, e + 1, true);
         char *mid = rt_cat3("0.", d, ex);
         char *r = rt_cat3(rt_minus(x), mid, "");
         free(d); free(mid);
         return r;
     }
-    char *s = rt_snprintf_alloc(0, "%.*e", (int)digits, fabs(x));
+    char *s = rt_snprintf_alloc(fn, line, "%.*e", digits, fabs(x));
     char *p = strchr(s, 'e');
     int e = atoi(p + 1);
     *p = 0;
@@ -2176,7 +2210,7 @@ static rt_str rt_scientific(double x, int64_t digits, int64_t width, bool fortra
     if (fortran && digits < 1) rt_fail(line, "scientific(): the \"fortran\" style needs at least 1 digit");
     char sp[16];
     if (rt_special(x, width, sp)) return width > 0 ? rt_special_text(sp, width, line) : rt_str_cstr(sp, line);
-    return rt_fit_text(rt_scientific_text(x, digits, fortran), width, fortran, line);
+    return rt_fit_text(rt_scientific_text("scientific", line, x, digits, fortran), width, fortran, line);
 }
 static void rt_strip_zeros(char *s) {
     if (!strchr(s, '.')) return;
@@ -2193,11 +2227,11 @@ static rt_str rt_general(double x, int64_t digits, int64_t width, bool fortran, 
     char dg[400]; int e = 0;
     if (fortran) {
         int k = 0;
-        if (x != 0) { char *d = (char *)malloc((size_t)digits + 8); rt_significant(x, digits, d, &e); free(d); k = e + 1; }
+        if (x != 0) { free(rt_significant("general", line, x, digits, &e)); k = e + 1; }
         if (x == 0 || (0 <= k && k <= digits)) {
             int64_t decimals = x == 0 ? digits - 1 : digits - k;
             int64_t w = width > 0 ? (width - 4 > 0 ? width - 4 : 0) : INT64_MIN;
-            rt_str body = rt_fixed(x, decimals, w, line);
+            rt_str body = rt_fixed_for("general", x, decimals, w, line);
             if (strchr(rt_cs(body), '*')) { rt_free_str(&body); return rt_stars(width, line); }
             char *t = rt_cat3(rt_cs(body), "    ", "");
             rt_free_str(&body);
@@ -2205,23 +2239,21 @@ static rt_str rt_general(double x, int64_t digits, int64_t width, bool fortran, 
             free(t);
             return r;
         }
-        return rt_fit_text(rt_scientific_text(x, digits, true), width, true, line);
+        return rt_fit_text(rt_scientific_text("general", line, x, digits, true), width, true, line);
     }
     char *text;
     if (x == 0) text = rt_cat3(rt_minus(x), "0", "");
     else {
-        char *d = (char *)malloc((size_t)digits + 8);
-        rt_significant(x, digits, d, &e);
-        free(d);
+        free(rt_significant("general", line, x, digits, &e));
         if (e < -4 || e >= digits) {
-            char *s = rt_snprintf_alloc(line, "%.*e", (int)(digits - 1), fabs(x));
+            char *s = rt_snprintf_alloc("general", line, "%.*e", digits - 1, fabs(x));
             *strchr(s, 'e') = 0;
             rt_strip_zeros(s);
             char ex[16]; rt_exp_text(ex, e, false);
             text = rt_cat3(rt_minus(x), s, ex);
             free(s);
         } else {
-            char *s = rt_snprintf_alloc(line, "%.*f", (int)(digits - 1 - e), fabs(x));
+            char *s = rt_snprintf_alloc("general", line, "%.*f", digits - 1 - e, fabs(x));
             rt_strip_zeros(s);
             text = rt_cat3(rt_minus(x), s, "");
             free(s);

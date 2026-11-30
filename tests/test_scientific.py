@@ -44,6 +44,27 @@ class ScientificTests(unittest.TestCase):
                 run(expr)
 
 
+class LimitTests(unittest.TestCase):
+    """A number of digits, a width and the length `repeat` builds are at most 1000000."""
+    def test_up_to_the_limit(self):
+        for expr in ["fixed(1.5, 2, 1000000)", "right(1, 1000000)", 'left("a", 1000000)', 'repeat("a", 1000000)']:
+            with self.subTest(expr=expr):
+                self.assertEqual(run(f"len({expr})"), "1000000")
+        self.assertEqual(run('len(repeat("", 9223372036854775807))'), "0")
+
+    def test_past_the_limit(self):
+        digits, decimals, width = [f"the {w} cannot be more than 1000000" for w in ("number of digits", "number of decimals", "width")]
+        long = "the result cannot be longer than 1000000 characters"
+        for expr, msg in [("fixed(1.5, 1000001)", "fixed\\(\\): " + decimals), ("fixed(1.5, 2, 1000001)", "fixed\\(\\): " + width),
+                          ("scientific(1.5, 1000001)", "scientific\\(\\): " + digits), ("scientific(1.5, 2, 1000001)", width),
+                          ("general(1.5, 1000001)", "general\\(\\): " + digits), ("general(1.5, 2, 1000001)", width),
+                          ("right(1, 1000001)", "right\\(\\): " + width), ('left("a", 1000001)', "left\\(\\): " + width),
+                          ('repeat("a", 1000001)', "repeat\\(\\): " + long), ('repeat("abc", 333334)', long),
+                          ('repeat("ab", 9223372036854775807)', long)]:
+            with self.subTest(expr=expr), self.assertRaisesRegex(Exception, msg):
+                run(expr)
+
+
 class GeneralTests(unittest.TestCase):
     def test_plain_style_is_the_shorter_form(self):
         for expr, want in [("general(123.0, 4)", "123"), ("general(0.5, 4)", "0.5"), ("general(12345.678, 4)", "1.235E+04"),

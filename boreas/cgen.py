@@ -2417,10 +2417,18 @@ class Compiler:
                 ok = ok and ts[0].rank in (1, 2) and ts[1].rank in (1, 2)
             if not ok:
                 self.refuse(f"{name}() of anything but two real or two int arrays of the right rank", e)
-        elif any(r != 0 for r in ranks) and not (name in ("max", "min") and self.text_pick(e)):
+        elif any(r != 0 for r in ranks) and not (name in ("max", "min") and (self.text_pick(e) or self.number_pick(e))):
             self.refuse(f"{name}() of an array", e)
         if name in ("mod", "min", "max", "int", "sign", "modulo", "dim", "atan2", "atan") and any(self.types[id(a)].kind in ("logical",) for a in e.args):
             self.refuse(f"{name}() of a logical", e)
+
+    def number_pick(self, e):
+        """max or min of two or more numbers where some are arrays (all of one rank), taken element by element."""
+        ts = [self.types.get(id(a)) for a in e.args]
+        if len(ts) < 2 or any(t is None or t.optional or t.kind not in ("int", "int32", "real", "real32") for t in ts) \
+                or any(self.is_optional_value(a) for a in e.args):
+            return False
+        return len({t.rank for t in ts if t.rank > 0}) == 1
 
     def text_pick(self, e):
         """max or min of texts, or merge of two texts: single ones or arrays."""
@@ -2572,6 +2580,23 @@ class Compiler:
         return self.cast(atom, kind, to)
 
     # -- values ---------------------------------------------------------------------------------------------------------
+    def adapt_literal_args(self, nodes, vals, line):
+        """The interpreter's rule for a built-in function: a whole-number literal next to an int32 argument is an int32 (if it
+        fits), and a real literal next to a real32 argument is a real32 (stopping if it is too large for one)."""
+        kinds = {self.last_raw[id(a)].t.kind for a in nodes if id(a) in self.last_raw}
+        out = []
+        for a, v in zip(nodes, vals):
+            number = a if isinstance(a, Num) else a.operand if isinstance(a, Unary) and isinstance(a.operand, Num) else None
+            if number is not None and v.t.rank == 0:
+                raw = self.last_raw[id(a)].t.kind
+                signed = -number.value if number is not a and a.op == "-" else number.value
+                if "int32" in kinds and raw == "int" and -2 ** 31 <= signed < 2 ** 31:
+                    v = V(Type("int32"), self.tmp("int32_t", f"((int32_t){v.atom})"))
+                elif "real32" in kinds and raw == "real":
+                    v = V(Type("real32"), self.tmp("float", f"rt_r32({self.last_raw[id(a)].atom}, {line})"))
+            out.append(v)
+        return out
+
     def value(self, e, exact=False):
         """The value of `e` (after the conversion the checker recorded for it). `exact`: a whole number that the checker
         converts to real32 stays a whole number, because the interpreter works `int op real32` out in double precision
@@ -3859,10 +3884,11 @@ class Compiler:
                 if name == "dim":
                     return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_dim_int({ia}, {ib}, 32, {line}))"))
                 return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_modulo({ia}, {ib}, {line}))"))
+            mixed = "int32" in kinds              # (the interpreter then words an overflow another way)
             if name == "sign":
-                return V(Type("int"), self.tmp("int64_t", f"rt_sign_int({ia}, {ib}, {line})"))
+                return V(Type("int"), self.tmp("int64_t", f"rt_sign_int({ia}, {ib}, {'true' if mixed else 'false'}, {line})"))
             if name == "dim":
-                return V(Type("int"), self.tmp("int64_t", f"rt_dim_int({ia}, {ib}, 64, {line})"))
+                return V(Type("int"), self.tmp("int64_t", f"rt_dim_int({ia}, {ib}, {0 if mixed else 64}, {line})"))
             return V(Type("int"), self.tmp("int64_t", f"rt_modulo({ia}, {ib}, {line})"))
         if name == "sign":
             r = f"copysign(fabs({d[0]}), {d[1]})"
@@ -3903,7 +3929,7 @@ class Compiler:
         if name in BESSEL or name in SYSTEM:
             return self.system_function(e)
         if name == "cmplx":
-            vals = [self.value(a) for a in e.args]
+            vals = self.adapt_literal_args(e.args, [self.value(a) for a in e.args], line)
             if len(vals) == 1 and vals[0].t.kind == "complex":
                 return vals[0]
             re = self.cast(vals[0].atom, vals[0].t.kind, "real")
@@ -3972,6 +3998,7 @@ class Compiler:
         if name in SPECIALS:
             return V(Type("real"), self.tmp("double", "NAN" if name == "nan" else "INFINITY"))
         vals = [self.value(a, exact=name in ("mod", "min", "max") or name in ELEMENTAL2 or name in BITFUNCS) for a in e.args]
+        vals = self.adapt_literal_args(e.args, vals, line)
         if name == "norm2":
             a, k, f = vals[0], self.loop_var(), self.tmp("rt_fsum", "{0}")
             x = self.elem(a, k)
@@ -4040,22 +4067,43 @@ class Compiler:
                         self.emit(f"if (rt_str_cmp({at(v, v.t.rank)}, {out}) {op} 0) {out} = {at(v, v.t.rank)};")
                     return out
                 return self.pick_text(vals, [v for v in vals if v.t.rank > 0], line, best)
-            if kind == "real32" and any(k != "real32" for k in kinds):     # compared as the interpreter does: in double
-                xs = [self.cast(a, k, "real") for a, k in zip(atoms, kinds)]
-                best = self.tmp("double", xs[0])
-                for x in xs[1:]:
-                    self.emit(f"if ({x} {op} {best}) {best} = {x};")
-                return V(Type(kind), self.tmp("float", f"rt_r32({best}, {line})"))
-            xs = [self.cast(a, k, kind) for a, k in zip(atoms, kinds)]
-            best = self.tmp(CSCALAR[kind], xs[0])
-            for x in xs[1:]:
-                self.emit(f"if ({x} {op} {best}) {best} = {x};")
-            return V(Type(kind), best)
+            arrays = [v for v in vals if v.t.rank > 0]
+            if not arrays:
+                return V(Type(kind), self.pick_number(op, atoms, kinds, kind, line))
+            if len(arrays) > 1:                       # every array's shape is checked before any element is looked at
+                self.n += 1
+                n = self.n
+                self.emit(f"const int64_t *ps{n}[] = {{{', '.join(f'{v.atom}.shape' for v in arrays)}}};")
+                self.emit(f"const int pr{n}[] = {{{', '.join(f'{v.atom}.rank' for v in arrays)}}};")
+                self.emit(f"rt_common_shape({len(arrays)}, ps{n}, pr{n}, {line});")
+            res = self.array_like(arrays[0], kind)
+            k = self.loop_var()
+            self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {{")
+            self.depth += 1
+            at = [self.elem(v, k) if v.t.rank > 0 else v.atom for v in vals]
+            self.emit(f"{res}.data[{k}] = {self.pick_number(op, at, kinds, kind, line)};")
+            self.depth -= 1
+            self.emit("}")
+            return V(Type(kind, arrays[0].t.rank), res)
         if name == "int" and len(atoms) == 1:
             if kinds[0] in ("int", "int32"):
                 return V(Type("int"), self.cast(atoms[0], kinds[0], "int"))
             return V(Type("int"), self.tmp("int64_t", f"rt_trunc_int({self.cast(atoms[0], kinds[0], 'real')}, {line})"))
         raise NotCompiled(f"the function '{name}' with {len(atoms)} arguments", line)
+
+    def pick_number(self, op, atoms, kinds, kind, line):
+        """The greatest (`op` is >) or least of the single numbers `atoms`, the first of equal ones, as a value of `kind`."""
+        if kind == "real32" and any(k != "real32" for k in kinds):     # compared as the interpreter does: in double
+            xs = [self.cast(a, k, "real") for a, k in zip(atoms, kinds)]
+            best = self.tmp("double", xs[0])
+            for x in xs[1:]:
+                self.emit(f"if ({x} {op} {best}) {best} = {x};")
+            return self.tmp("float", f"rt_r32({best}, {line})")
+        xs = [self.cast(a, k, kind) for a, k in zip(atoms, kinds)]
+        best = self.tmp(CSCALAR[kind], xs[0])
+        for x in xs[1:]:
+            self.emit(f"if ({x} {op} {best}) {best} = {x};")
+        return best
 
     def reduction(self, name, a, line):
         kind = a.t.kind
@@ -5445,15 +5493,20 @@ def find_compiler():
     return None
 
 
+def c_flags():
+    """The flags the C of a program is compiled with (the results depend on them)."""
+    # -fno-builtin-sinf ...: the single-precision library functions must run at run time, as the interpreter's do. A compiler
+    # that knows sinf may work a constant argument out itself, correctly rounded, where the C library is a bit off now and then.
+    return ["-O2", "-std=gnu11", "-ffp-contract=off", "-fwrapv", "-w",
+            *(f"-fno-builtin-{name}" for name in (*SINGLE_LIBM.values(), "powf"))]
+
+
 def build(src_c, output, release=False, keep=False):
     """Compile the C text to the executable `output`; returns None, or the compiler's complaint."""
     cc = find_compiler()
     if cc is None:
         return "no C compiler found (set CC, or install cc, clang or gcc)"
-    # -fno-builtin-sinf ...: the single-precision library functions must run at run time, as the interpreter's do. A compiler
-    # that knows sinf may work a constant argument out itself, correctly rounded, where the C library is a bit off now and then.
-    flags = ["-O2", "-std=gnu11", "-ffp-contract=off", "-fwrapv", "-w",
-             *(f"-fno-builtin-{name}" for name in (*SINGLE_LIBM.values(), "powf"))]
+    flags = c_flags()
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "prog.c")
         with open(path, "w") as f:
