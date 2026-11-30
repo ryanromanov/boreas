@@ -191,6 +191,9 @@ class Compiler:
         self.arrays = []                # the local arrays of the function being written (freed at its end)
         self.module_colls = {}
         self.map_subs = {}              # the `r.m[key]` nodes seen while checking, and the map each one is
+        self.entry_maps = {}            # the `g[key]` nodes (and `g[key][i]`) of a map of sets or arrays, likewise
+        self.coll_calls = set()         # the `call add(...)` and `call remove(...)` statements that mean the built-in ones
+        self.checked = False            # everything has been checked: what is left is writing the C
         self.temps = []                 # array temporaries of the statement being written (freed after it)
         self.records = {}               # the record types the program defines (all of them are handled, or it is refused)
         self.rec_order = []             # their names, fields before the records that hold them
@@ -1815,7 +1818,15 @@ class Compiler:
 
     def entry_map(self, e, chained=False):
         """For `g[key]` or `r.m[key]` (with `[i]` after it, if `chained`) where the map's entries are sets or arrays: the map's
-        Type, else None."""
+        Type, else None. (Worked out when the procedure is checked, where its variables are known; remembered for when it is written.)"""
+        if self.checked:
+            return self.entry_maps.get((id(e), chained))
+        vt = self.entry_map_work(e, chained)
+        if vt is not None:
+            self.entry_maps[(id(e), chained)] = vt
+        return vt
+
+    def entry_map_work(self, e, chained):
         if isinstance(e, Apply) and e.bracket and (e.chain is not None) == chained and e.name in self.locals_of_body \
                 and len(e.args) == 1 and not isinstance(e.args[0], (Slice, NamedArg)):
             vt = self.vtypes.get(e.name)
@@ -1828,6 +1839,8 @@ class Compiler:
     def map_sub_type(self, e):
         """For `r.m[key]` (a subscripted map field of a record): the map's Type, else None. (Worked out when the procedure is
         checked, where its variables are known; remembered for when it is written.)"""
+        if self.checked:
+            return self.map_subs.get(id(e))
         t = self.map_sub_work(e)
         if t is not None:
             self.map_subs[id(e)] = t
@@ -1897,7 +1910,12 @@ class Compiler:
         self.coll_ok_nodes.add(id(e))
 
     def is_coll_call(self, s):
-        return s.receiver is None and s.name in ("add", "remove") and self.fn(s.name) is None and s.name not in self.vtypes
+        if self.checked:
+            return id(s) in self.coll_calls
+        found = s.receiver is None and s.name in ("add", "remove") and self.fn(s.name) is None and s.name not in self.vtypes
+        if found:
+            self.coll_calls.add(id(s))
+        return found
 
     def check_entry_element(self, e):
         """`m["a"][i]`: one element of an array that lives in a map (a single whole-number subscript, no ranges)."""
@@ -1927,10 +1945,12 @@ class Compiler:
         """`do key, value in m`, `do x in set` and `do x in array`: the loop variables are declared with exactly the kinds they take."""
         src = s.source
         st = self.types.get(id(src))
+        nested = None                                       # the Type of the values, when they are sets or arrays
         if self.is_coll_var(src):
             ct = self.coll_type(src)
             if ct.kind == "map" and ct.args[1] in NESTED:
-                self.refuse("a do ... in loop over a map whose values are sets or arrays", s)
+                self.check_nested_loop(s)
+                nested = self.nested_type(ct.args[1])
             self.coll_ok_nodes.add(id(src))
             kinds_ = [ct.args[0]] + ([ct.args[1]] if ct.kind == "map" else [])
         elif st is not None and st.rank >= 1 and st.kind in ("int", "int32", "real", "real32", "logical", "string"):
@@ -1939,11 +1959,43 @@ class Compiler:
             self.refuse("a do ... in loop over anything but a map or set variable or an array of numbers or texts", s)
         if len(s.vars) != len(kinds_) or len(set(s.vars)) != len(s.vars):
             self.refuse("a do ... in loop with the wrong number of variables", s)
-        for name, want in zip(s.vars, kinds_):
+        for i, (name, want) in enumerate(zip(s.vars, kinds_)):
             vt = self.vtypes.get(name)
-            if name not in self.locals_of_body or name in self.fixed_names or name in self.typevars or vt is None or vt.rank != 0 \
-                    or vt.optional or vt.kind != want or name in self.allocs:
+            plain = name in self.locals_of_body and name not in self.fixed_names and name not in self.typevars and vt is not None \
+                and not vt.optional and name not in self.allocs
+            if nested is not None and i == 1:               # a set of the same type, or an array (not allocatable) of the same kind
+                ok = plain and vt.rank == nested.rank and vt.kind == nested.kind and (nested.kind != "set" or vt.args == nested.args)
+                if not ok:
+                    self.refuse(f"the loop variable '{name}', which is not declared as a set or a fixed-size array the values fit", s)
+            elif not (plain and vt.rank == 0 and vt.kind == want):
                 self.refuse(f"the loop variable '{name}', which is not declared as a plain {want}", s)
+
+    def check_nested_loop(self, s):
+        """A loop over a map whose values are sets or arrays walks a copy of them. The interpreter's loop walks the very sets and
+        arrays the map held when it started, so it sees a change made inside one (but not a value replaced or removed): a body
+        that changes one inside is refused, and so is a map that other code can reach (a module variable, a record's field)."""
+        src = s.source
+        if not (isinstance(src, Var) and src.name in self.locals_of_body):
+            self.refuse("a do ... in loop over a map of sets or arrays that is not a local variable or a parameter", s)
+
+        def inside(t):                                      # `m[key][...]`
+            return isinstance(t, Apply) and t.bracket and t.name == src.name and t.chain is not None
+
+        def entry(t):                                       # `m[key]`
+            return isinstance(t, Apply) and t.bracket and t.name == src.name and t.chain is None
+        for n in walk(s.body):
+            changed = []
+            if isinstance(n, Assign):
+                changed = [inside(n.target)]
+            elif isinstance(n, MultiAssign):
+                changed = [inside(t) for t, _ in n.targets if t is not None]
+            elif isinstance(n, Call):
+                marks = n.marks or [False] * len(n.args)
+                changed = [m and inside(a) for a, m in zip(n.args, marks)]
+                if self.is_coll_call(n) and n.args:        # `call add(@m[key], x)` changes the set itself
+                    changed.append(entry(n.args[0]))
+            if any(changed):
+                self.refuse(f"a change inside a set or array of '{src.name}' in a loop over it", n)
 
     def check_coll_builtin(self, e):
         name = e.name
@@ -4401,7 +4453,13 @@ class Compiler:
                     self.emit(f"{access} = {sn}.data[i{ident}];")
                 continue
             cell = f"{sn}.{which}[i{ident}]"
-            if kind == "string":
+            if which == "v" and kind in NESTED:
+                nt = self.nested_type(kind)
+                if nt.kind == "set":
+                    self.emit(f"rt_map_set(&{access}, (const rt_map *){cell}.p, {line});")
+                else:
+                    self.emit(f'rt_loop_{nt.kind}_value(&{access}, (const rt_{nt.kind}_arr *){cell}.p, "{name}", {line});')
+            elif kind == "string":
                 self.emit(f"rt_str_set(&{access}, {cell}.s, {line});")
             else:
                 self.emit(f"{access} = {cell}.{ {'int': 'i', 'real': 'd', 'logical': 'b'}[kind] };")
@@ -5445,6 +5503,7 @@ class Compiler:
 
     def program(self):
         self.check()
+        self.checked = True
         protos, defs = [], []
         for f in all_functions(self):
             proto, text = self.function(f)
