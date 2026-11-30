@@ -48,14 +48,16 @@ for _k in ("int", "int32"):
             EXTREME_CASES[f"sign {_k} {_j} {_b}"] = lowest(_k) + f"  {_j} :: b\n  b = {_b}\n  println(sign(a, b))"
         EXTREME_CASES[f"dim {_k} {_j}"] = f"  {_k} :: a\n  {_j} :: b\n  a = 2147483647\n  b = -3\n  println(dim(a, b))\n" + lowest(_j, "c") + "  println(dim(1, c))"
     EXTREME_CASES[f"abs {_k}"] = lowest(_k) + "  println(abs(a))"
-for _text, _k in (("ab", "9223372036854775807"), ("ab", "4611686018427387904"), ("abcd", "4611686018427387905"), ("abcd", "2305843009213693952"),
-                  ("", "9223372036854775807"), ("", "0"), ("ab", "0"), ("ab", "3")):
+for _call in ("fixed(1.5, 1000000)", "fixed(1.5, 2, 1000000)", "fixed(1.5, 2, 1000001)", "scientific(0.0, 1000000, 0, \"fortran\")",
+              "scientific(1.5, 1000000)", "general(0.001, 1000000)", "general(0.0, 1000000, 0, \"fortran\")", "general(1.5, 3, 1000001)",
+              "right(1, 1000000)", "right(1, 1000001)", "left(\"a\", 1000000)", "left(\"a\", 9223372036854775807)",
+              "repeat(\"a\", 1000000)", "repeat(\"a\", 1000001)", "repeat(\"abc\", 333333)", "repeat(\"abc\", 333334)"):
+    EXTREME_CASES[f"limit {_call}"] = f"  println(len({_call}))"
+for _text, _k in (("ab", "9223372036854775807"), ("abcd", "4611686018427387905"), ("", "9223372036854775807"), ("", "0"), ("ab", "0"), ("ab", "3")):
     EXTREME_CASES[f"repeat {_text!r} {_k}"] = f'  int :: k\n  k = {_k}\n  println("[" + repeat("{_text}", k) + "]")'
 for _x in ("0.0", "-0.0", "1.5", "0.001", "-1234.5678"):
-    for _n in ("800", "2147483649", "4294967298", "9223372036854775807"):
+    for _n in ("800", "1000001", "9223372036854775807"):
         for _fn, _tail in (("fixed", ""), ("fixed", ", 12"), ("scientific", ""), ("general", ""), ("scientific", ', 12, "fortran"'), ("general", ', 12, "fortran"')):
-            if _x.endswith("0.0") and "fortran" in _tail and _fn == "scientific" and _n != "800":
-                continue                     # (the interpreter writes that many zeros)
             EXTREME_CASES[f"{_fn} {_x} {_n} {_tail}"] = f"  println({_fn}({_x}, {_n}{_tail}))"
 
 
@@ -565,7 +567,7 @@ class ErrorTests(unittest.TestCase):
                 same_as_interpreter(self, prog(body))
 
     def test_the_ends_of_the_integer_ranges_and_huge_digit_counts_match_the_interpreter(self):
-        """sign, dim and abs at the lowest values (the value, or the message), and counts of digits too large to print."""
+        """sign, dim and abs at the lowest values (the value, or the message), and counts and widths at and past the limit of 1000000."""
         for name, body in EXTREME_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, prog(body))

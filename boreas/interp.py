@@ -1115,9 +1115,16 @@ def describe(v):
     return str(v)
 
 
-def _count(name, what, n):
+# The most digits or characters one of the text built-ins may be asked for (Fortran has no set limit: it stops when
+# memory runs out, which would differ between the interpreter and a compiled program). cruntime.h has the same number.
+MAX_COUNT = 1_000_000
+
+
+def _count(name, what, n, most=MAX_COUNT):
     if type_of(n) not in INT_RANGE or n < 0:
         raise TypeError(f"{what} must be a whole number of 0 or more, got {describe(n)}")
+    if most is not None and n > most:
+        raise ValueError(f"{what} cannot be more than {most}")
     return int(n)
 
 
@@ -1272,7 +1279,10 @@ def _pad(side):
 def _repeat(text, n):
     if not isinstance(text, str):
         raise TypeError(f"needs a string, got {type_of(text)}")
-    return text * _count("repeat", "the count", n)
+    n = _count("repeat", "the count", n, most=None)       # (any number of empty texts is fine)
+    if len(text) * n > MAX_COUNT:
+        raise ValueError(f"the result cannot be longer than {MAX_COUNT} characters")
+    return text * n
 
 
 def _need_number(name, x):

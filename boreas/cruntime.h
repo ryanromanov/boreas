@@ -8,13 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include <limits.h>
 #include <math.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
 #include <float.h>
+#define RT_MAX_COUNT 1000000         /* interp.py's MAX_COUNT */
 
 typedef __int128 rt_i128;
 
@@ -1582,7 +1582,7 @@ static rt_str rt_str_trim(rt_str s, int line) { return rt_str_new(rt_cs(s), rt_l
 static rt_str rt_str_repeat(rt_str s, int64_t k, int line) {
     if (k < 0) rt_fail(line, "repeat(): the count must be a whole number of 0 or more, got %lld", (long long)k);
     if (s.n == 0) k = 0;                                              /* nothing, however many times */
-    else if (k > INT64_MAX / s.n) rt_fail(line, "repeat(): repeated string is too long");
+    else if (k > RT_MAX_COUNT / s.n) rt_fail(line, "repeat(): the result cannot be longer than %d characters", RT_MAX_COUNT);
     rt_str r;
     r.p = (char *)malloc((size_t)(s.n * k) + 1);
     if (!r.p) rt_fail(line, "out of memory");
@@ -2048,6 +2048,7 @@ static rt_str rt_text_bool(bool v, int line) { return rt_str_cstr(v ? "true" : "
 static rt_str rt_str_copy(rt_str s, int line) { return rt_str_new(rt_cs(s), s.n, line); }
 static void rt_need_count(const char *fn, const char *what, int64_t n, int line) {
     if (n < 0) rt_fail(line, "%s(): %s must be a whole number of 0 or more, got %lld", fn, what, (long long)n);
+    if (n > RT_MAX_COUNT) rt_fail(line, "%s(): %s cannot be more than %d", fn, what, RT_MAX_COUNT);
 }
 /* `n` characters of `s` right- or left-aligned in `width` (blank-filled unless `fill`), `s` returned as is when it is already as wide */
 static rt_str rt_align(const char *s, int64_t n, int64_t width, char fill, bool right, int line) {
@@ -2087,14 +2088,13 @@ static rt_str rt_pad(const char *fn, rt_str text, bool is_text, int64_t width, r
     }
     return rt_align(rt_cs(text), text.n, width, fill.p[0], right, line);
 }
-/* `x` printed with `prec` digits, for the built-in `fn`. A count past an int is the interpreter's "precision too big"; one just under
-   it, whose text C cannot make (it would be longer than an int holds), stops the same way instead of writing past the buffer. */
+/* `x` printed with `prec` digits, for the built-in `fn` (the counts are limited, so the text always fits) */
 static char *rt_snprintf_alloc(const char *fn, int line, const char *fmt, int64_t prec, double x) {
-    int n = prec > INT_MAX ? -1 : snprintf(NULL, 0, fmt, (int)prec, x);
+    int n = snprintf(NULL, 0, fmt, (int)prec, x);
     if (n < 0) rt_fail(line, "%s(): precision too big", fn);
     char *p = (char *)malloc((size_t)n + 1);
     if (!p) rt_fail(line, "out of memory");
-    if (snprintf(p, (size_t)n + 1, fmt, (int)prec, x) != n) rt_fail(line, "%s(): precision too big", fn);
+    snprintf(p, (size_t)n + 1, fmt, (int)prec, x);
     return p;
 }
 /* NaN / Infinity as the interpreter writes them in a field of `width` (-1: no width); 0 for an ordinary number */

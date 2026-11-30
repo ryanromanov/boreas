@@ -167,6 +167,9 @@ go inside a longer line: `"n = " + text(n) + ", done = " + text(true)`. Strings 
 read as `[1, 2, 3]`. `fixed(x, d, w)` right-aligns in `w`
 characters, dropping the leading 0 if that makes it fit (`.500`).
 
+A number of digits or a width can be at most 1000000, and so can the length of what `repeat` builds; asking for
+more stops the program (`right(): the width cannot be more than 1000000`).
+
 `tf(flag)` is `"T"` or `"F"`, the letters Fortran's `L` prints: `right(tf(done), 5)`. `right` and `left` also
 take a logical on its own (`right(true, 6)` is `  true`).
 
