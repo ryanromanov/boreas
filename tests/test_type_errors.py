@@ -109,6 +109,27 @@ class FineTests(unittest.TestCase):
             self.assertEqual(got, [], f"{body!r}: {got}")
 
 
+class MapEntrySectionTests(unittest.TestCase):
+    """`m[key][lo:hi]` is part of an array that lives in a map: an array, not a single value."""
+    DEFS = "subroutine bump(inout int[] :: a)\n  @a[1] = a[1] + 100\nend subroutine\n"
+    SETUP = "  map[string, int[]] :: m\n  m[\"b\"] = [1, 2, 3]\n"
+
+    def test_sections_that_run_are_not_reported(self):
+        for body in ['m["b"][:] = [8, 9, 10]', 'm["b"][2:3] = [8, 9]', 'm["b"][1:3:2] = [8, 9]', 'm["b"][:] = m["b"] * 2',
+                     'call bump(@m["b"][:])', 'call bump(@m["b"][2:3])', 'int[2] :: w = m["b"][1:2]', 'm["b"][2] = 5']:
+            with self.subTest(body):
+                self.assertEqual(messages("  " + body, self.DEFS, self.SETUP), [])
+                run_bor(self.DEFS + "program t\n" + self.SETUP + "  " + body + "\nend program\n")
+
+    def test_mistakes_with_sections_are_reported_as_the_interpreter_says_them(self):
+        for body, message in [('int :: s = m["b"][1:2]', "cannot assign array to int"), ('m["b"][:] = [1.5, 2.0, 3.0]', "cannot assign real to int"),
+                              ('m["b"][1:2] = ["a", "b"]', "cannot assign string to int")]:
+            with self.subTest(body):
+                self.assertEqual(messages("  " + body, self.DEFS, self.SETUP), [message])
+                with self.assertRaisesRegex(LangError, message):
+                    run_bor(self.DEFS + "program t\n" + self.SETUP + "  " + body + "\nend program\n")
+
+
 class WhereTests(unittest.TestCase):
     def test_the_line_and_column(self):
         src = "program t\n  int :: n\n  println(n)\n  n = 2.5\nend program\n"
