@@ -224,7 +224,8 @@ With `use ieee` those operations give `NaN`, `Infinity` or `-Infinity` and the p
 follow IEEE (every comparison with NaN is false except `/=`). `isnan(x)` and `isinf(x)` test a value (also
 element by element on arrays), and `nan()` and `infinity()` make one on purpose; those four work with or
 without `use ieee`. Printing writes `NaN`, `Infinity` and `-Infinity` as gfortran does, and `fixed` pads them
-like Fortran's `F8.2`. Integer division by zero and turning NaN into an integer stop the program either way.
+like Fortran's `F8.2`. Integer division by zero (also in `mod` and `modulo` of two whole numbers) and turning
+NaN into an integer stop the program either way.
 `boreas convert` writes `use ieee` into every converted program, since Fortran programs may rely on it.
 
 ## Constants
