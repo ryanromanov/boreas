@@ -63,6 +63,87 @@ for _x in ("0.0", "-0.0", "1.5", "0.001", "-1234.5678"):
             EXTREME_CASES[f"{_fn} {_x} {_n} {_tail}"] = f"  println({_fn}({_x}, {_n}{_tail}))"
 
 
+# `do key, value in m` over a map whose values are sets or arrays
+LOOP_NEST_DEFS = """subroutine bump(inout int[] :: a)
+  @a[1] = a[1] + 100
+end subroutine
+subroutine reset(inout map[string, int[]] :: m)
+  @m["c"] = [555]
+  @m["b"][1] = 444
+end subroutine
+subroutine walk(inout map[string, int[]] :: m)
+  string :: k
+  int[1] :: v
+  do k, v in m
+    println(k, v)
+    @m[k] = v + 1
+  end do
+end subroutine
+subroutine wipe(inout map[string, set[int]] :: m)
+  call add(@m["b"], 77)
+  call remove(@m, "c")
+end subroutine
+function first(map[string, int[]] :: m) -> int
+  string :: k
+  int[1] :: v
+  do k, v in m
+    return v[1]
+  end do
+  return 0
+end function
+function build() -> map[string, set[int]]
+  map[string, set[int]] :: g
+  g["z"] = {26}
+  return g
+end function
+
+"""
+
+
+def _loop_over(kind, values, var, change):
+    fill = "".join(f'  m["{k}"] = {v}\n' for k, v in zip("abc", values))
+    return (f'  {kind} :: m\n  {kind} :: o\n  {var} :: v\n  {var} :: w\n  string :: k\n  string :: j\n{fill}  do k, v in m\n    println(k, v)\n'
+            f'    if k == "a" then\n      {change}\n    end if\n  end do\n  println(m, k, v)')
+
+
+LOOP_NEST_CASES = {}
+for _c in ('n = 1', 'm["b"] = [7]', 'm["b"] = [7, 8]', 'call remove(@m, "b")', 'm = o', 'm = m', 'call bump(@m["b"])', 'call reset(@m)', 'call walk(@m)', 'm["z"] = [26]',
+           'm[k] = v + 1', 'v[1] = 50\n      println(m[k], v)', 'println(m["b"][1], sum(m["b"]), first(m))', 'exit', 'cycle', 'stop 3',
+           'do j, w in m\n        m[j] = w * 2\n      end do', 'call remove(@m, "a")\n      call remove(@m, "b")\n      m["b"] = [9]'):
+    LOOP_NEST_CASES["arrays " + _c] = _loop_over("map[string, int[]]", ["[1]", "[2]", "[3]"], "int[1]", _c) if _c != "n = 1" else _loop_over("map[string, int[]]", ["[1]"], "int[1]", "println(size(m))")
+for _c in ('m["b"] = {7}', 'm["b"] = m["a"]', 'call wipe(@m)', 'call remove(@m, "b")', 'm = o', 'm = build()', 'call add(@w, 5)\n      println(m[k], v, w)',
+           'call add(@v, 50)\n      println(m[k], v)', 'println(has(m["b"], 2), size(m["b"]))', 'do j, w in m\n        println(j, w)\n      end do'):
+    LOOP_NEST_CASES["sets " + _c] = _loop_over("map[string, set[int]]", ["{1}", "{2}", "{3}"], "set[int]", _c)
+LOOP_NEST_CASES["empty"] = '  map[string, int[]] :: m\n  int[3] :: v = 4\n  string :: k = "none"\n  do k, v in m\n    println("never")\n  end do\n  println(k, v)'
+LOOP_NEST_CASES["reals"] = '  map[int, real[]] :: m\n  real[2] :: v\n  int :: k\n  m[5] = [1.5, 2.5]\n  m[-1] = [3.0, 4.0]\n  do k, v in m\n    println(k, v)\n  end do'
+LOOP_NEST_CASES["texts"] = '  map[int, set[string]] :: m\n  set[string] :: v\n  int :: k\n  m[1] = {"x", "y"}\n  m[2] = {}\n  do k, v in m\n    println(k, v)\n  end do'
+LOOP_NEST_CASES["shape"] = '  map[string, int[]] :: m\n  int[2] :: v\n  string :: k\n  m["a"] = [1, 2]\n  m["b"] = [3]\n  do k, v in m\n    println(k, v)\n  end do'
+LOOP_NEST_CASES["shape zero"] = '  map[int, real[]] :: m\n  real[0] :: v\n  int :: k\n  m[1] = [1.0]\n  do k, v in m\n    println(k, v)\n  end do'
+LOOP_NEST_REFUSED = []
+for _kind, _values, _var, _changes in (
+        ("map[string, int[]]", ["[1]", "[2]"], "int[1]", ['m["b"][1] = 5', 'call one(@m["b"][1])']),
+        ("map[string, set[int]]", ["{1}", "{2}"], "set[int]", ['call add(@m["b"], 7)', 'call remove(@m["b"], 2)', 'call grow(@m["b"])'])):
+    for _c in _changes:
+        LOOP_NEST_REFUSED.append(_loop_over(_kind, _values, _var, _c))
+LOOP_NEST_REFUSED_DEFS = """subroutine bump(inout int[] :: a)
+end subroutine
+subroutine one(inout int :: x)
+end subroutine
+subroutine grow(inout set[int] :: s)
+end subroutine
+
+"""
+
+# the entry of a map of sets or arrays, used inside a procedure (the C writer once looked these up in another procedure's variables)
+ENTRY_IN_PROC = {}
+for _name in ("m", "g"):
+    ENTRY_IN_PROC["set " + _name] = ('subroutine s(inout map[string, set[int]] :: m, int :: n)\n  int :: x\n  call add(@m["b"], 77)\n  call remove(@m["b"], 2)\n  call add(@m["b"], n)\n'
+                                     '  println(m["b"], size(m["b"]), has(m["b"], 77), m)\n  do x in m["b"]\n    println(x)\n  end do\nend subroutine\n'
+                                     f'program t\n  map[string, set[int]] :: {_name}\n  {_name}["b"] = {{2}}\n  call s(@{_name}, 5)\n  println({_name})\nend program\n')
+    ENTRY_IN_PROC["record " + _name] = ('record r\n  map[string, set[int]] :: m\nend record\nsubroutine s(inout r :: b, int :: n)\n  call add(@b.m["b"], n)\n  println(b.m["b"], size(b.m["b"]))\nend subroutine\n'
+                                        f'program t\n  r :: {_name}\n  {_name}.m["b"] = {{2}}\n  call s(@{_name}, 5)\n  println({_name})\nend program\n')
+
+
 class ProgramTests(unittest.TestCase):
     def test_the_examples_in_tests_compiled(self):
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "compiled", "*.bor"))):
@@ -162,7 +243,7 @@ MODULE_DEFS = 'module consts\n  public const int :: n = 7\n  public const int32 
 MODULE_CASES = {'consts': '  use consts: n, small, pi2, half, greeting, yes, tau, sq3, use_hidden, twice\n  println(n, small, pi2, half, greeting, yes, tau, sq3, use_hidden(), twice(5))\n  println(n + 1, small + 1, pi2 * 2.0, half + half, greeting + "!", not yes, len(greeting))', 'const_in_loop': '  use consts: n\n  int :: i\n  int :: s = 0\n  do i = 1, n\n    s = s + i\n  end do\n  println(s)', 'two_helpers': '  use consts: twice\n  use other: scaled\n  println(twice(3), scaled(3))', 'vars': '  use other: counter, acc, name, small_count, bump, reset\n  println(counter, acc, name, small_count)\n  call bump(3)\n  call bump(4)\n  println(counter, acc, name, small_count)\n  @counter = counter * 10\n  println(counter)\n  call reset()\n  println(counter)', 'var_inout': '  use other: counter, bump, into\n  int :: x = 1\n  call bump(5)\n  call into(@x)\n  println(x)\n  call into(@counter)\n  println(counter)', 'var_out': '  use other: counter, bump, setit\n  int :: x = 1\n  call bump(5)\n  call setit(@x)\n  println(x)\n  call setit(@counter)\n  println(counter)', 'var_write_string': '  use other: name\n  @name = name + "?"\n  println(name, len(name))', 'int32_var_overflow': '  use other: small_count\n  @small_count = 2147483647\n  @small_count = small_count + 1', 'records': '  use shapes: pt, mid, origin\n  pt :: a = pt(2.0, 4.0)\n  println(mid(a, origin()), a.norm2(), origin())', 'iface': '  use shapes: figure, sq\n  figure :: f = sq(3.0)\n  println(f.area(), f)', 'cross_module': '  use shapes: pt\n  use uses_shapes: centroid\n  println(centroid(pt(0.0, 0.0), pt(3.0, 0.0), pt(0.0, 3.0)))', 'cross_iface': '  use shapes: sq\n  use uses_shapes: total\n  println(total(sq(2.0)))', 'proc_level_use': '  println(inner(2))', 'shadow_local': '  use other: counter\n  println(counter)'}
 MAP_DEFS = 'function total(map[string, int] :: m) -> int\n  int :: t = 0\n  string :: k\n  int :: v\n  do k, v in m\n    t = t + v\n  end do\n  return t\nend function\n\nsubroutine bump(inout map[string, int] :: m, string :: k)\n  @m[k] = (get(m, k) ?? 0) + 1\nend subroutine\n\nsubroutine fill(out set[int] :: s, int :: n)\n  int :: i\n  do i = 1, n\n    call add(@s, i * i)\n  end do\nend subroutine\n\nsubroutine clear_all(inout map[string, int] :: m)\n  string :: k\n  int :: v\n  do k, v in m\n    call remove(@m, k)\n  end do\nend subroutine\n\nfunction has_both(set[string] :: s, string :: a, string :: b) -> logical\n  return has(s, a) and has(s, b)\nend function\n\nsubroutine shout(inout string :: s)\n  @s = s + "!"\nend subroutine\n\n'
 MAP_CASES = {'basic': '  map[string, int] :: age\n  age["ann"] = 31\n  age["bob"] = 27\n  println(age["ann"], age["bob"], has(age, "ann"), has(age, "zed"), size(age))\n  println(age)', 'empty': '  map[string, int] :: e\n  set[int] :: s\n  println(e, s, size(e), size(s), has(e, "x"), get(e, "x") ?? -1)', 'order_overwrite': '  map[string, int] :: m\n  m["a"] = 1\n  m["b"] = 2\n  m["c"] = 3\n  m["a"] = 10\n  println(m)', 'order_remove_readd': '  map[string, int] :: m\n  m["a"] = 1\n  m["b"] = 2\n  m["c"] = 3\n  call remove(@m, "a")\n  m["a"] = 4\n  println(m, size(m))', 'order_remove_mid': '  set[int] :: s\n  int :: i\n  do i = 1, 10\n    call add(@s, i)\n  end do\n  call remove(@s, 3)\n  call remove(@s, 7)\n  call add(@s, 3)\n  call add(@s, 99)\n  println(s, size(s), keys(s))', 'types_real': '  map[string, real] :: m\n  m["pi"] = 3.14159\n  m["i"] = 2\n  println(m, m["pi"] + m["i"], get(m, "q") ?? 0.5, values(m))', 'types_string': '  map[string, string] :: m\n  m["k"] = "v"\n  m[""] = ""\n  m["sp ace"] = "a b"\n  println(m, m["k"] + m["sp ace"], len(m[""]), get(m, "k") ?? "none", get(m, "z") ?? "none")', 'types_logical': '  map[int, logical] :: m\n  m[3] = true\n  m[-1] = false\n  println(m, m[3], not m[-1], values(m), keys(m))', 'types_intkey': '  map[int, int] :: m\n  m[5] = 50\n  m[-5] = -50\n  m[9223372036854775807] = 1\n  m[-9223372036854775807 - 1] = 2\n  println(m, m[-5], size(m))', 'int32_key': '  map[int, int] :: m\n  int32 :: k = 7\n  m[k] = 70\n  println(m[7], m[k], has(m, k))', 'set_ops': '  set[string] :: s\n  call add(@s, "x")\n  call add(@s, "y z")\n  call add(@s, "x")\n  println(s, size(s), has(s, "x"), has(s, "q"))\n  call remove(@s, "x")\n  println(s)', 'read_missing': '  map[string, int] :: m\n  println(m["a"])', 'read_missing_quote': '  map[string, int] :: m\n  println(m["it\'s"])', 'remove_missing_map': '  map[string, int] :: m\n  call remove(@m, "x")', 'remove_missing_set': '  set[int] :: s\n  call remove(@s, -3)', 'copy_semantics': '  map[string, int] :: a\n  a["x"] = 1\n  map[string, int] :: b = a\n  b["x"] = 2\n  b["y"] = 3\n  println(a, b)\n  a = b\n  b["z"] = 9\n  println(a, b)\n  a = a\n  println(a)', 'copy_strings': '  map[string, string] :: a\n  a["x"] = "one"\n  map[string, string] :: b = a\n  b["x"] = "two"\n  println(a, b)\n  b = a\n  a["x"] = "three"\n  println(a, b)', 'equality': '  map[string, int] :: a = {"x": 1, "y": 2}\n  map[string, int] :: b = {"y": 2, "x": 1}\n  println(a == b, a /= b, a == {"x": 1}, {"y": 2, "x": 1} == a, a == {}, {} == a)\n  b["x"] = 5\n  println(a == b, a /= b)', 'equality_set': '  set[int] :: a = {1, 2, 3}\n  set[int] :: b = {3, 2, 1}\n  println(a == b, a == {1, 2}, {} == a, a /= {3, 2, 1, 4})', 'equality_empty': '  map[string, int] :: a\n  set[string] :: s\n  println(a == {}, s == {}, a /= {}, {} == s)', 'equality_real_nan': '  map[string, real] :: a\n  a["x"] = nan()\n  map[string, real] :: b = a\n  println(a == b, a /= b, a == a)', 'equality_strings': '  map[string, string] :: a = {"k": "v"}\n  map[string, string] :: b = {"k": "v"}\n  println(a == b)\n  b["k"] = "w"\n  println(a == b, a == {"k": "v"})', 'literal_decl': '  map[string, real] :: m = {"a": 1.5, "b": 2}\n  map[string, string] :: n = {"k": "v", "": ""}\n  map[int, logical] :: l = {3: true, -1: false}\n  set[string] :: s = {"x", "y z"}\n  println(m, n, l, s)', 'literal_assign': '  map[string, int] :: m\n  m = {"a": 1, "b": 2}\n  println(m)\n  m = {"z": 26}\n  println(m)\n  m = {}\n  println(m, size(m))', 'literal_dup': '  map[string, int] :: m = {"a": 1, "a": 2}', 'literal_dup_var': '  string :: k = "z"\n  map[string, int] :: m = {k: 1, "z": 2}', 'literal_dup_set': '  set[int] :: s = {1, 2, 1}', 'literal_exprs': '  int :: n = 5\n  string :: p = "k"\n  map[string, int] :: m = {p + "1": n * 2, p + "2": n + 1}\n  println(m)', 'loop_map': '  map[string, int] :: m = {"a": 1, "b": 2, "c": 3}\n  string :: k\n  int :: v\n  do k, v in m\n    println(k, v)\n  end do\n  println(k, v)', 'loop_set': '  set[int] :: s = {5, 3, 9}\n  int :: x\n  do x in s\n    println(x)\n  end do\n  println(x)', 'loop_empty_keeps_vars': '  map[string, int] :: m\n  string :: k = "keep"\n  int :: v = 7\n  do k, v in m\n    println("never")\n  end do\n  println(k, v)', 'loop_snapshot': '  set[int] :: s = {1, 2}\n  int :: x\n  do x in s\n    call add(@s, x + 10)\n    println(x)\n  end do\n  println(s, x)', 'loop_snapshot_values': '  map[string, int] :: m = {"a": 1, "b": 2}\n  string :: k\n  int :: v\n  do k, v in m\n    m["b"] = 100\n    m["c"] = 3\n    println(k, v)\n  end do\n  println(m)', 'loop_remove_during': '  map[string, int] :: m = {"a": 1, "b": 2, "c": 3}\n  string :: k\n  int :: v\n  do k, v in m\n    call remove(@m, "b")\n    println(k, v, size(m))\n  end do', 'loop_exit_cycle': '  set[int] :: s = {1, 2, 3, 4, 5, 6}\n  int :: x\n  do x in s\n    if x == 2 then\n      cycle\n    end if\n    if x == 5 then\n      exit\n    end if\n    println(x)\n  end do\n  println("done", x)', 'loop_labels': '  set[int] :: a = {1, 2, 3}\n  set[int] :: b = {10, 20, 30}\n  int :: x\n  int :: y\n  outer: do x in a\n    inner: do y in b\n      if y == 20 then\n        cycle outer\n      end if\n      if x == 3 then\n        exit outer\n      end if\n      println(x, y)\n    end do inner\n  end do outer\n  println(x, y)', 'loop_array': '  int[4] :: a = [4, 3, 2, 1]\n  int :: x\n  int :: t = 0\n  do x in a\n    a[1] = 100\n    t = t + x\n  end do\n  println(t, a)', 'loop_array_real': '  real[3] :: a = [1.5, 2.5, 3.5]\n  real :: x\n  do x in a\n    println(x)\n  end do', 'loop_array_matrix': '  int[2, 2] :: a = reshape([1, 2, 3, 4], [2, 2])\n  int :: x\n  do x in a\n    println(x)\n  end do', 'loop_keys_values': '  map[int, int] :: m = {3: 30, 1: 10}\n  int :: k\n  do k in keys(m)\n    println(k, m[k])\n  end do\n  int :: v\n  do v in values(m)\n    println(v)\n  end do', 'loop_strings_vars': '  map[string, string] :: m = {"a": "x", "b": "y"}\n  string :: k\n  string :: v\n  do k, v in m\n    println(k + "=" + v)\n  end do', 'loop_nested_same': '  set[int] :: s = {1, 2}\n  int :: x\n  int :: y\n  do x in s\n    do y in s\n      println(x, y)\n    end do\n  end do', 'counting': '  map[string, int] :: count\n  count["a"] = (get(count, "a") ?? 0) + 1\n  count["a"] = (get(count, "a") ?? 0) + 1\n  count["b"] = (get(count, "b") ?? 0) + 1\n  println(count)', 'params_in': '  map[string, int] :: m = {"a": 1, "b": 2, "c": 3}\n  println(total(m), total({"x": 10}), total({}))', 'params_inout': '  map[string, int] :: m\n  call bump(@m, "a")\n  call bump(@m, "b")\n  call bump(@m, "a")\n  println(m)', 'params_out': '  set[int] :: s = {1000}\n  call fill(@s, 5)\n  println(s)\n  call fill(@s, 0)\n  println(s, size(s))', 'params_clear': '  map[string, int] :: m = {"a": 1, "b": 2}\n  call clear_all(@m)\n  println(m, size(m))', 'params_set_in': '  set[string] :: s = {"a", "b"}\n  println(has_both(s, "a", "b"), has_both(s, "a", "z"), has_both({"p", "q"}, "p", "q"))', 'growth': '  map[int, int] :: m\n  int :: i\n  int :: t = 0\n  do i = 1, 5000\n    m[i * 7 - 3000] = i\n  end do\n  do i = 1, 5000\n    t = t + m[i * 7 - 3000]\n  end do\n  println(size(m), t)', 'churn': '  set[int] :: s\n  int :: i\n  do i = 1, 3000\n    call add(@s, i)\n    if mod(i, 3) == 0 then\n      call remove(@s, i - 1)\n    end if\n  end do\n  println(size(s), has(s, 2999), has(s, 3000), has(s, 2))\n  int :: x\n  int :: t = 0\n  do x in s\n    t = t * 31 + x\n    t = mod(t, 1000003)\n  end do\n  println(t)', 'string_growth': '  map[string, int] :: m\n  int :: i\n  do i = 1, 2000\n    m[text(i) + "key"] = i\n  end do\n  println(size(m), m["1500key"], has(m, "2001key"))', 'in_cond': '  map[string, int] :: m = {"a": 1}\n  if has(m, "a") and m["a"] == 1 then\n    println("yes")\n  end if\n  if not has(m, "b") then\n    println("no b")\n  end if', 'get_use': '  map[string, int] :: m = {"a": 5}\n  int? :: a = get(m, "a")\n  int? :: b = get(m, "b")\n  println(a, b, present(a), present(b))'}
-MAP_REFUSED = [('  map[int, real[]] :: w\n  w[1] = [1.5]\n  println(w == w)', '== of maps whose values are arrays'), ('  map[string, set[string]] :: g\n  string :: k\n  set[string] :: s\n  do k, s in g\n    println(k)\n  end do', 'a do ... in loop over a map whose values are sets or arrays'), ('  map[string, int[]] :: m\n  m["a"] = [1, 2]\n  println(m["a"][1:2])', 'a chained subscript'), ('  map[string, set[int]] :: m\n  call fill(@m["a"], 3)', 'an entry of a map passed as out'), ('  map[string, int] :: m\n  println(m[1])', 'a key that is not text'), ('  map[string, int] :: m\n  call add(@m, "a")', 'add of a map'), ('  set[int] :: s\n  call add(s, 1)', 'that the interpreter rejects'), ('  set[int] :: s\n  println(s[1])', 'subscripted'), ('  set[int] :: s\n  println(values(s))', 'values() of a set'), ('  map[string, int] :: a\n  map[string, real] :: b\n  println(a == b)', 'not a variable of the same type'), ('  map[string, int] :: m\n  println(m + m)', "a map or set with the operator '+'"), ('  map[string, int] :: m\n  if m then\n    println(1)\n  end if', 'a map or set used in an expression'), ('  set[int] :: s\n  println({1, 2})', 'a map or set literal where its type is not known'), ('  const map[string, int] :: m = {"a": 1}\n  println(size(m))', "the declaration of 'm'")]
+MAP_REFUSED = [('  map[int, real[]] :: w\n  w[1] = [1.5]\n  println(w == w)', '== of maps whose values are arrays'), ('  map[string, set[string]] :: g\n  string :: k\n  set[string] :: s\n  do k, s in g\n    call add(@g["a"], k)\n  end do', 'a change inside a set or array'), ('  map[string, int[]] :: m\n  m["a"] = [1, 2]\n  println(m["a"][1:2])', 'a chained subscript'), ('  map[string, set[int]] :: m\n  call fill(@m["a"], 3)', 'an entry of a map passed as out'), ('  map[string, int] :: m\n  println(m[1])', 'a key that is not text'), ('  map[string, int] :: m\n  call add(@m, "a")', 'add of a map'), ('  set[int] :: s\n  call add(s, 1)', 'that the interpreter rejects'), ('  set[int] :: s\n  println(s[1])', 'subscripted'), ('  set[int] :: s\n  println(values(s))', 'values() of a set'), ('  map[string, int] :: a\n  map[string, real] :: b\n  println(a == b)', 'not a variable of the same type'), ('  map[string, int] :: m\n  println(m + m)', "a map or set with the operator '+'"), ('  map[string, int] :: m\n  if m then\n    println(1)\n  end if', 'a map or set used in an expression'), ('  set[int] :: s\n  println({1, 2})', 'a map or set literal where its type is not known'), ('  const map[string, int] :: m = {"a": 1}\n  println(size(m))', "the declaration of 'm'")]
 RFIELD_DEFS = 'record Book\n  string :: title\n  map[string, int] :: stock\n  set[string] :: tags\nend record\n\nfunction total(Book :: b) -> int\n  int :: t = 0\n  string :: k\n  int :: v\n  do k, v in b.stock\n    t = t + v\n  end do\n  return t\nend function\n\nsubroutine addtag(inout Book :: b, string :: t)\n  call add(@b.tags, t)\n  println(size(b.tags))\nend subroutine\n\nrecord Shelf\n  Book :: b\nend record\n\n'
 RFIELD_CASES = {'basic': '  Book :: b\n  Book :: c\n  b.title = "x"\n  b.stock["a"] = 3\n  b.stock["b"] = 4\n  call add(@b.tags, "red")\n  println(total(b))\n  call addtag(@b, "blue")\n  c = b\n  c.stock["a"] = 10\n  println(b.stock["a"], c.stock["a"])\n  println(has(b.stock, "a"), has(c.tags, "zz"))\n  println(b)\n  c.stock = {"q": 1}\n  println(c)\n  println(get(c.stock, "q") ?? 0)\n', 'rm': '  Book :: b\n  call remove(@b.stock, "zz")\n', 'nokey': '  Book :: b\n  println(b.stock["zz"])\n', 'ctor': '  Book :: b = Book(title="t", stock={"a": 1}, tags={"x", "y"})\n  println(b)\n  Book :: c = Book(title="u")\n  println(c, c.stock == {"a": 1})\n', 'nested': '  Shelf :: s\n  s.b.stock["z"] = 1\n  call add(@s.b.tags, "t")\n  Shelf :: t = s\n  t.b.stock["z"] = 2\n  println(s.b.stock["z"], t.b.stock["z"], s, t.b)\n  string :: k\n  do k in s.b.tags\n    println(k)\n  end do\n'}
 NEST_DEFS = 'record graph\n  map[string, set[string]] :: edges\n  map[string, int[]] :: rows\n  map[int, real[]] :: weights\nend record\n\nfunction build() -> map[string, set[string]]\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "x")\n  g["a"] = s\n  call add(@s, "y")\n  g["b"] = s\n  return g\nend function\n\nfunction oneset(int :: n) -> set[int]\n  set[int] :: s\n  int :: i\n  do i = 1, n\n    call add(@s, i * i)\n  end do\n  return s\nend function\n\nfunction pick(map[string, set[string]] :: g, string :: k) -> int\n  return size(g[k])\nend function\n\nfunction nums() -> map[string, int]\n  return {"a": 1, "b": 2}\nend function\n\nsubroutine grow(inout map[string, set[string]] :: g, string :: k, string :: x)\n  call add(@g[k], x)\nend subroutine\n\nsubroutine grow_set(inout set[string] :: s, string :: x)\n  call add(@s, x)\nend subroutine\n\nsubroutine bump(inout map[string, int[]] :: m, string :: k)\n  @m[k][1] = m[k][1] + 1\nend subroutine\n\nfunction ret_none(int :: n) -> map[string, set[string]]\n  map[string, set[string]] :: g\n  if n > 0 then\n    return g\n  end if\nend function\n\n'
@@ -422,6 +503,21 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, NEST_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
+                same_as_interpreter(self, source)
+
+    def test_loops_over_maps_of_sets_and_arrays_match_the_interpreter(self):
+        """`do key, value in m`: the loop keeps the values the map held when it started; a body that replaces, removes or reassigns them
+        does not disturb it, and an array of another shape than the loop variable stops the program."""
+        for name, body in LOOP_NEST_CASES.items():
+            with self.subTest(name):
+                source = prog(body, LOOP_NEST_DEFS)
+                built = boreas("emit-c", self.write(source))
+                self.assertEqual(built.returncode, 0, built.stderr[-300:])
+                same_as_interpreter(self, source)
+
+    def test_entries_of_a_map_used_inside_a_procedure_match_the_interpreter(self):
+        for name, source in ENTRY_IN_PROC.items():
+            with self.subTest(name):
                 same_as_interpreter(self, source)
 
     def test_functions_with_several_results_are_compiled_and_match_the_interpreter(self):
@@ -801,6 +897,15 @@ class FeatureTests(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
 class RefusalTests(unittest.TestCase):
+    def test_a_loop_over_a_map_of_sets_or_arrays_that_changes_one_inside_is_refused(self):
+        """The interpreter's loop sees such a change; the compiled loop walks a copy."""
+        for body in LOOP_NEST_REFUSED:
+            self.refused(prog(body, LOOP_NEST_REFUSED_DEFS), "a change inside a set or array")
+        over = "  string :: k\n  int[1] :: v\n  do k, v in %s\n    println(k)\n  end do"
+        self.refused(prog("  r :: b\n" + over % "b.m", "record r\n  map[string, int[]] :: m\nend record\n\n"), "not a local variable or a parameter")
+        self.refused(prog("  string :: k\n  allocatable int[] :: v\n  map[string, int[]] :: m\n  do k, v in m\n    println(k)\n  end do"), "the loop variable 'v'")
+        self.refused(prog("  string :: k\n  real[1] :: v\n  map[string, int[]] :: m\n  do k, v in m\n    println(k)\n  end do"), "the loop variable 'v'")
+
     def refused(self, source, text):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "p.bor")

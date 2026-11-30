@@ -2440,10 +2440,25 @@ static void rt_nested_free(int vk, void *p) {
     else rt_free_real((rt_real_arr *)p);
     free(p);
 }
+/* the loop variable of `do key, value in m` where the values are arrays: its shape must be the value's, each time */
+static void rt_loop_int_value(rt_int_arr *dst, const rt_int_arr *v, const char *name, int line) {
+    if (dst->rank != v->rank || dst->shape[0] != v->shape[0]) {
+        char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);
+        rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y);
+    }
+    if (v->n) memcpy(dst->data, v->data, (size_t)v->n * sizeof *v->data);
+}
+static void rt_loop_real_value(rt_real_arr *dst, const rt_real_arr *v, const char *name, int line) {
+    if (dst->rank != v->rank || dst->shape[0] != v->shape[0]) {
+        char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);
+        rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y);
+    }
+    if (v->n) memcpy(dst->data, v->data, (size_t)v->n * sizeof *v->data);
+}
 static void rt_free_snap(rt_snap *s) {
     for (int64_t i = 0; i < s->n; i++) {
         if (s->kk == 1) free(s->k[i].s.p);
-        if (s->vk == 2) free(s->v[i].s.p);
+        if (s->vk >= 2) rt_val_free(s->vk, s->v[i]);                 /* (a text, a set or an array) */
     }
     free(s->k); free(s->v);
     s->k = s->v = NULL; s->n = 0;
@@ -2457,7 +2472,7 @@ static void rt_snap_take(rt_snap *s, const rt_map *m, int line) {
     int64_t o = 0;
     for (int64_t i = 0; i < m->n; i++) if (m->e[i].live) {
         s->k[o] = rt_cell_copy(m->kk == 1, m->e[i].key);
-        if (m->vk >= 0 && m->vk < 4) s->v[o] = rt_cell_copy(m->vk == 2, m->e[i].val); else memset(&s->v[o], 0, sizeof s->v[o]);
+        if (m->vk >= 0) s->v[o] = rt_val_copy(m->vk, m->e[i].val, line); else memset(&s->v[o], 0, sizeof s->v[o]);
         o++;
     }
 }
