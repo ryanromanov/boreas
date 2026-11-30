@@ -1977,7 +1977,6 @@ class Compiler:
         src = s.source
         if not (isinstance(src, Var) and src.name in self.locals_of_body):
             self.refuse("a do ... in loop over a map of sets or arrays that is not a local variable or a parameter", s)
-        sets = self.coll_type(src).args[1].startswith("set[")
 
         def inside(t):                                      # `m[key][...]`
             return isinstance(t, Apply) and t.bracket and t.name == src.name and t.chain is not None
@@ -1992,7 +1991,9 @@ class Compiler:
                 changed = [inside(t) for t, _ in n.targets if t is not None]
             elif isinstance(n, Call):
                 marks = n.marks or [False] * len(n.args)
-                changed = [m and (inside(a) or (sets and entry(a))) for a, m in zip(n.args, marks)]
+                changed = [m and inside(a) for a, m in zip(n.args, marks)]
+                if self.is_coll_call(n) and n.args:        # `call add(@m[key], x)` changes the set itself
+                    changed.append(entry(n.args[0]))
             if any(changed):
                 self.refuse(f"a change inside a set or array of '{src.name}' in a loop over it", n)
 

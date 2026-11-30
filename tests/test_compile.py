@@ -79,6 +79,9 @@ subroutine walk(inout map[string, int[]] :: m)
     @m[k] = v + 1
   end do
 end subroutine
+subroutine grow(inout set[int] :: s)
+  call add(@s, 99)
+end subroutine
 subroutine wipe(inout map[string, set[int]] :: m)
   call add(@m["b"], 77)
   call remove(@m, "c")
@@ -111,7 +114,7 @@ for _c in ('n = 1', 'm["b"] = [7]', 'm["b"] = [7, 8]', 'call remove(@m, "b")', '
            'm[k] = v + 1', 'v[1] = 50\n      println(m[k], v)', 'println(m["b"][1], sum(m["b"]), first(m))', 'exit', 'cycle', 'stop 3',
            'do j, w in m\n        m[j] = w * 2\n      end do', 'call remove(@m, "a")\n      call remove(@m, "b")\n      m["b"] = [9]'):
     LOOP_NEST_CASES["arrays " + _c] = _loop_over("map[string, int[]]", ["[1]", "[2]", "[3]"], "int[1]", _c) if _c != "n = 1" else _loop_over("map[string, int[]]", ["[1]"], "int[1]", "println(size(m))")
-for _c in ('m["b"] = {7}', 'm["b"] = m["a"]', 'call wipe(@m)', 'call remove(@m, "b")', 'm = o', 'm = build()', 'call add(@w, 5)\n      println(m[k], v, w)',
+for _c in ('m["b"] = {7}', 'm["b"] = m["a"]', 'call wipe(@m)', 'call grow(@m["b"])', 'call grow(@m[k])\n      println(m[k], v)', 'call remove(@m, "b")', 'm = o', 'm = build()', 'call add(@w, 5)\n      println(m[k], v, w)',
            'call add(@v, 50)\n      println(m[k], v)', 'println(has(m["b"], 2), size(m["b"]))', 'do j, w in m\n        println(j, w)\n      end do'):
     LOOP_NEST_CASES["sets " + _c] = _loop_over("map[string, set[int]]", ["{1}", "{2}", "{3}"], "set[int]", _c)
 LOOP_NEST_CASES["empty"] = '  map[string, int[]] :: m\n  int[3] :: v = 4\n  string :: k = "none"\n  do k, v in m\n    println("never")\n  end do\n  println(k, v)'
@@ -122,14 +125,12 @@ LOOP_NEST_CASES["shape zero"] = '  map[int, real[]] :: m\n  real[0] :: v\n  int 
 LOOP_NEST_REFUSED = []
 for _kind, _values, _var, _changes in (
         ("map[string, int[]]", ["[1]", "[2]"], "int[1]", ['m["b"][1] = 5', 'call one(@m["b"][1])']),
-        ("map[string, set[int]]", ["{1}", "{2}"], "set[int]", ['call add(@m["b"], 7)', 'call remove(@m["b"], 2)', 'call grow(@m["b"])'])):
+        ("map[string, set[int]]", ["{1}", "{2}"], "set[int]", ['call add(@m["b"], 7)', 'call remove(@m["b"], 2)'])):
     for _c in _changes:
         LOOP_NEST_REFUSED.append(_loop_over(_kind, _values, _var, _c))
 LOOP_NEST_REFUSED_DEFS = """subroutine bump(inout int[] :: a)
 end subroutine
 subroutine one(inout int :: x)
-end subroutine
-subroutine grow(inout set[int] :: s)
 end subroutine
 
 """
