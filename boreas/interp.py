@@ -827,6 +827,17 @@ def _dim(a, b):
     return 0.0 if 0 > d else d
 
 
+def _mod(a, b):
+    """The remainder with the sign of a. Whole numbers are worked out exactly (math.fmod goes through a real, which
+    is wrong above 2**53)."""
+    if isinstance(a, int) and isinstance(b, int):
+        if b == 0:
+            raise ZeroDivisionError("modulo by zero")
+        r = abs(a) % abs(b)
+        return -r if a < 0 else r
+    return math.fmod(a, b)
+
+
 def _modulo(a, b):
     """The remainder with the sign of b (mod() takes the sign of a)."""
     if isinstance(a, int) and isinstance(b, int):
@@ -1433,7 +1444,7 @@ ELEMENTAL = {
     "bessel_y1": _bessel("y1", False), "bessel_jn": _bessel("jn", True), "bessel_yn": _bessel("yn", True),
     "aint": lambda x: float(math.trunc(x)), "anint": _round_half_away,
     "sign": _sign, "modulo": _modulo, "dim": _dim,
-    "mod": lambda a, b: int(math.fmod(a, b)) if isinstance(a, int) and isinstance(b, int) else math.fmod(a, b),
+    "mod": _mod,
     "merge": _merge, "cmplx": _cmplx, "aimag": _need_complex("aimag", lambda z: z.imag),
     "conjg": _need_complex("conjg", lambda z: z.conjugate()),
 }

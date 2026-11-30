@@ -48,6 +48,7 @@ for _k in ("int", "int32"):
             EXTREME_CASES[f"sign {_k} {_j} {_b}"] = lowest(_k) + f"  {_j} :: b\n  b = {_b}\n  println(sign(a, b))"
         EXTREME_CASES[f"dim {_k} {_j}"] = f"  {_k} :: a\n  {_j} :: b\n  a = 2147483647\n  b = -3\n  println(dim(a, b))\n" + lowest(_j, "c") + "  println(dim(1, c))"
     EXTREME_CASES[f"abs {_k}"] = lowest(_k) + "  println(abs(a))"
+EXTREME_CASES["mod large"] = lowest("int") + "  int :: b = 9007199254740993\n  println(mod(a, 9223372036854775807), mod(a, -1), mod(b, 10), mod(-b, 10), mod(b, b + 2), mod(9223372036854775807, b))"
 for _call in ("fixed(1.5, 1000000)", "fixed(1.5, 2, 1000000)", "fixed(1.5, 2, 1000001)", "scientific(0.0, 1000000, 0, \"fortran\")",
               "scientific(1.5, 1000000)", "general(0.001, 1000000)", "general(0.0, 1000000, 0, \"fortran\")", "general(1.5, 3, 1000001)",
               "right(1, 1000000)", "right(1, 1000001)", "left(\"a\", 1000000)", "left(\"a\", 9223372036854775807)",
