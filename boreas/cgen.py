@@ -191,6 +191,9 @@ class Compiler:
         self.arrays = []                # the local arrays of the function being written (freed at its end)
         self.module_colls = {}
         self.map_subs = {}              # the `r.m[key]` nodes seen while checking, and the map each one is
+        self.entry_maps = {}            # the `g[key]` nodes (and `g[key][i]`) of a map of sets or arrays, likewise
+        self.coll_calls = set()         # the `call add(...)` and `call remove(...)` statements that mean the built-in ones
+        self.checked = False            # everything has been checked: what is left is writing the C
         self.temps = []                 # array temporaries of the statement being written (freed after it)
         self.records = {}               # the record types the program defines (all of them are handled, or it is refused)
         self.rec_order = []             # their names, fields before the records that hold them
@@ -1815,7 +1818,15 @@ class Compiler:
 
     def entry_map(self, e, chained=False):
         """For `g[key]` or `r.m[key]` (with `[i]` after it, if `chained`) where the map's entries are sets or arrays: the map's
-        Type, else None."""
+        Type, else None. (Worked out when the procedure is checked, where its variables are known; remembered for when it is written.)"""
+        if self.checked:
+            return self.entry_maps.get((id(e), chained))
+        vt = self.entry_map_work(e, chained)
+        if vt is not None:
+            self.entry_maps[(id(e), chained)] = vt
+        return vt
+
+    def entry_map_work(self, e, chained):
         if isinstance(e, Apply) and e.bracket and (e.chain is not None) == chained and e.name in self.locals_of_body \
                 and len(e.args) == 1 and not isinstance(e.args[0], (Slice, NamedArg)):
             vt = self.vtypes.get(e.name)
@@ -1828,6 +1839,8 @@ class Compiler:
     def map_sub_type(self, e):
         """For `r.m[key]` (a subscripted map field of a record): the map's Type, else None. (Worked out when the procedure is
         checked, where its variables are known; remembered for when it is written.)"""
+        if self.checked:
+            return self.map_subs.get(id(e))
         t = self.map_sub_work(e)
         if t is not None:
             self.map_subs[id(e)] = t
@@ -1897,7 +1910,12 @@ class Compiler:
         self.coll_ok_nodes.add(id(e))
 
     def is_coll_call(self, s):
-        return s.receiver is None and s.name in ("add", "remove") and self.fn(s.name) is None and s.name not in self.vtypes
+        if self.checked:
+            return id(s) in self.coll_calls
+        found = s.receiver is None and s.name in ("add", "remove") and self.fn(s.name) is None and s.name not in self.vtypes
+        if found:
+            self.coll_calls.add(id(s))
+        return found
 
     def check_entry_element(self, e):
         """`m["a"][i]`: one element of an array that lives in a map (a single whole-number subscript, no ranges)."""
@@ -5445,6 +5463,7 @@ class Compiler:
 
     def program(self):
         self.check()
+        self.checked = True
         protos, defs = [], []
         for f in all_functions(self):
             proto, text = self.function(f)
