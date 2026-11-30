@@ -1530,6 +1530,8 @@ def ieee_math(name, args, err):
     overflow, and -Infinity for log(0) (a file that says `use ieee`)."""
     if not args or not all(isinstance(a, (int, float)) and not isinstance(a, bool) for a in args):
         raise err
+    if name in ("mod", "modulo") and all(isinstance(a, int) for a in args):
+        raise err                          # whole-number arithmetic: a zero divisor stops the program, as `/` does
     x = float(args[0])
     if isinstance(err, OverflowError):
         return -kinds.INF if name in ("sinh", "gamma") and x < 0 else kinds.INF

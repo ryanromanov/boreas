@@ -75,6 +75,17 @@ class IeeeTests(unittest.TestCase):
         fails(self, "  real :: z = 0.0\n  println(1.0 / z)", "division by zero")
 
 
+class WholeNumberRemainderTests(unittest.TestCase):
+    def test_a_zero_divisor_stops_even_with_ieee(self):
+        for call in ("mod(5, b)", "modulo(5, b)", "mod([5, 6], b)", "modulo(5, [1, b])"):
+            for ieee in (True, False):
+                with self.subTest(call=call, ieee=ieee):
+                    fails(self, f"  println({call})", "division by zero", ieee, "  int :: b = 0")
+
+    def test_reals_still_give_nan(self):
+        self.assertEqual(run("  println(mod(5.0, 0.0), mod(5, 0.0), modulo(5.0, 0), mod(5, 3), modulo(-5, 3))"), ["NaN NaN NaN 2 1"])
+
+
 class VerifyCompareTests(unittest.TestCase):
     def test_special_values_compare(self):
         from boreas.verify import same_output
