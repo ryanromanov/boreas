@@ -554,8 +554,8 @@ class Checker:
             self.expr(e.chain, env)
             mt = env.get(e.name)
             if mt is not None and mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ("int[]", "real[]") and e.bracket \
-                    and len(args) == 1 and len(e.chain) == 1:                  # m["a"][i]: one element of an array in a map
-                return Type(mt.args[1][:-2])
+                    and len(args) == 1 and len(e.chain) == 1:      # m["a"][i] or m["a"][lo:hi]: of an array in a map
+                return self.index_type(Type(mt.args[1][:-2], 1), e.chain)
             return UNKNOWN
         name = e.name
         scope = self.scope
