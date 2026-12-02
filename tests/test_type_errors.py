@@ -163,3 +163,26 @@ class WhereTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnknownTypeTests(unittest.TestCase):
+    """A declaration naming a type that does not exist (`bool`, `banana`) is reported, in the interpreter's words."""
+    def test_unknown_type_names_are_reported(self):
+        for decl in ("bool :: a = true", "banana :: a", "bogus[3] :: a", "allocatable bogus[] :: a", "bogus? :: a", "logical2 :: a = true"):
+            with self.subTest(decl):
+                base = decl.replace("allocatable ", "").split(" ")[0].rstrip("?").split("[")[0]
+                self.assertEqual(messages("", decls="  " + decl + "\n"), [f"unknown type '{base}'"])
+                with self.assertRaises(LangError) as caught:
+                    run_bor("program t\n  " + decl + "\n  println(1)\nend program\n")
+                self.assertIn(f"unknown type '{base}'", str(caught.exception))
+
+    def test_known_types_are_not_reported(self):
+        decls = ("  int :: a\n  int8 :: b\n  int16 :: c\n  int32 :: d\n  int64 :: e\n  real :: f\n  real32 :: g\n  real64 :: h\n  logical :: i\n"
+                 "  string :: j\n  complex :: k\n  file :: l\n  int? :: m\n  real[2] :: n\n  allocatable string[] :: o\n  p :: q\n  p? :: r\n"
+                 "  p[2] :: s\n  map[string, int] :: t\n  set[string] :: u\n  map[string, set[int]] :: w\n")
+        self.assertEqual(messages("", decls=decls), [])
+
+    def test_a_record_defined_after_it_is_used_or_inside_a_module_is_known(self):
+        defs = "module shapes\n  public record sq\n    real :: side = 1.0\n  end record\nend module\n\nsubroutine show()\n  use shapes: sq\n  sq :: s\n  println(s.side)\nend subroutine\n"
+        self.assertEqual(messages("  call show()", defs=defs, decls=""), [])
+        self.assertEqual(messages("  late :: z", defs="record late\n  int :: n = 0\nend record\n", decls=""), [])

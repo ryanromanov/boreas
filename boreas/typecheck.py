@@ -11,7 +11,7 @@ import json
 import os
 from . import types as T
 from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoWhile, FieldAccess, Gen, If, IsType,
-                     MatrixLit, NamedArg, Null, Num, Return, SelectExpr, SelectType, Slice, Str, Unary, Var, is_optional)
+                     MapType, MatrixLit, NamedArg, SetType, Null, Num, Return, SelectExpr, SelectType, Slice, Str, Unary, Var, is_optional)
 from .tree import STATEMENTS, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import LO32, HI32
@@ -753,6 +753,11 @@ class Checker:
         return self.types.get(id(node), UNKNOWN)
 
     def check_statement(self, s, env):
+        if isinstance(s, Decl) and not isinstance(s.type, (MapType, SetType)):
+            from .interp import DEFAULTS, base_type
+            base = base_type(s.type)
+            if base not in DEFAULTS and base not in self.scope.records and base not in self.scope.interfaces:
+                self.error(f"unknown type '{base}'", s)                   # the interpreter's own words when the declaration runs
         if isinstance(s, Assign):
             self.convert(s.value, self.type_of_node(s.target))
             problem = self.assign_problem(self.type_of_node(s.target), self.type_of_node(s.value))
