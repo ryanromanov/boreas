@@ -1282,13 +1282,13 @@ class Compiler:
                 self.refuse("a value that is not a file stored in a file", s)
         elif tt is not None and tt.kind == "string" and tt.rank == 1 and not tt.optional:         # an array of texts
             vt = self.types.get(id(s.value))
-            if isinstance(root, Apply):                                  # one element: some text
-                if len(root.args) != 1 or isinstance(root.args[0], (Slice, NamedArg)):
+            if isinstance(root, Apply):                                  # one element: some text; a section: some text or an array of texts
+                if len(root.args) != 1 or isinstance(root.args[0], NamedArg):
                     self.refuse("an assignment to part of an array of texts", s)
-                if vt is None or vt.kind != "string" or vt.rank != 0 or vt.optional:
+                if vt is None or vt.kind != "string" or vt.rank not in ((0, 1) if isinstance(root.args[0], Slice) else (0,)) or vt.optional:
                     self.refuse("a value that is not text stored in an element of an array of texts", s)
-            elif vt is None or vt.kind != "string" or vt.rank != 1 or vt.optional:
-                self.refuse("a value that is not an array of texts stored in one", s)
+            elif vt is None or vt.kind != "string" or vt.rank not in (0, 1) or vt.optional:        # one text fills every element
+                self.refuse("a value that is not text or an array of texts stored in an array of texts", s)
         elif tt is not None and tt.kind == "string" and not tt.optional and not self.is_optional_value(s.value):
             vt = self.types.get(id(s.value))
             if isinstance(root, Apply):
@@ -2121,7 +2121,8 @@ class Compiler:
                     ok = self.types[id(e.left)].optional and self.types[id(e.right)].kind != "null" and \
                         self.coalesce_ok(e)
                 elif e.op in ("==", "/="):
-                    ok = "null" in kinds_ or (numeric or kinds_ <= {"string", "logical"})
+                    ok = "null" in kinds_ or ((numeric or kinds_ <= {"string", "logical"}) and
+                                              all(self.types[id(x)].rank == 0 for x in operands))       # (an array next to an optional: not compiled)
                 else:
                     ok = e.op in ("+", "-", "*", "/", "**", "<", "<=", ">", ">=") and numeric
                 if not ok:
@@ -2134,7 +2135,8 @@ class Compiler:
             kinds = {self.types[id(x)].kind if self.types.get(id(x)) is not None else None
                      for x in ((e.operand,) if kind is Unary else (e.left, e.right))}
             if any((x_t := self.types.get(id(x))) is not None and x_t.kind == "string" and x_t.rank > 0
-                   for x in ((e.operand,) if kind is Unary else (e.left, e.right))):
+                   for x in ((e.operand,) if kind is Unary else (e.left, e.right))) and \
+                    (kind is Unary or e.op not in ("+", "==", "/=", "<", "<=", ">", ">=")):
                 self.refuse(f"an array of texts with the operator '{e.op}'", e)
             if "string" in kinds:                       # text: joined with +, compared; anything else is the checker's error
                 ok = kind is Binary and e.op in ("+", "==", "/=", "<", "<=", ">", ">=", "??") and (kinds == {"string"} or (e.op in ("==", "/=", "??") and kinds <= {"string", "null"}))
@@ -2172,11 +2174,11 @@ class Compiler:
                 rt = self.types.get(id(e))
                 if isrec(rt) and not self.record_element(e):
                     self.refuse("part of an array of records", e)
-                if vt is not None and vt.kind == "string" and vt.rank == 1:        # an element of an array of texts
-                    if len(e.args) != 1 or isinstance(e.args[0], (Slice, NamedArg)):
+                if vt is not None and vt.kind == "string" and vt.rank == 1:        # an element or a section of an array of texts
+                    if len(e.args) != 1 or isinstance(e.args[0], NamedArg):
                         self.refuse("a part of an array of texts", e)
                     xt = self.types.get(id(e.args[0]))
-                    if xt is None or xt.rank != 0 or xt.kind not in ("int", "int32"):
+                    if not isinstance(e.args[0], Slice) and (xt is None or xt.rank != 0 or xt.kind not in ("int", "int32")):
                         self.refuse("a subscript that is not a whole number", e)
                 elif rt is not None and rt.kind == "string":                  # s[i] or s[lo:hi] of a text variable
                     a = e.args[0] if len(e.args) == 1 else None
@@ -2880,9 +2882,11 @@ class Compiler:
         compare = op in ("==", "/=", "<", "<=", ">", ">=")
         logic = op in ("and", "or")
         if lv.t.kind == "string":
-            if op == "+":
-                return V(Type("string"), self.tmp_str(f"rt_str_cat({lv.atom}, {rv.atom}, {line})"))
-            return V(Type("logical"), self.tmp("bool", f"(rt_str_cmp({lv.atom}, {rv.atom}) {'!=' if op == '/=' else op} 0)"))
+            if lv.t.rank == 0 and rv.t.rank == 0:
+                if op == "+":
+                    return V(Type("string"), self.tmp_str(f"rt_str_cat({lv.atom}, {rv.atom}, {line})"))
+                return V(Type("logical"), self.tmp("bool", f"(rt_str_cmp({lv.atom}, {rv.atom}) {'!=' if op == '/=' else op} 0)"))
+            return self.text_elementwise(op, lv, rv, line)
         if lv.t.rank == 0 and rv.t.rank == 0:
             la, ra = lv.atom, rv.atom
             if logic:                                    # no short circuit: both sides are already computed
@@ -2925,6 +2929,21 @@ class Compiler:
             expr = self.arith(op, kind, lv.t.kind, la, rv.t.kind, ra, flags, line)
         self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {expr};")
         return V(Type(kind, shape_of.t.rank), res)
+
+    def text_elementwise(self, op, lv, rv, line):
+        """`+` or a comparison where one side (or both) is an array of texts: a single text goes with every element, two arrays
+        must have the same shape."""
+        arrays = [v for v in (lv, rv) if v.t.rank > 0]
+        if len(arrays) == 2:
+            self.emit(f"rt_same_shape({lv.atom}.shape, {lv.atom}.rank, {rv.atom}.shape, {rv.atom}.rank, 0, {line});")
+        kind = "string" if op == "+" else "logical"
+        res = self.array_like(arrays[0], kind)
+        k = self.loop_var()
+        la = f"{lv.atom}.data[{k}]" if lv.t.rank > 0 else lv.atom
+        ra = f"{rv.atom}.data[{k}]" if rv.t.rank > 0 else rv.atom
+        expr = f"rt_str_cat({la}, {ra}, {line})" if op == "+" else f"(rt_str_cmp({la}, {ra}) {'!=' if op == '/=' else op} 0)"
+        self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {expr};")
+        return V(Type(kind, arrays[0].t.rank), res)
 
     def arith(self, op, kind, lk, la, rk, ra, flags, line):
         """The C expression for `la op ra` where the operands are of kinds `lk` and `rk` and the answer is of `kind`."""
@@ -3153,7 +3172,10 @@ class Compiler:
         counts = [p[3] for p in slices] + ["1"] * (3 - len(slices))
         self.emit(f"rt_alloc_{t.kind}(&{res}, {len(slices)}, {', '.join(counts)}, {self.line});")
         arr = self.vars[e.name][1]
-        self.section_loops(e, plan, lambda pos, k: self.emit(f"{res}.data[{k}] = {arr}.data[{pos}];"))
+        if t.kind == "string":                                          # every text copied
+            self.section_loops(e, plan, lambda pos, k: self.emit(f"rt_str_set(&{res}.data[{k}], {arr}.data[{pos}], {self.line});"))
+        else:
+            self.section_loops(e, plan, lambda pos, k: self.emit(f"{res}.data[{k}] = {arr}.data[{pos}];"))
         return V(Type(t.kind, len(slices)), res)
 
     def element(self, e):
@@ -4645,6 +4667,13 @@ class Compiler:
                 self.emit(f"*set_{target.name} = UINT64_C({(1 << len(self.records[self.out_recs[target.name]].fields)) - 1});")
             return
         v = self.value(s.value)
+        if t.kind == "string" and v.t.rank == 0:                        # one text in every element of the array
+            k = self.loop_var()
+            v = V(v.t, self.tmp_str(f"rt_str_copy({v.atom}, {line})"))          # (it may be an element of this array, replaced as we go)
+            if target.name in self.allocs:
+                self.emit(f'rt_need_alloc({name}.data, "{target.name}", {line});')
+            self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) rt_str_set(&{name}.data[{k}], {v.atom}, {line});")
+            return
         if t.kind == "string":                                          # an array of texts: every element a copy
             k = self.loop_var()
             if target.name in self.allocs:                              # becomes the value's shape (allocated or resized)
@@ -4696,6 +4725,27 @@ class Compiler:
         v = self.value(s.value)
         arr = self.vars[target.name][1]
         what = f"line {line}"
+        if v.t.rank > 0 and v.atom == arr:                              # the array itself: the interpreter has all of it before it stores any
+            old = v
+            v = V(old.t, self.tmp_array(t.kind, t.rank))
+            self.emit(f"rt_like_{t.kind}(&{v.atom}, {arr}.shape, {arr}.rank, {line});")
+            if t.kind == "string":
+                k = self.loop_var()
+                self.emit(f"for (int64_t {k} = 0; {k} < {arr}.n; {k}++) rt_str_set(&{v.atom}.data[{k}], {arr}.data[{k}], {line});")
+            else:
+                self.copy_into(v.atom, t.kind, old, line, what)
+        if t.kind == "string":                                          # every text stored is a copy
+            if v.t.rank == 0:
+                one = self.tmp_str(f"rt_str_copy({v.atom}, {line})")           # (it may be an element of this array, replaced as we go)
+                self.section_loops(target, plan, lambda pos, k: self.emit(f"rt_str_set(&{arr}.data[{pos}], {one}, {line});"))
+                return
+            self.n += 1
+            shape = f"sh{self.n}"
+            counts = ", ".join([p[3] for p in slices] + ["1"] * (3 - len(slices)))
+            self.emit(f"int64_t {shape}[3] = {{{counts}}};")
+            self.emit(f"rt_same_shape({shape}, {len(slices)}, {v.atom}.shape, {v.atom}.rank, 1, {line});")
+            self.section_loops(target, plan, lambda pos, k: self.emit(f"rt_str_set(&{arr}.data[{pos}], {v.atom}.data[{k}], {line});"))
+            return
         if v.t.rank == 0:
             atom = self.narrow(v.atom, v.t.kind, t.kind, line, what)
             self.section_loops(target, plan, lambda pos, k: self.emit(f"{arr}.data[{pos}] = {atom};"))
