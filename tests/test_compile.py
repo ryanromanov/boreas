@@ -795,6 +795,10 @@ class ErrorTests(unittest.TestCase):
             with self.subTest(name):
                 source = prog(body, ALIAS_DEFS)
                 built = boreas("emit-c", self.write(source))
+                if name == "var_twice":                        # the same whole variable twice: `boreas check` stops it before it runs
+                    self.assertIn("arguments must not alias", built.stderr)
+                    self.assertNotEqual(built.returncode, 0)
+                    continue
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_interpreter(self, source)
 
@@ -1015,7 +1019,7 @@ class RefusalTests(unittest.TestCase):
     def test_a_module_constant_passed_as_inout_is_refused(self):
         defs = ("module cfg\n  public const map[string, int] :: limits = {\"a\": 1}\nend module\n\n"
                 "subroutine grow(inout map[string, int] :: m)\n  @m[\"z\"] = 1\nend subroutine\n\n")
-        self.refused(prog("  use cfg: limits\n  call grow(@limits)", defs), "the constant or parameter 'limits' passed as inout")
+        self.refused(prog("  use cfg: limits\n  call grow(@limits)", defs), "'limits' is a constant and cannot be passed as inout")
 
     def test_what_arrays_of_text_cannot_do_yet_is_refused(self):
         for body, why in [("  allocatable string[] :: p\n  p = split(\"a\", \",\")\n  println(upper(p))", "an array of texts as an argument"),
@@ -1084,17 +1088,17 @@ class RefusalTests(unittest.TestCase):
         self.refused("record p\n  string :: s\nend record\nprogram t\n  p :: q\n  q.s = 5\nend program\n", "a type error")
         self.refused("record p\n  string[2] :: x\nend record\nprogram t\nend program\n", "field 'x' of record 'p'")
         self.refused(prog('  int :: n = 1\n  println(present(try_open("x", "read")), n)'), "the function 'try_open'")
-        self.refused(prog("  const int :: i = 1\n  do i = 1, 2\n  end do"), "constant or parameter")
-        self.refused("function f(int :: n) -> int\n  n = 2\n  return n\nend function\nprogram t\n  println(f(1))\nend program\n", "constant or parameter")
+        self.refused(prog("  const int :: i = 1\n  do i = 1, 2\n  end do"), "'i' is a constant and cannot be assigned")
+        self.refused("function f(int :: n) -> int\n  n = 2\n  return n\nend function\nprogram t\n  println(f(1))\nend program\n", "'n' is an 'in' parameter and cannot be assigned")
         self.refused(prog("  int[2] :: n = 1\n  call s(@n[1], @n)", "subroutine s(out int :: k, out int[] :: j)\n  @k = 1\n  @j = [2, 3]\nend subroutine\n"),
-                     "passed as out and as another argument")
+                     "passed as out and also as another argument")
 
     def test_calls_that_the_interpreter_rejects_are_refused(self):
         defs = "subroutine s(inout real[] :: x, real[] :: y)\n  @x[1] = 9.0\nend subroutine\n"
-        self.refused(prog("  real[2] :: a = 1.0\n  call s(@a, a)", defs), "passed as inout and as another argument")
+        self.refused(prog("  real[2] :: a = 1.0\n  call s(@a, a)", defs), "is passed as inout and also as another argument")
         self.refused(prog("  int :: n = 1\n  call s(n)", "subroutine s(inout int :: k)\n  @k = 2\nend subroutine\n"), "the interpreter rejects")
         self.refused(prog("  const int :: n = 1\n  call t(@n)", "subroutine t(inout int :: k)\n  @k = 2\nend subroutine\n"),
-                     "constant or parameter")
+                     "'n' is a constant and cannot be passed as inout")
         self.refused(prog("  int[3] :: a = [1, 2, 3]\n  int :: t = 0\n  println(mod(a, 2), t)"), "mod() of an array")
 
     def test_a_program_with_a_type_error_is_refused(self):
