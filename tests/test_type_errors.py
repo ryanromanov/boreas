@@ -344,3 +344,77 @@ class StaticWriteTests(unittest.TestCase):
         self.assertEqual([e[2] for e in check_errors(source)], [])
         source = self.program("const int :: c = 1\n  int :: k = 0\n  if k > 5 then\n    c = 3\n  end if\n  println(c)")
         self.assertEqual([e[2] for e in check_errors(source)], ["'c' is a constant and cannot be assigned"])
+
+
+BUILTIN_MISTAKES = {
+    "too many arguments": ("println(sqrt(1.0, 2.0))", "sqrt() takes 1 argument, got 2"),
+    "too few arguments": ("println(atan2(1.0))", "atan2() takes 2 arguments, got 1"),
+    "none at all": ("println(abs())", "abs() takes 1 argument, got 0"),
+    "a range of counts": ("println(sum([1, 2], 1, 2))", "sum() takes 1 to 2 arguments, got 3"),
+    "present with two": ("println(present(1, 2))", "present() takes one value"),
+    "allocated of an expression": ("int[3] :: v = [1, 2, 3]\n  println(allocated(v[1]))", "allocated() needs the name of an allocatable array"),
+    "text function on a number": ("int :: n = 4\n  println(upper(n))", "upper(): needs a string, got int"),
+    "len of a logical": ("println(len(true))", "len(): needs a string, got logical"),
+    "repeat of a number": ('println(repeat(3, 2))', "repeat(): needs a string, got int"),
+    "size of a scalar": ("real :: x = 1.5\n  println(size(x))", "size() needs an array, got real"),
+    "sum of a string": ('println(sum("abc"))', "sum() needs an array, got string"),
+    "count of a number array": ("println(count([1, 2]))", "count() needs an array of logicals, got ints"),
+    "sum of logicals": ("println(sum([true, true]))", "sum(): needs numbers, got logicals"),
+    "norm2 of ints": ("println(norm2([1, 2]))", "norm2() needs an array of reals, got ints"),
+    "maxloc of logicals": ("println(maxloc([true, false]))", "maxloc() needs numbers or strings that can be ordered, got logicals"),
+    "tf of a number": ("println(tf(1))", "tf(): needs a logical, got int"),
+    "epsilon of an int": ("println(epsilon(1))", "epsilon() needs a real"),
+    "huge of a string": ('println(huge("a"))', "huge() needs an integer or a real, got string"),
+    "fixed of a string": ('println(fixed("a", 2))', "fixed(): needs a real or integer number, got string"),
+    "max of one value": ("println(max(3))", "max(): needs at least two values (use maxval for an array)"),
+    "min of one value": ("println(min(2.5))", "min(): needs at least two values (use minval for an array)"),
+    "max of a string and a number": ('println(max(1, "a"))', "max(): needs all numbers or all strings, got int, string"),
+    "max of logicals": ("println(max(true, false))", "max(): needs all numbers or all strings, got logical, logical"),
+    "merge with a number for a mask": ("println(merge(1, 2, 5))", "merge(): the mask must be logical, got int"),
+    "merge of unlike values": ("println(merge(1, 2.5, true))", "merge(): both values must have the same type, got int and real"),
+    "aimag of a real": ("println(aimag(2.5))", "aimag(): needs a complex number, got real"),
+    "select on a real": ("real :: x = 1.5\n  select case x\n  case 1\n    println(1)\n  end select", "select case needs an integer, string or logical value, got real"),
+    "select on an array": ("int[2] :: v = [1, 2]\n  select case v\n  case 1\n    println(1)\n  end select", "select case needs an integer, string or logical value, got array"),
+    "a string case for an int": ('int :: n = 1\n  select case n\n  case "a"\n    println(1)\n  end select', 'case value "a" is string, but the select value is int'),
+    "an int case for a string": ('string :: s = "a"\n  select case s\n  case 1\n    println(1)\n  case default\n    println(0)\n  end select', "case value 1 is int, but the select value is string"),
+    "an int case for a logical": ("logical :: b = true\n  select case b\n  case 1\n    println(1)\n  end select", "case value 1 is int, but the select value is logical"),
+    "a case value that is not a const": ("int :: n = 1\n  int :: m = 1\n  select case n\n  case m\n    println(1)\n  end select", "case value 'm' is not a scalar const"),
+    "a select expression with a bad case": ('int :: n = 1\n  int :: r = select case n\n    case "a" -> 1\n    case default -> 2\n  end select', 'case value "a" is string, but the select value is int'),
+}
+ALLOWED_BUILTINS = {
+    "an empty array of logicals": "logical[0] :: m\n  println(sum(m))",
+    "a variable array is not looked into": "logical[2] :: m = [true, false]\n  println(count(m))",
+    "a range of case values": "int :: n = 1\n  select case n\n  case 1, 2:3\n    println(1)\n  case default\n    println(0)\n  end select",
+    "a const case value": "const int :: k = 1\n  int :: n = 1\n  select case n\n  case k\n    println(1)\n  case default\n    println(0)\n  end select",
+    "a string case for a string": 'string :: s = "a"\n  select case s\n  case "a", "b"\n    println(1)\n  end select',
+    "max of numbers": "println(max(1, 2.5), min(3, 1))",
+    "merge of like values": "println(merge(1, 2, true))",
+    "a numeric array reduction": "println(sum([1, 2]), norm2([1.0, 2.0]), maxloc([1, 3]))",
+}
+
+
+class BuiltinArgumentTests(unittest.TestCase):
+    """A built-in given the wrong number of arguments, or an argument of a kind it never takes, stops the interpreter at that
+    line. `boreas check` reports it first, in the interpreter's words. Arrays that might be empty are not looked into (the
+    interpreter finds nothing wrong with the elements of an empty one)."""
+    def program(self, body):
+        return "program t\n  " + body + "\nend program\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (body, message) in BUILTIN_MISTAKES.items():
+            with self.subTest(name):
+                source = self.program(body)
+                self.assertIn(message, [e[2] for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, body in ALLOWED_BUILTINS.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(body))], [])
+                run_bor(self.program(body))
+
+    def test_a_user_function_with_a_builtins_name_is_not_checked_as_the_builtin(self):
+        source = "function size2(int :: a, int :: b) -> int\n  return a + b\nend function\nprogram t\n  println(size2(1, 2))\nend program\n"
+        self.assertEqual([e[2] for e in check_errors(source)], [])
