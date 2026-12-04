@@ -10,8 +10,9 @@ every expression the interpreter evaluates is compared with its static type (see
 import json
 import os
 from . import types as T
-from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoWhile, FieldAccess, Gen, If, IsType,
-                     MapType, MatrixLit, NamedArg, SetType, Null, Num, Return, SelectExpr, SelectType, Slice, Str, Unary, Var, is_optional)
+from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType,
+                     MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, SelectExpr, SelectType, Slice, Str, Unary, Var,
+                     is_optional, root_name)
 from .tree import STATEMENTS, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import LO32, HI32
@@ -305,10 +306,18 @@ class Checker:
         self.procs = {}
         for name, slot in scope.consts.items():
             env[name] = self.slot_type(slot, scope)
+        self.fixed = {name: "const" for name, slot in scope.consts.items() if len(slot) > 3 and slot[3] == "const"}
         for typ, name, intent in params:
             env[name] = parse(typ, scope)
+            self.fixed[name] = "in" if intent == "in" else None
             if not isinstance(typ, str) and hasattr(typ, "params"):
                 self.procs[name] = typ
+        declared = {}
+        for node in walk(body):
+            if isinstance(node, Decl):
+                declared.setdefault(node.name, set()).add(node.const)
+        for name, consts in declared.items():            # (a name declared both ways, in different blocks, is left alone)
+            self.fixed[name] = "const" if consts == {True} else None
         for node in walk(body):
             if isinstance(node, Decl):
                 env[node.name] = self.decl_type(node, scope)
@@ -644,6 +653,8 @@ class Checker:
         if not bt.known or bt.rank != 0 or bt.kind not in ("record", "interface"):
             return UNKNOWN
         scope = self.scope
+        if bt.kind == "interface" and self.plain_place(e.base):
+            self.interface_use(e.base, bt, e.field, e.args is not None and not e.bracket, e)
         if e.args is not None and not e.bracket:                       # a record's function: x.area(...)
             owner = (scope.records.get(bt.name) if bt.kind == "record" else scope.interfaces.get(bt.name))
             f = owner.functions.get(e.field) if owner is not None else None
@@ -715,6 +726,18 @@ class Checker:
                     self.error(f"operator '{op}' needs numbers, got {t.kind}")
                     return
 
+    def conform_problem(self, target, value):
+        """A record stored where an interface is declared, when it lacks a function the interface lists (or has it with another
+        signature): the interpreter's words, or None."""
+        if not (target.known and value.known and target.kind == "interface" and value.kind == "record" and target.rank == value.rank == 0):
+            return None
+        idef, rdef = self.scope.interfaces.get(target.name), self.scope.records.get(value.name)
+        if idef is None or rdef is None:
+            return None
+        from .interp import conformance
+        problems = conformance(rdef, idef)
+        return f"{rdef.name} cannot be used as {idef.name}: {problems[0]}" if problems else None
+
     def assign_problem(self, target, value):
         """Why `value` cannot be stored in `target` (a message like the interpreter's), or None when it can, or when the
         checker is not sure (anything but numbers, text and logicals)."""
@@ -752,7 +775,118 @@ class Checker:
     def type_of_node(self, node):
         return self.types.get(id(node), UNKNOWN)
 
+    def write_name(self, t):
+        """How the interpreter names the place `t` writes: `c`, `p.x` (a field), or None when the checker is not sure."""
+        if isinstance(t, Var) or (isinstance(t, Apply) and t.bracket and t.chain is None):
+            return t.name
+        if isinstance(t, FieldAccess) and t.chain is None:
+            base = self.write_name(t.base) if isinstance(t.base, (Var, FieldAccess)) else None
+            return f"{base}.{t.field}" if base else None
+        return None
+
+    def fixed_write(self, t, verb):
+        """A write (`verb`: assigned, passed as inout, changed) into a constant or an `in` parameter, or into part of one."""
+        name = self.write_name(t)
+        kind = self.fixed.get(root_name(t)) if name else None
+        if kind:
+            part = "part of " if isinstance(t, FieldAccess) else ""
+            self.error(f"'{name}' is {part}{'an ' + repr('in') + ' parameter' if kind == 'in' else 'a constant'} and cannot be {verb}", t)
+
+    def check_fixed_writes(self, s):
+        if isinstance(s, Assign):
+            self.fixed_write(s.target, "assigned")
+        elif isinstance(s, MultiAssign):
+            for t, _ in s.targets:
+                if t is not None:
+                    self.fixed_write(t, "assigned")
+        elif isinstance(s, Do) and self.fixed.get(s.var):
+            self.fixed_write(Var(s.var, s.line), "assigned")
+        elif isinstance(s, Call) and s.receiver is None and s.marks:
+            f = self.scope.funcs.get(s.name)
+            if f is not None and f.is_sub and s.name not in self.fixed and len(f.params) == len(s.args):
+                for (typ, pname, intent), a, marked in zip(f.params, s.args, s.marks):
+                    if marked and intent in ("out", "inout") and not isinstance(a, NamedArg):
+                        self.fixed_write(a, f"passed as {intent}")
+
+    def plain_place(self, e):
+        """A variable, an element of one, or a field of one reached through plain subscripts (numbers, names, + - * /), as the
+        interpreter's `plain_path` takes it; a call's result is also a place that has an interface type."""
+        if isinstance(e, Var):
+            return True
+        plain = lambda x: isinstance(x, (Num, Str, Bool, Var)) or (isinstance(x, Unary) and plain(x.operand)) \
+            or (isinstance(x, Binary) and plain(x.left) and plain(x.right))
+        if isinstance(e, Apply):
+            return not e.bracket or all(not isinstance(a, Slice) and plain(a) for a in e.args)
+        if isinstance(e, FieldAccess):
+            return (e.args is None or (e.bracket and all(not isinstance(a, (Slice, NamedArg)) and plain(a) for a in e.args))) \
+                and self.plain_place(e.base)
+        return False
+
+    def interface_use(self, base, bt, name, is_call, node):
+        """A value declared with an interface type has only the functions the interface lists: no field, no other function."""
+        owner = self.scope.interfaces.get(bt.name)
+        if owner is None:
+            return
+        if not is_call:
+            self.error(f"'{name}' is not available through {bt.name}: a value of an interface type has only the functions it lists", node)
+        elif name not in owner.functions:
+            self.error(f"'{name}' is not part of {bt.name} (it lists: {', '.join(owner.functions)})", node)
+
+    def check_each(self, s):
+        """`do key, value in m`: a map takes two variables, a set or an array one."""
+        t = self.types.get(id(s.source))
+        if t is None or not t.known:
+            return
+        if t.kind == "map" and t.rank == 0:
+            what, want, shape, hint = "a map", 2, "do key, value in m", " (to loop over the keys alone, use a set or keys(m))"
+        elif t.kind == "set" and t.rank == 0:
+            what, want, shape, hint = "a set", 1, "do x in s", ""
+        elif t.rank > 0:
+            what, want, shape, hint = "an array", 1, "do x in a", " (for the position as well, use do i = 1, size(a))"
+        else:
+            return
+        if len(s.vars) != want:
+            self.error(f"{what} loop takes {'two variables' if want == 2 else 'one variable'}, like '{shape}'{hint}", s)
+
+    def check_alias(self, s, env):
+        """`call two(@x, x[1])`: a whole variable passed as out or inout, and the same variable again in the call (as itself,
+        an element, a section or a field). Parts of one variable (`@a[1]`, `a[2]`) depend on the subscripts' values: not here."""
+        f = self.scope.funcs.get(s.name)
+        if s.receiver is not None or f is None or not f.is_sub or s.name in env or len(f.params) != len(s.args) or not s.marks:
+            return
+        roots = []
+        for a in s.args:
+            ok = not isinstance(a, NamedArg) and self.write_name(a) is not None
+            roots.append(root_name(a) if ok else None)
+        for n, ((typ, pname, intent), a, marked) in enumerate(zip(f.params, s.args, s.marks)):
+            if marked and intent in ("out", "inout") and isinstance(a, Var) and a.name in env and \
+                    any(m != n and r == a.name for m, r in enumerate(roots)):
+                self.error(f"'{a.name}' is passed as {intent} and also as another argument to {s.name}; arguments must not alias", s)
+                return
+
     def check_statement(self, s, env):
+        self.check_fixed_writes(s)
+        if isinstance(s, DoEach):
+            self.check_each(s)
+        if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.args and s.name not in env:
+            t = self.types.get(id(s.args[0]))
+            kind = self.fixed.get(root_name(s.args[0])) if self.write_name(s.args[0]) else None
+            if kind and t is not None and t.known and t.rank == 0 and t.kind in (("set",) if s.name == "add" else ("set", "map")):
+                what = "an 'in' parameter" if kind == "in" else "a constant"
+                self.error(f"'{self.write_name(s.args[0])}' is {what} and cannot be changed", s)
+        if isinstance(s, Call):
+            self.check_alias(s, env)
+            rt = self.types.get(id(s.receiver)) if s.receiver is not None else None
+            if rt is not None and rt.known and rt.kind == "interface" and rt.rank == 0 and self.plain_place(s.receiver):
+                self.interface_use(s.receiver, rt, s.name, True, s)
+            if rt is not None and rt.known and rt.kind == "record" and rt.rank == 0 and s.receiver_mark and self.write_name(s.receiver):
+                rdef = self.scope.records.get(rt.name)
+                f = rdef.functions.get(s.name) if rdef is not None else None
+                if f is not None and f.is_sub and f.params and f.params[0][2] in ("out", "inout"):
+                    kind = self.fixed.get(root_name(s.receiver))
+                    if kind:
+                        self.error(f"'{self.write_name(s.receiver)}' is {'an ' + repr('in') + ' parameter' if kind == 'in' else 'a constant'}"
+                                   f" and cannot be passed as {f.params[0][2]}", s)
         if isinstance(s, Decl) and not isinstance(s.type, (MapType, SetType)):
             from .interp import DEFAULTS, base_type
             base = base_type(s.type)
@@ -760,19 +894,21 @@ class Checker:
                 self.error(f"unknown type '{base}'", s)                   # the interpreter's own words when the declaration runs
         if isinstance(s, Assign):
             self.convert(s.value, self.type_of_node(s.target))
-            problem = self.assign_problem(self.type_of_node(s.target), self.type_of_node(s.value))
+            problem = self.assign_problem(self.type_of_node(s.target), self.type_of_node(s.value)) \
+                or self.conform_problem(self.type_of_node(s.target), self.type_of_node(s.value))
             if problem:
                 self.error(problem, s)
         elif isinstance(s, Decl) and s.init is not None and not s.allocatable:
             self.convert(s.init, env.get(s.name, UNKNOWN))
-            problem = self.assign_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init))
+            problem = self.assign_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init)) \
+                or self.conform_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init))
             if problem:
                 self.error(problem, s)
         elif isinstance(s, Return) and s.value is not None and self.func is not None and self.func.ret is not None \
                 and not hasattr(self.func.ret, "types"):
             ret = parse(self.func.ret, self.scope)
             self.convert(s.value, ret)
-            problem = self.assign_problem(ret, self.type_of_node(s.value))
+            problem = self.assign_problem(ret, self.type_of_node(s.value)) or self.conform_problem(ret, self.type_of_node(s.value))
             if problem:
                 self.error(f"function {self.func.name}: {problem}", s)
         elif isinstance(s, DoWhile):

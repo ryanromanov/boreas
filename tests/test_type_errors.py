@@ -186,3 +186,160 @@ class UnknownTypeTests(unittest.TestCase):
         defs = "module shapes\n  public record sq\n    real :: side = 1.0\n  end record\nend module\n\nsubroutine show()\n  use shapes: sq\n  sq :: s\n  println(s.side)\nend subroutine\n"
         self.assertEqual(messages("  call show()", defs=defs, decls=""), [])
         self.assertEqual(messages("  late :: z", defs="record late\n  int :: n = 0\nend record\n", decls=""), [])
+
+
+SHAPES = """interface figure
+  function name(self) -> string
+  function area(self) -> real
+end interface
+
+record circle is figure
+  string :: label = "circle"
+  real :: r = 1.0
+
+  function name(self) -> string
+    return self.label
+  end function
+
+  function area(self) -> real
+    return 3.0 * self.r ** 2
+  end function
+
+  subroutine grow(inout self, real :: factor)
+    @self.r = self.r * factor
+  end subroutine
+end record
+
+record blob
+  real :: x = 0.0
+end record
+
+record scene
+  figure[2] :: items
+  figure :: highlight
+end record
+
+record pt
+  int :: x = 0
+  int[2] :: v = [1, 2]
+end record
+
+subroutine inc(inout int :: v)
+  @v = v + 1
+end subroutine
+
+subroutine setp(out int :: v)
+  @v = 1
+end subroutine
+
+subroutine two(inout int :: a, int :: b)
+  @a = b
+end subroutine
+
+subroutine both(inout map[string, int] :: a, map[string, int] :: b)
+  println(size(a))
+end subroutine
+
+subroutine take(figure :: f)
+  println(f.name())
+end subroutine
+
+function divmod(int :: a, int :: b) -> (int :: q, int :: r)
+  return a / b, mod(a, b)
+end function
+"""
+
+IN_PARAMETERS = {
+    "reset": "subroutine reset(int :: n)\n  n = 0\nend subroutine\n",
+    "reset_pt": "subroutine reset_pt(pt :: p)\n  p.x = 0\nend subroutine\n",
+    "bump_set": "subroutine bump_set(set[string] :: s)\n  call add(@s, \"z\")\nend subroutine\n",
+    "grow_it": "subroutine grow_it(circle :: c)\n  call @c.grow(2.0)\nend subroutine\n",
+}
+
+# (statements of the program, the message the interpreter gives when it gets there)
+STATIC_WRITES = {
+    "const_assigned": ("const int :: c = 1\n  c = 2", "'c' is a constant and cannot be assigned"),
+    "const_element": ("const int[3] :: c = [1, 2, 3]\n  c[1] = 2", "'c' is a constant and cannot be assigned"),
+    "const_section": ("const int[3] :: c = [1, 2, 3]\n  c[1:2] = 2", "'c' is a constant and cannot be assigned"),
+    "const_field": ("const pt :: p = pt(1)\n  p.x = 2", "'p.x' is part of a constant and cannot be assigned"),
+    "const_field_element": ("const pt :: p = pt(1)\n  p.v[1] = 2", "'p.v' is part of a constant and cannot be assigned"),
+    "const_map": ("const map[string, int] :: m = {\"a\": 1}\n  m[\"b\"] = 2", "'m' is a constant and cannot be assigned"),
+    "const_in_multi_assign": ("const int :: c = 1\n  int :: r\n  (c, r) = divmod(5, 2)", "'c' is a constant and cannot be assigned"),
+    "const_loop_variable": ("const int :: c = 1\n  do c = 1, 3\n    println(c)\n  end do", "'c' is a constant and cannot be assigned"),
+    "const_passed_as_inout": ("const int :: c = 1\n  call inc(@c)", "'c' is a constant and cannot be passed as inout"),
+    "const_passed_as_out": ("const int :: c = 1\n  call setp(@c)", "'c' is a constant and cannot be passed as out"),
+    "const_element_passed": ("const int[2] :: c = [1, 2]\n  call inc(@c[1])", "'c' is a constant and cannot be passed as inout"),
+    "const_field_passed": ("const pt :: p = pt(1)\n  call inc(@p.x)", "'p.x' is part of a constant and cannot be passed as inout"),
+    "const_set_added_to": ("const set[string] :: s = {\"a\"}\n  call add(@s, \"b\")", "'s' is a constant and cannot be changed"),
+    "const_set_removed_from": ("const set[string] :: s = {\"a\"}\n  call remove(@s, \"a\")", "'s' is a constant and cannot be changed"),
+    "const_record_grown": ("const circle :: c = circle(r = 2.0)\n  call @c.grow(2.0)", "'c' is a constant and cannot be passed as inout"),
+    "in_parameter_assigned": ("call reset(3)", "'n' is an 'in' parameter and cannot be assigned", "reset"),
+    "in_parameter_field": ("pt :: p\n  call reset_pt(p)", "'p.x' is part of an 'in' parameter and cannot be assigned", "reset_pt"),
+    "in_parameter_changed": ("set[string] :: s\n  call bump_set(s)", "'s' is an 'in' parameter and cannot be changed", "bump_set"),
+    "in_parameter_record_grown": ("circle :: c\n  call grow_it(c)", "'c' is an 'in' parameter and cannot be passed as inout", "grow_it"),
+    "whole_variable_twice": ("map[string, int] :: m\n  call both(@m, m)", "'m' is passed as inout and also as another argument to both; arguments must not alias"),
+    "whole_variable_and_its_value": ("int :: x = 1\n  call two(@x, x)", "'x' is passed as inout and also as another argument to two; arguments must not alias"),
+    "interface_field": ("figure :: f = circle()\n  println(f.r)", "'r' is not available through figure: a value of an interface type has only the functions it lists"),
+    "interface_field_of_a_call": ("scene :: sc\n  sc.items[1] = circle()\n  println(sc.items[1].r)", "'r' is not available through figure: a value of an interface type has only the functions it lists"),
+    "interface_function_not_listed": ("figure :: f = circle()\n  call @f.grow(2.0)", "'grow' is not part of figure (it lists: name, area)"),
+    "interface_function_not_listed_in_field": ("scene :: sc\n  sc.highlight = circle()\n  call @sc.highlight.grow(2.0)", "'grow' is not part of figure (it lists: name, area)"),
+    "record_that_does_not_fit_the_interface": ("figure :: f\n  f = blob()", "blob cannot be used as figure: it has no function 'name'"),
+    "record_that_does_not_fit_at_declaration": ("figure :: f = blob()", "blob cannot be used as figure: it has no function 'name'"),
+    "map_loop_with_one_variable": ("map[string, int] :: m = {\"a\": 1}\n  string :: k\n  do k in m\n    println(k)\n  end do", "a map loop takes two variables, like 'do key, value in m' (to loop over the keys alone, use a set or keys(m))"),
+    "set_loop_with_two_variables": ("set[string] :: s = {\"a\"}\n  string :: k\n  int :: v\n  do k, v in s\n    println(k)\n  end do", "a set loop takes one variable, like 'do x in s'"),
+    "array_loop_with_two_variables": ("int[2] :: a = [1, 2]\n  int :: i\n  int :: x\n  do i, x in a\n    println(x)\n  end do", "an array loop takes one variable, like 'do x in a' (for the position as well, use do i = 1, size(a))"),
+}
+# what must stay quiet: names that look like the cases above but are not constants or parameters, and writes that are allowed
+ALLOWED_WRITES = {
+    "local_hides_a_module_constant": ("int :: lim = 1\n  lim = 2\n  println(lim)", "module m\n  public const int :: lim = 5\nend module\n"),
+    "inout_parameter_with_at": ("int :: x = 1\n  call inc(@x)\n  println(x)", ""),
+    "out_parameter": ("int :: x\n  call setp(@x)\n  println(x)", ""),
+    "parts_of_one_array": ("int[3] :: a = [1, 2, 3]\n  call two(@a[1], a[2])\n  println(a)", ""),
+    "other_variable_for_the_other_argument": ("int :: x = 1\n  int :: y = 2\n  call two(@x, y)\n  println(x)", ""),
+    "const_read_and_copied": ("const int :: c = 3\n  int :: d = c\n  d = d + c\n  println(d)", ""),
+    "const_passed_by_value": ("const set[string] :: s = {\"a\"}\n  println(size(s), has(s, \"a\"))", ""),
+    "local_called_like_a_parameter_elsewhere": ("int :: n = 4\n  n = n + 1\n  println(n)", ""),
+    "interface_function_listed": ("figure :: f = circle()\n  call take(f)\n  println(f.name(), f.area())", ""),
+    "record_that_fits": ("figure :: f\n  f = circle()\n  call take(f)", ""),
+    "loops_with_the_right_variables": ("map[string, int] :: m = {\"a\": 1}\n  string :: k\n  int :: v\n  do k, v in m\n    println(k, v)\n  end do\n  set[string] :: s = {\"a\"}\n  do k in s\n    println(k)\n  end do\n  int[2] :: a = [1, 2]\n  do v in a\n    println(v)\n  end do", ""),
+}
+
+
+class StaticWriteTests(unittest.TestCase):
+    """Writing into a constant or an `in` parameter, passing one as out or inout, an argument that aliases an out or inout one,
+    asking an interface value for more than it lists, and a loop with the wrong number of variables are mistakes the
+    interpreter stops at when it reaches them. `boreas check` reports them first, in the interpreter's words (so does
+    `boreas build`, which refuses a program with a type error)."""
+    def program(self, body, defs=SHAPES):
+        return defs + "program t\n  " + body + "\nend program\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (body, message, *extra) in STATIC_WRITES.items():
+            with self.subTest(name):
+                source = self.program(body, SHAPES + "".join(IN_PARAMETERS[x] for x in extra))
+                got = [e[2] for e in check_errors(source)]
+                self.assertIn(message, got)
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, (body, module) in ALLOWED_WRITES.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(body, module + SHAPES))], [])
+                run_bor(self.program(body, module + SHAPES))
+
+    def test_a_constant_in_one_procedure_is_not_one_in_another(self):
+        source = SHAPES + ("function f(int :: n) -> int\n  const int :: c = n\n  return c\nend function\n"
+                           "function g(int :: n) -> int\n  int :: c = n\n  c = c + 1\n  return c\nend function\n"
+                           "program t\n  println(f(1), g(1))\nend program\n")
+        self.assertEqual([e[2] for e in check_errors(source)], [])
+        self.assertEqual([e[2] for e in check_errors(SHAPES + "function h(int :: n) -> int\n  int :: m = n\n  n = 3\n  return m\nend function\nprogram t\n  println(h(1))\nend program\n")],
+                         ["'n' is an 'in' parameter and cannot be assigned"])
+
+    def test_a_program_that_does_not_stop_at_the_mistake_is_still_reported(self):
+        # the interpreter only stops at the line when it runs it; check reports the line either way
+        source = self.program("int :: k = 0\n  if k > 0 then\n    const int :: c = 1\n    println(c)\n  end if\n  if k > 5 then\n    call inc(@k)\n  end if")
+        self.assertEqual([e[2] for e in check_errors(source)], [])
+        source = self.program("const int :: c = 1\n  int :: k = 0\n  if k > 5 then\n    c = 3\n  end if\n  println(c)")
+        self.assertEqual([e[2] for e in check_errors(source)], ["'c' is a constant and cannot be assigned"])
