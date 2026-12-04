@@ -149,6 +149,28 @@ static inline int64_t rt_div(int64_t a, int64_t b, int line) {      /* truncates
     }
     return a / b;
 }
+/* an int next to an int8, int16 or int32 goes the interpreter's general way, which words an overflow differently */
+#ifndef BOREAS_RELEASE
+static inline void rt_overflow_m(int line, int64_t a, char op, int64_t b) {
+    rt_i128 r = op == '+' ? (rt_i128)a + b : op == '-' ? (rt_i128)a - b : op == '*' ? (rt_i128)a * b : -(rt_i128)a;
+    char t[64];
+    rt_fail(line, "%lld %c %lld: %s does not fit in int (64 bits)", (long long)a, op, (long long)b, rt_i128_text(r, t));
+}
+static inline int64_t rt_add_m(int64_t a, int64_t b, int line) { int64_t r; if (__builtin_add_overflow(a, b, &r)) rt_overflow_m(line, a, '+', b); return r; }
+static inline int64_t rt_sub_m(int64_t a, int64_t b, int line) { int64_t r; if (__builtin_sub_overflow(a, b, &r)) rt_overflow_m(line, a, '-', b); return r; }
+static inline int64_t rt_mul_m(int64_t a, int64_t b, int line) { int64_t r; if (__builtin_mul_overflow(a, b, &r)) rt_overflow_m(line, a, '*', b); return r; }
+#else
+static inline int64_t rt_add_m(int64_t a, int64_t b, int line) { return rt_add(a, b, line); }
+static inline int64_t rt_sub_m(int64_t a, int64_t b, int line) { return rt_sub(a, b, line); }
+static inline int64_t rt_mul_m(int64_t a, int64_t b, int line) { return rt_mul(a, b, line); }
+#endif
+static inline int64_t rt_div_m(int64_t a, int64_t b, int line) {
+    if (b == 0) rt_fail(line, "integer division by zero");
+#ifndef BOREAS_RELEASE
+    if (a == INT64_MIN && b == -1) rt_overflow_m(line, a, '/', b);
+#endif
+    return b == -1 ? (int64_t)(0 - (uint64_t)a) : a / b;
+}
 static inline int64_t rt_mod(int64_t a, int64_t b, int line) {      /* mod(a, b): the sign of a */
     if (b == 0) rt_fail(line, "mod(%lld, 0): division by zero", (long long)a);
     if (b == -1) return 0;
@@ -459,6 +481,46 @@ static inline int32_t rt_narrow32(int64_t v, int line, const char *what) {
     return (int32_t)v;
 }
 
+/* ---- 8- and 16-bit integers: the same checks as int32, worked out in 64 bits (the interpreter's words) ---------- */
+#ifndef BOREAS_RELEASE
+#define RT_CK 1
+#else
+#define RT_CK 0
+#endif
+#define RT_DEFINE_NARROW(N, T, LO, HI)                                                                             \
+    static inline T rt_fit##N(int64_t r, int64_t a, char op, int64_t b, int line) {                                \
+        if (RT_CK && (r < LO || r > HI))                                                                           \
+            rt_fail(line, "%lld %c %lld: %lld does not fit in int" #N " (" #N " bits)", (long long)a, op, (long long)b, (long long)r); \
+        return (T)r;                                                                                               \
+    }                                                                                                              \
+    static inline T rt_add##N(T a, T b, int line) { return rt_fit##N((int64_t)a + b, a, '+', b, line); }           \
+    static inline T rt_sub##N(T a, T b, int line) { return rt_fit##N((int64_t)a - b, a, '-', b, line); }           \
+    static inline T rt_mul##N(T a, T b, int line) { return rt_fit##N((int64_t)a * b, a, '*', b, line); }           \
+    static inline T rt_div##N(T a, T b, int line) {                                                                \
+        if (b == 0) rt_fail(line, "integer division by zero");                                                     \
+        return rt_fit##N((int64_t)a / b, a, '/', b, line);                                                         \
+    }                                                                                                              \
+    static inline T rt_neg##N(T a, int line) {                                                                     \
+        if (RT_CK && a == LO) rt_fail(line, "negating %d: %lld does not fit in int" #N " (" #N " bits)", (int)a, -(long long)a); \
+        (void)line;                                                                                                \
+        return (T)(0 - (int)a);                                                                                    \
+    }                                                                                                              \
+    static inline T rt_abs##N(T a, int line) {                                                                     \
+        if (a == LO) rt_fail(line, "abs(): %lld does not fit in int" #N " (" #N " bits)", -(long long)a);          \
+        return (T)(a < 0 ? -a : a);                                                                                \
+    }                                                                                                              \
+    /* a whole number stored where an int##N is wanted (an assignment, an argument, a result): checked against the value */ \
+    static inline T rt_narrow##N(int64_t v, int line, const char *what) {                                          \
+        if (RT_CK && (v < LO || v > HI)) {                                                                         \
+            if (what[0]) rt_fail(line, "%s: %lld does not fit in int" #N " (" #N " bits)", what, (long long)v);    \
+            rt_fail(line, "%lld does not fit in int" #N " (" #N " bits)", (long long)v);                           \
+        }                                                                                                          \
+        (void)line; (void)what;                                                                                    \
+        return (T)v;                                                                                               \
+    }
+RT_DEFINE_NARROW(8, int8_t, INT8_MIN, INT8_MAX)
+RT_DEFINE_NARROW(16, int16_t, INT16_MIN, INT16_MAX)
+
 /* ---- arrays: column-major, 1-based, at most three dimensions, owned by the variable that holds them --------------- */
 
 #define RT_DEFINE_ARRAY(NAME, T)                                                                                   \
@@ -478,6 +540,8 @@ static inline int32_t rt_narrow32(int64_t v, int line, const char *what) {
 typedef struct { double re, im; } rt_cx;                 /* a complex number: two doubles (never C's _Complex: Python's arithmetic differs) */
 RT_DEFINE_ARRAY(int, int64_t)
 RT_DEFINE_ARRAY(int32, int32_t)
+RT_DEFINE_ARRAY(int8, int8_t)
+RT_DEFINE_ARRAY(int16, int16_t)
 RT_DEFINE_ARRAY(real, double)
 RT_DEFINE_ARRAY(real32, float)
 RT_DEFINE_ARRAY(logical, bool)
@@ -498,6 +562,8 @@ RT_DEFINE_ARRAY(complex, rt_cx)
     }
 RT_DEFINE_VEC(int, int64_t)
 RT_DEFINE_VEC(int32, int32_t)
+RT_DEFINE_VEC(int8, int8_t)
+RT_DEFINE_VEC(int16, int16_t)
 RT_DEFINE_VEC(real, double)
 RT_DEFINE_VEC(real32, float)
 RT_DEFINE_VEC(logical, bool)
@@ -1206,6 +1272,8 @@ static void rt_write_complex(rt_cx z) { char a[48], b[48]; fprintf(rt_out, "(%s,
 
 RT_DEFINE_WRITE(int, int64_t, rt_write_int)
 RT_DEFINE_WRITE(int32, int32_t, rt_write_int)
+RT_DEFINE_WRITE(int8, int8_t, rt_write_int)
+RT_DEFINE_WRITE(int16, int16_t, rt_write_int)
 RT_DEFINE_WRITE(real, double, rt_write_real)
 RT_DEFINE_WRITE(real32, float, rt_write_real32)
 RT_DEFINE_WRITE(logical, bool, rt_write_bool)
@@ -1364,6 +1432,14 @@ static inline int64_t rt_to_whole(double x, int bits, const char *name, int line
     } else if (t >= 9223372036854775808.0 || t < -9223372036854775808.0) {
         rt_fail(line, "int(): %.0f does not fit in int (64 bits)", t);
     }
+    return (int64_t)t;
+}
+/* int8(x) and int16(x) of a real: truncated, and checked to fit */
+static inline int64_t rt_to_small(double x, int bits, const char *name, int line) {
+    if (x - x != 0) rt_cannot_convert(name, x, line);
+    double t = trunc(x), lim = (double)(1 << (bits - 1));
+    if (RT_CK && (t < -lim || t > lim - 1.0)) rt_fail(line, "%s(): %.0f does not fit in %s (%d bits)", name, t, name, bits);
+    (void)line;
     return (int64_t)t;
 }
 static inline double rt_atanh(double x, int was_int, int line) {

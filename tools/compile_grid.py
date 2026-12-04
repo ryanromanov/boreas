@@ -48,6 +48,10 @@ KINDS = [
  K("iface", "shown", IF, 'ci("a")', 'ci("bb")', f'ci({LONG})', "{} = ci(" + LONG + ")", show="{}.show()"),
  K("cplx", "complex", "", 'cmplx(1.0, 2.0)', 'cmplx(3.0, 4.0)', 'cmplx(5.0, 6.0)', "{} = cmplx(9.0, 9.0)"),
  K("i32", "int32", "", '1', '2', '3', "{} = 99"),
+ K("i8", "int8", "", '1', '2', '3', "{} = 99"),
+ K("i16", "int16", "", '300', '2', '3', "{} = 99"),
+ K("i8arr", "int8[2]", "", '[1, 2]', '[3, 4]', '[5, 6]', "{}[1] = 99", array=True, elem="int8"),
+ K("i16alloc", "int16[]", "", '[300, 2]', '[3, 4]', '[5, 6]', "{}[1] = 99", array=True, elem="int16", alloc=True),
  K("r32", "real32", "", '1.5', '2.5', '3.5', "{} = 99.5"),
  K("logarr", "logical[2]", "", '[true, false]', '[false, false]', '[true, true]', "{}[1] = false", array=True, elem="logical"),
 ]
