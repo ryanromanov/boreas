@@ -178,8 +178,8 @@ static inline int64_t rt_mod(int64_t a, int64_t b, int line) {      /* mod(a, b)
 }
 /* Bit functions. A whole number travels as an int64_t; w is the width of its kind (32 or 64). The bits are worked on
    as an unsigned pattern of that width, and the result is the signed value of the pattern. */
-static inline uint64_t rt_bu(int64_t x, int w) { return w == 32 ? (uint64_t)(uint32_t)x : (uint64_t)x; }
-static inline int64_t rt_bs(uint64_t u, int w) { return w == 32 ? (int64_t)(int32_t)(uint32_t)u : (int64_t)u; }
+static inline uint64_t rt_bu(int64_t x, int w) { return w == 64 ? (uint64_t)x : (uint64_t)x & ((1ULL << w) - 1); }
+static inline int64_t rt_bs(uint64_t u, int w) { return w == 64 ? (int64_t)u : (int64_t)(u << (64 - w)) >> (64 - w); }   /* the w low bits as a signed value */
 static inline int64_t rt_iand(int64_t a, int64_t b, int w) { return rt_bs(rt_bu(a, w) & rt_bu(b, w), w); }
 static inline int64_t rt_ior(int64_t a, int64_t b, int w) { return rt_bs(rt_bu(a, w) | rt_bu(b, w), w); }
 static inline int64_t rt_ieor(int64_t a, int64_t b, int w) { return rt_bs(rt_bu(a, w) ^ rt_bu(b, w), w); }
