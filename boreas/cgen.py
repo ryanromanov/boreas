@@ -824,9 +824,9 @@ class Compiler:
         """`select case`: the subject is a whole number, text or logical; every case value is a literal of that kind (a range of
         whole numbers or text, or one logical), as anything else is checked by the interpreter when the select runs."""
         t = self.types.get(id(subject))
-        if t is None or t.rank != 0 or t.kind not in ("int", "int32", "string", "logical"):
+        if t is None or t.rank != 0 or t.kind not in (*WHOLE, "string", "logical"):
             self.refuse("a select case on anything but a whole number, text or logical", node)
-        want = {"int": int, "int32": int, "string": str, "logical": bool}[t.kind]
+        want = {"int": int, "int32": int, "int8": int, "int16": int, "string": str, "logical": bool}[t.kind]
         entries, dynamic = [], False
         for values in groups:
             for item in values or ():
@@ -2229,12 +2229,12 @@ class Compiler:
         if not self.kind_ok(t):
             self.refuse(f"an expression of type {t if t is not None else 'unknown'}", e)
 
-    SMALL_FUNCTIONS = {"int8", "int16", "int32", "int64", "real", "real32", "real64", "abs", "size", "huge"}      # (built-in ones that take or give an int8 or int16)
+    SMALL_FUNCTIONS = {"int8", "int16", "int32", "int64", "real", "real32", "real64", "abs", "size", "huge", "mod", "modulo", "max", "min", *BITFUNCS}      # (built-in ones that take or give an int8 or int16)
 
     def check_small(self, e):
         """An `int8` or `int16` is compiled only in the forms below (the rest of the compiler knows whole numbers as `int` and `int32`
         and would give a wrong answer, or none, for these): variables and elements, + - * / and the comparisons, +% -% *%, a
-        conversion with int8() ... real64(), abs, size and huge, an array literal of one kind, and the arguments of the procedures
+        conversion with int8() ... real64(), abs, size and huge, mod, modulo, max and min of single values, the bit functions, an array literal of one kind, and the arguments of the procedures
         the program defines. Anything else with one is refused."""
         kind = type(e)
         kids = []
@@ -2507,7 +2507,7 @@ class Compiler:
         elif name in BITFUNCS:
             if len(e.args) != BITFUNCS[name] or any(r != 0 for r in ranks):
                 self.refuse(f"{name}() of anything but {BITFUNCS[name]} single value{'s' if BITFUNCS[name] > 1 else ''}", e)
-            if any(self.types[id(a)].kind not in ("int", "int32") for a in e.args):
+            if any(self.types[id(a)].kind not in WHOLE for a in e.args):
                 self.refuse(f"{name}() of anything but whole numbers", e)
         elif name in CONSTANTS:
             if len(e.args) != 1 or ranks[0] != 0 or (name != "huge" and self.types[id(e.args[0])].kind not in ("real", "real32")):
@@ -3050,7 +3050,7 @@ class Compiler:
                 lk, la = lo.t.kind, lo.atom
             if ro is not None and ro.t.rank == 0:
                 rk, ra = ro.t.kind, ro.atom
-            code = lambda k: 2 if k == "complex" else 1 if k in ("int", "int32") else 0
+            code = lambda k: 2 if k == "complex" else 1 if k in WHOLE else 0
             ia = f"(int64_t){la}" if lk in ("int", "int32") else "0"
             ib = f"(int64_t){ra}" if rk in ("int", "int32") else "0"
             return f"rt_cx_pow({x}, {y}, {code(lk)}, {code(rk)}, {ia}, {ib}, {line})"
@@ -3983,8 +3983,8 @@ class Compiler:
         """iand, ishft, btest, popcnt ...: the bits of a whole number, of the width of its kind (the wider kind of the
         two for iand, ior and ieor)."""
         ks = [v.t.kind for v in vals]
-        kind = "int" if name in ("iand", "ior", "ieor") and "int" in ks else ks[0]
-        w = 32 if kind == "int32" else 64
+        kind = max(ks, key=WHOLE.index) if name in ("iand", "ior", "ieor") else ks[0]       # (the wider of the two)
+        w = INT_BITS[kind]
         a = [self.cast(v.atom, k, "int") for v, k in zip(vals, ks)]
         if name in ("iand", "ior", "ieor"):
             code = f"rt_{name}({a[0]}, {a[1]}, {w})"
@@ -4009,8 +4009,8 @@ class Compiler:
         """atan2, sign, modulo and dim of two single values."""
         (a, b), kinds = vals, [v.t.kind for v in vals]
         out = self.types[id(e)].kind
-        was = [1 if k in ("int", "int32") else 0 for k in kinds]
-        ints = all(k in ("int", "int32") for k in kinds)
+        was = [1 if k in WHOLE else 0 for k in kinds]
+        ints = all(k in WHOLE for k in kinds)
         d = [self.cast(v.atom, v.t.kind, "real") for v in vals]
         if name == "hypot":
             if kinds == ["real32", "real32"]:
@@ -4024,6 +4024,10 @@ class Compiler:
             return V(Type(out), self.tmp(CSCALAR[out], f"rt_r32({r}, {line})" if out == "real32" else r))
         if ints:
             ia, ib = (self.cast(v.atom, v.t.kind, "int") for v in vals)
+            if out in SMALL:
+                if name != "modulo":
+                    raise NotCompiled(f"{name}() of {out}", line)
+                return V(Type(out), self.tmp(CSCALAR[out], f"(({CSCALAR[out]})rt_modulo({ia}, {ib}, {line}))"))
             if out == "int32":
                 if name == "sign":
                     return V(Type("int32"), self.tmp("int32_t", f"rt_sign_int32({a.atom}, {b.atom}, {line})"))
@@ -4057,7 +4061,7 @@ class Compiler:
             return V(Type("string"), self.tmp_str(f"rt_argument({e.args[0].value}, {line})"))
         x = vals[-1]
         xd = self.cast(x.atom, x.t.kind, "real")
-        was = 1 if x.t.kind in ("int", "int32") else 0
+        was = 1 if x.t.kind in WHOLE else 0
         if len(vals) == 2:                                        # jn(n, x): n as a C int, as the interpreter passes it
             n = self.tmp("int64_t", self.cast(vals[0].atom, vals[0].t.kind, "int"))
             call = f"rt_fp_{BESSEL[name]}((int){n}, {xd})"
@@ -4162,13 +4166,13 @@ class Compiler:
         if name in ELEMENTAL1:
             v = vals[0]
             if v.t.rank == 0:
-                kind, expr = self.elemental(name, v.atom, v.t.kind, 1 if v.t.kind in ("int", "int32") else 0, line)
+                kind, expr = self.elemental(name, v.atom, v.t.kind, 1 if v.t.kind in WHOLE else 0, line)
                 return V(Type(kind), self.tmp(CSCALAR[kind], expr))
             kind_out = self.types[id(e)].kind
             res = self.array_like(v, kind_out)
             k = self.loop_var()
             x = self.elem(v, k)
-            _, expr = self.elemental(name, x, v.t.kind, 1 if v.t.kind in ("int", "int32") else 0, line)
+            _, expr = self.elemental(name, x, v.t.kind, 1 if v.t.kind in WHOLE else 0, line)
             self.emit(f"char sh{k}[96]; rt_set_shown(sh{k}, {v.atom}.shape, {v.atom}.rank);   /* messages name the whole array */")
             self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {expr};")
             self.emit("rt_shown_override = NULL;")
@@ -4189,14 +4193,19 @@ class Compiler:
             return self.products(name, vals[0], vals[1], line)
         kinds = [v.t.kind for v in vals]
         atoms = [v.atom for v in vals]
-        was = [1 if k in ("int", "int32") else 0 for k in kinds]
+        was = [1 if k in WHOLE else 0 for k in kinds]
         if name == "mod" and len(atoms) == 2:
             if kinds == ["int", "int"]:
                 return V(Type("int"), self.tmp("int64_t", f"rt_mod({atoms[0]}, {atoms[1]}, {line})"))
             if kinds == ["int32", "int32"]:
                 return V(Type("int32"), self.tmp("int32_t", f"rt_mod32({atoms[0]}, {atoms[1]}, {line})"))
-            if all(k in ("int", "int32") for k in kinds):
+            if all(k in WHOLE for k in kinds):             # (the kind of the result is the checker's: the wider, int8 and int16 their own)
                 a, b = (self.cast(atoms[i], kinds[i], "int") for i in (0, 1))
+                out = self.types[id(e)].kind
+                if out in SMALL:
+                    return V(Type(out), self.tmp(CSCALAR[out], f"(({CSCALAR[out]})rt_mod({a}, {b}, {line}))"))
+                if out == "int32":
+                    return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_mod({a}, {b}, {line}))"))
                 return V(Type("int"), self.tmp("int64_t", f"rt_mod({a}, {b}, {line})"))
             a, b = (self.cast(atoms[i], kinds[i], "real") for i in (0, 1))
             m = f"rt_fmod({a}, {b}, {was[0]}, {was[1]}, {line})"
@@ -4904,7 +4913,7 @@ class Compiler:
         self.depth += 1
         saved, self.temps = self.temps, []
         v = self.value(subject)
-        sv = self.tmp("int64_t" if v.t.kind in ("int", "int32") else CSCALAR[v.t.kind], f"(int64_t){v.atom}" if v.t.kind in ("int", "int32") else v.atom)
+        sv = self.tmp("int64_t" if v.t.kind in WHOLE else CSCALAR[v.t.kind], f"(int64_t){v.atom}" if v.t.kind in WHOLE else v.atom)
         if node is not None and id(node) in self.case_errors:
             self.emit(f"rt_fail({self.line}, {c_string(self.case_errors[id(node)])});")
         default = None
@@ -5079,10 +5088,10 @@ class Compiler:
     def st_do(self, s):
         t = self.vars[s.var][0]
         var, line = self.vars[s.var][1], self.line
-        if t.kind not in ("int", "int32") or t.rank != 0:
+        if t.kind not in WHOLE or t.rank != 0:
             raise NotCompiled("a do loop whose variable is not a whole number", line)
         for part in (s.lo, s.hi, s.step):
-            if part is not None and self.types[id(part)].kind not in ("int", "int32"):
+            if part is not None and self.types[id(part)].kind not in WHOLE:
                 raise NotCompiled("a do loop with bounds that are not whole numbers", line)
         lo = self.scalar(s.lo, "int")
         hi = self.scalar(s.hi, "int")
