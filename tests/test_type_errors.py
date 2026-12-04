@@ -291,7 +291,7 @@ STATIC_WRITES = {
 }
 # what must stay quiet: names that look like the cases above but are not constants or parameters, and writes that are allowed
 ALLOWED_WRITES = {
-    "local_hides_a_module_constant": ("int :: lim = 1\n  lim = 2\n  println(lim)", "module m\n  public const int :: lim = 5\nend module\n"),
+    "local_hides_a_constant_of_another_procedure": ("int :: lim = 1\n  lim = 2\n  println(lim)", "function other() -> int\n  const int :: lim = 5\n  return lim\nend function\n"),
     "inout_parameter_with_at": ("int :: x = 1\n  call inc(@x)\n  println(x)", ""),
     "out_parameter": ("int :: x\n  call setp(@x)\n  println(x)", ""),
     "parts_of_one_array": ("int[3] :: a = [1, 2, 3]\n  call two(@a[1], a[2])\n  println(a)", ""),
@@ -299,6 +299,7 @@ ALLOWED_WRITES = {
     "const_read_and_copied": ("const int :: c = 3\n  int :: d = c\n  d = d + c\n  println(d)", ""),
     "const_passed_by_value": ("const set[string] :: s = {\"a\"}\n  println(size(s), has(s, \"a\"))", ""),
     "local_called_like_a_parameter_elsewhere": ("int :: n = 4\n  n = n + 1\n  println(n)", ""),
+    "select_type_default_copy": ("figure :: x = circle()\n  select type x as p\n    case circle\n      println(p.r)\n    case default\n      println(p.r)\n  end select", ""),
     "interface_function_listed": ("figure :: f = circle()\n  call take(f)\n  println(f.name(), f.area())", ""),
     "record_that_fits": ("figure :: f\n  f = circle()\n  call take(f)", ""),
     "loops_with_the_right_variables": ("map[string, int] :: m = {\"a\": 1}\n  string :: k\n  int :: v\n  do k, v in m\n    println(k, v)\n  end do\n  set[string] :: s = {\"a\"}\n  do k in s\n    println(k)\n  end do\n  int[2] :: a = [1, 2]\n  do v in a\n    println(v)\n  end do", ""),

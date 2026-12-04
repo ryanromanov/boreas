@@ -996,7 +996,11 @@ several results (outside an unpacking, or with the wrong number of targets). A s
 stops the check, so it is reported alone. It also reports mistakes of type it is sure of, in the interpreter's own
 words: `cannot assign real to int`, `operator '+' needs numbers, got string`, `cannot compare int with string using '<'`,
 `condition must be logical, got int`, `array index must be integer`, a call with the wrong number of arguments or an
-argument of the wrong type, a result of the wrong type, and a field a record does not have. (A narrowing between
+argument of the wrong type, a result of the wrong type, and a field a record does not have. It also reports, before
+anything runs, a write into a constant or an `in` parameter (assigning to it, passing it as `out` or `inout`, `add` and
+`remove` on it), a whole variable passed as `out` or `inout` and again in the same call, a field or function that an
+interface does not list, a record that does not fit the interface it is stored in, and a `do ... in` loop with the wrong
+number of variables. (The interpreter stops at these only when it reaches the line, and so does `boreas run`; `boreas build` refuses the program.) (A narrowing between
 whole-number widths is allowed here, as it is when running, and checked against the value then.) Errors print as `file:line:col: message`
 (column 1 when the error has no column) and the exit status is 1; a clean file prints
 nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}]}`.
