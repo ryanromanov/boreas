@@ -19,17 +19,20 @@ from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
 from .interp import conformance
+from .kinds import INT_BITS
 from .tree import bodies, is_node, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KINDS = ("int", "int32", "real", "real32", "logical")
+KINDS = ("int", "int32", "int8", "int16", "real", "real32", "logical")
+SMALL = {"int8": 8, "int16": 16}                       # the 8- and 16-bit whole numbers: checked like int32, but nothing else is compiled for them yet
+WHOLE = ("int8", "int16", "int32", "int")             # every whole-number kind, narrowest first
 CKINDS = KINDS + ("complex",)                          # the kinds of a declared value; complex opts in where it is handled
 CMATH = ["sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"]    # in the order of rt_cm_names
 COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product", "dot_product", "matmul", "transpose", "reshape", "size",
               "shape", "flatten"}                      # the built-in functions that take a complex value
-CSCALAR = {"int": "int64_t", "int32": "int32_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
+CSCALAR = {"int": "int64_t", "int32": "int32_t", "int8": "int8_t", "int16": "int16_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
 CONVERSIONS = {"to_integer": "int", "to_real": "real", "to_logical": "logical"}      # text to an optional number or logical
 MORETEXT = {"join", "field", "achar", "random"}           # text pieces, joined text, a character, a random number
 FILEFUNCS = {"open", "read_line"}                      # a file is opened; a line is read from it (or from the input)
@@ -40,7 +43,7 @@ BUILTINS = {"sqrt", "abs", "sin", "cos", "tan", "exp", "log", "log10", "mod", "m
             "size", "maxval", "minval", "sum", "product", "matmul", "dot_product", "allocated", "present"}
 ELEMENTAL1 = {"aimag", "conjg", "sqrt", "abs", "sin", "cos", "tan", "exp", "log", "log10", "real", "real32", "real64", "asin", "acos", "atan",
               "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "erf", "erfc", "gamma", "log_gamma", "floor", "ceiling", "nint", "aint", "anint",
-              "int32", "int64"}
+              "int32", "int64", "int8", "int16"}
 ELEMENTAL2 = {"atan2", "hypot", "sign", "modulo", "dim"}
 BITFUNCS = {"iand": 2, "ior": 2, "ieor": 2, "bitnot": 1, "ishft": 2, "shiftl": 2, "shiftr": 2, "shifta": 2, "btest": 2,
             "ibset": 2, "ibclr": 2, "ibits": 3, "popcnt": 1, "leadz": 1, "trailz": 1, "bit_size": 1}   # name -> number of arguments
@@ -57,7 +60,7 @@ BUILTINS |= {"cmplx"} | ELEMENTAL1 | ELEMENTAL2 | CONSTANTS | ARRAY_FUNCTIONS | 
 SINGLE_LIBM = {"sin": "sinf", "cos": "cosf", "tan": "tanf", "exp": "expf", "log": "logf", "log10": "log10f", "asin": "asinf",
                "acos": "acosf", "atan": "atanf", "sinh": "sinhf", "cosh": "coshf", "tanh": "tanhf", "asinh": "asinhf",
                "acosh": "acoshf", "erf": "erff", "erfc": "erfcf", "gamma": "tgammaf", "log_gamma": "lgammaf"}
-WRITERS = {"int": "rt_write_int", "int32": "rt_write_int", "real": "rt_write_real", "real32": "rt_write_real32",
+WRITERS = {"int": "rt_write_int", "int32": "rt_write_int", "int8": "rt_write_int", "int16": "rt_write_int", "real": "rt_write_real", "real32": "rt_write_real32",
            "logical": "rt_write_bool", "string": "rt_write_string"}
 MAX_RANK = 3
 COLLECTIONS = ("map", "set")
@@ -322,10 +325,10 @@ class Compiler:
         """The C text of the value `x` of a number or logical of kind `kind`, or None when it is not one the compiler writes out."""
         if kind == "logical":
             return ("true" if x else "false") if type(x) is bool else None
-        if kind in ("int", "int32"):
+        if kind in WHOLE:
             if not isinstance(x, int) or isinstance(x, bool):
                 return None
-            return f"INT64_C({int(x)})" if kind == "int" else f"((int32_t){int(x)})"
+            return f"INT64_C({int(x)})" if kind == "int" else f"(({CSCALAR[kind]}){int(x)})"
         if kind in ("real", "real32"):
             if not isinstance(x, float) or x - x != 0:
                 return None
@@ -2020,6 +2023,7 @@ class Compiler:
         t0 = self.types.get(id(e))
         if t0 is not None and (t0.optional or t0.kind == "null") and id(e) not in self.opt_ok:
             self.refuse("an optional value (or null) where a plain value is needed", e)
+        self.check_small(e)
         if kind is Str:
             if not all(0 < ord(ch) < 128 for ch in e.value):
                 self.refuse("text with a character outside ASCII", e)
@@ -2147,7 +2151,7 @@ class Compiler:
         if kind is Binary and e.op not in ("+", "-", "*", "/", "**", "==", "/=", "<", "<=", ">", ">=", "and", "or", "??", "+%", "-%", "*%"):
             self.refuse(f"the operator '{e.op}'", e)
         if kind is Binary and e.op in ("+%", "-%", "*%"):             # they wrap around, so only whole numbers
-            if any(self.types.get(id(x)) is None or self.types[id(x)].kind not in ("int", "int32") for x in (e, e.left, e.right)):
+            if any(self.types.get(id(x)) is None or self.types[id(x)].kind not in WHOLE for x in (e, e.left, e.right)):
                 self.refuse(f"the operator '{e.op}' on anything but whole numbers", e)
         if kind is MatrixLit and isrec(self.types.get(id(e))):
             self.refuse("a matrix of records", e)
@@ -2224,6 +2228,63 @@ class Compiler:
             self.refuse("a map or set used in an expression", e)
         if not self.kind_ok(t):
             self.refuse(f"an expression of type {t if t is not None else 'unknown'}", e)
+
+    SMALL_FUNCTIONS = {"int8", "int16", "int32", "int64", "real", "real32", "real64", "abs", "size", "huge"}      # (built-in ones that take or give an int8 or int16)
+
+    def check_small(self, e):
+        """An `int8` or `int16` is compiled only in the forms below (the rest of the compiler knows whole numbers as `int` and `int32`
+        and would give a wrong answer, or none, for these): variables and elements, + - * / and the comparisons, +% -% *%, a
+        conversion with int8() ... real64(), abs, size and huge, an array literal of one kind, and the arguments of the procedures
+        the program defines. Anything else with one is refused."""
+        kind = type(e)
+        kids = []
+        if kind is Unary:
+            kids = [e.operand]
+        elif kind is Binary:
+            kids = [e.left, e.right]
+        elif kind is Apply:
+            for a in e.args:
+                a = a.value if isinstance(a, NamedArg) else a
+                kids += [x for x in ((a.lo, a.hi, a.step) if isinstance(a, Slice) else (a,)) if x is not None]
+        elif kind is ArrayLit:
+            kids = list(e.items)
+        elif kind is MatrixLit:
+            kids = [x for row in e.rows for x in row]
+        elif kind is FieldAccess:
+            kids = [e.base] + [x for x in (e.args or []) if not isinstance(x, (Slice, NamedArg))]
+        elif kind is Gen:
+            return                                              # (its items are what the literal sees)
+        if kind not in (Unary, Binary, Apply, ArrayLit, MatrixLit, FieldAccess, Var, Gen, Num, Str, Bool):
+            return
+        small = lambda x: (t := self.types.get(id(x))) is not None and t.kind in SMALL
+        t = self.types.get(id(e))
+        if not (small(e) or any(small(x) for x in kids)):
+            return
+        if t is not None and t.optional:
+            self.refuse(f"an optional {t.kind}", e)
+        what = f"{[self.types[id(x)].kind for x in [e] + kids if small(x)][0]} in "
+        if kind is Var:
+            return
+        if kind is Unary and e.op in ("-", "+"):
+            return
+        if kind is Binary and e.op in ("+", "-", "*", "/", "==", "/=", "<", "<=", ">", ">=", "+%", "-%", "*%"):
+            if e.op in ("+%", "-%", "*%") and not all(self.types[id(x)].kind in WHOLE for x in (e.left, e.right)):
+                self.refuse(f"{what}the operator '{e.op}' next to anything but whole numbers", e)
+            return
+        if kind is Apply and e.bracket:
+            if any(small(x) for x in kids):
+                self.refuse(f"{what}a subscript", e)
+            if small(e):                                        # an element or a section of an array of them
+                return
+        if kind is Apply and not e.bracket:
+            if e.name in self.SMALL_FUNCTIONS and self.fn(e.name) is None and e.name not in self.records:
+                return
+            f = self.fn(e.name)
+            if f is not None and not any(self.types[id(x)].rank > 0 for x in kids):
+                return
+        if kind is ArrayLit and all(small(x) and self.types[id(x)].kind == t.kind and self.types[id(x)].rank == 0 for x in e.items):
+            return
+        self.refuse(f"{what}{'the operator ' + repr(e.op) if kind in (Unary, Binary) else 'a call of ' + e.name + '()' if kind is Apply and not e.bracket else 'this kind of expression'}", e)
 
     def check_constructor(self, e):
         """`point(1.0, 2.0)` / `point(x = 1.0)`: only the calls that cannot go wrong at run time (every field given
@@ -2611,12 +2672,14 @@ class Compiler:
     def cast(self, atom, kind, to):
         if kind == to or to is None:
             return atom
-        if to == "complex" and kind in ("int", "int32", "real", "real32"):        # (a real part and an imaginary part of zero)
+        if to == "complex" and kind in (*WHOLE, "real", "real32"):        # (a real part and an imaginary part of zero)
             return f"rt_cx_mk((double){atom}, 0.0)"
-        if to == "real" and kind in ("int", "int32", "real32"):
+        if to == "real" and kind in (*WHOLE, "real32"):
             return f"((double){atom})"
-        if to == "real32" and kind in ("int", "int32"):         # through a double, as the interpreter does (not int64 to float)
+        if to == "real32" and kind in WHOLE:         # through a double, as the interpreter does (not int64 to float)
             return f"((float)(double){atom})"
+        if kind in WHOLE and to in WHOLE and WHOLE.index(to) > WHOLE.index(kind):          # a narrower whole number widens as it is
+            return f"(({CSCALAR[to]}){atom})"
         if to == "real32" and kind == "real":                    # a literal next to a real32, or a real stored in one: checked
             return f"rt_r32({atom}, {self.line})"
         if to == "int" and kind == "int32":
@@ -2627,10 +2690,10 @@ class Compiler:
 
     def narrow(self, atom, kind, to, line, what=""):
         """A whole number stored where an int32 is wanted is checked against its value."""
-        if kind == "int" and to == "int32":
+        if kind in WHOLE and to in WHOLE and WHOLE.index(to) < WHOLE.index(kind):
             if what.startswith("line "):          # the interpreter's own message already starts with the line
                 what = ""
-            return f"rt_narrow32({atom}, {line}, {c_string(what)})"
+            return f"rt_narrow{INT_BITS[to]}((int64_t){atom}, {line}, {c_string(what)})"
         return self.cast(atom, kind, to)
 
     # -- values ---------------------------------------------------------------------------------------------------------
@@ -2760,20 +2823,24 @@ class Compiler:
     def scalar_op(self, op, kind, la, ra, flags, line):
         """The C expression for `la op ra` on two single values of the same `kind` (int, int32 or real)."""
         if op in ("+%", "-%", "*%"):                          # wraps around: worked out unsigned, which C defines
-            bits = 64 if kind == "int" else 32
+            bits = INT_BITS[kind]
             return f"((int{bits}_t)((uint{bits}_t)({la}) {op[0]} (uint{bits}_t)({ra})))"
         if kind == "int":
             call = {"+": "rt_add", "-": "rt_sub", "*": "rt_mul", "/": "rt_div", "**": "rt_ipow"}[op]
+            if op != "**" and flags & 3 != 3:                  # an int next to a narrower whole number: the interpreter words an overflow another way
+                call += "_m"
             return f"{call}({la}, {ra}, {line})"
-        if kind == "int32":
+        if kind in ("int32", *SMALL):
             if op == "**":
-                raise NotCompiled("a power of int32 values", line)
-            call = {"+": "rt_add32", "-": "rt_sub32", "*": "rt_mul32", "/": "rt_div32"}[op]
-            return f"{call}({la}, {ra}, {line})"
+                raise NotCompiled(f"a power of {kind} values", line)
+            call = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[op] + str(INT_BITS[kind])
+            return f"rt_{call}({la}, {ra}, {line})"
         call = {"+": "rt_fadd", "-": "rt_fsub", "*": "rt_fmul", "/": "rt_fdiv", "**": "rt_fpow"}[op]
         return f"{call}({la}, {ra}, {flags}, {line})"
 
     def unary(self, e):
+        if e.op == "-" and isinstance(e.operand, Num) and e.operand.value == 2 ** 63 and self.types[id(e)].kind == "int":
+            return V(Type("int"), "INT64_MIN")                  # the lowest int is written as a minus and a number that does not fit
         v = self.value(e.operand)
         line = self.where_top or self.line
         if v.t.optional:
@@ -2784,7 +2851,8 @@ class Compiler:
                 return V(Type("logical"), self.tmp("bool", f"!{v.atom}"))
             if e.op == "+":
                 return v
-            call = {"int": f"rt_neg({v.atom}, {line})", "int32": f"rt_neg32({v.atom}, {line})", "real": f"-{v.atom}",
+            call = {"int": f"rt_neg({v.atom}, {line})", "int32": f"rt_neg32({v.atom}, {line})", "int8": f"rt_neg8({v.atom}, {line})",
+                    "int16": f"rt_neg16({v.atom}, {line})", "real": f"-{v.atom}",
                     "real32": f"-{v.atom}", "complex": f"rt_cx_neg({v.atom})"}[kind]
             return V(Type(kind), self.tmp(CSCALAR[kind], call))
         out_kind = "logical" if e.op == "not" else kind
@@ -2793,6 +2861,7 @@ class Compiler:
         x = self.elem(v, k)
         expr = {("not", "logical"): f"!{x}", ("+", kind): x, ("-", "real"): f"-{x}", ("-", "real32"): f"-{x}",
                 ("-", "int"): f"rt_neg({x}, {line})", ("-", "int32"): f"rt_neg32({x}, {line})",
+                ("-", "int8"): f"rt_neg8({x}, {line})", ("-", "int16"): f"rt_neg16({x}, {line})",
                 ("-", "complex"): f"rt_cx_neg({x})", ("+", "complex"): x}[(e.op, kind)]
         self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {expr};")
         return V(Type(out_kind, v.t.rank), res)
@@ -3007,7 +3076,7 @@ class Compiler:
 
     @staticmethod
     def widest(a, b):
-        order = ["int32", "int", "real32", "real", "complex"]
+        order = ["int8", "int16", "int32", "int", "real32", "real", "complex"]
         return order[max(order.index(a), order.index(b))]
 
     # -- array literals and elements ----------------------------------------------------------------------------------
@@ -3609,8 +3678,8 @@ class Compiler:
         if name == "abs":
             if kind == "int":
                 return "int", f"rt_abs({x}, {line})"
-            if kind == "int32":
-                return "int32", f"rt_abs32({x}, {line})"
+            if kind in ("int32", *SMALL):
+                return kind, f"rt_abs{INT_BITS[kind]}({x}, {line})"
             if kind == "real32":
                 return "real32", f"fabsf({x})"
             return "real", f"fabs({x})"
@@ -3623,14 +3692,17 @@ class Compiler:
             if kind == "real32":
                 return "int32", f"((int32_t)rt_whole((double){x}, {op}, 32, {line}))"
             return "int", f"rt_whole({x}, {op}, 64, {line})"
-        if name in ("int32", "int64"):
-            if kind in ("int", "int32"):
-                if name == "int64":
-                    return "int", self.cast(x, kind, "int")
-                return "int32", f'rt_narrow32({self.cast(x, kind, "int")}, {line}, "int32()")'
+        if name in ("int8", "int16", "int32", "int64"):
+            target = "int" if name == "int64" else name
+            if kind in WHOLE:
+                if WHOLE.index(kind) <= WHOLE.index(target):
+                    return target, self.cast(x, kind, target)
+                return target, f'rt_narrow{INT_BITS[target]}({self.cast(x, kind, "int")}, {line}, "{name}()")'
             if name == "int64":
                 return "int", f'rt_to_whole({self.cast(x, kind, "real")}, 64, "int64", {line})'
-            return "int32", f'((int32_t)rt_to_whole({self.cast(x, kind, "real")}, 32, "int32", {line}))'
+            if name == "int32":
+                return "int32", f'((int32_t)rt_to_whole({self.cast(x, kind, "real")}, 32, "int32", {line}))'
+            return target, f'(({CSCALAR[target]})rt_to_small({self.cast(x, kind, "real")}, {INT_BITS[target]}, "{name}", {line}))'
         r = self.cast(x, kind, "real")
         if name in ("real", "real64"):
             return "real", r
@@ -3897,7 +3969,7 @@ class Compiler:
         name, kind = e.name, self.types[id(e.args[0])].kind
         self.value(e.args[0])
         if name == "huge":
-            text = {"int": "INT64_MAX", "int32": "INT32_MAX", "real": repr(sys.float_info.max),
+            text = {"int": "INT64_MAX", "int32": "INT32_MAX", "int8": "INT8_MAX", "int16": "INT16_MAX", "real": repr(sys.float_info.max),
                     "real32": "3.4028234663852886e+38f"}.get(kind)
         elif name == "epsilon":
             text = {"real": repr(sys.float_info.epsilon), "real32": "1.1920928955078125e-07f"}.get(kind)
@@ -5076,7 +5148,11 @@ class Compiler:
                 self.copy_into("ret", rt.kind, v, self.line, f"function {self.func.name}")
                 self.line = saved
             else:
-                self.store("ret", self.typed(s.value, rt, f'function {self.func.name}'), skind(rt))
+                v = self.value(s.value)
+                saved, self.line = self.line, "call_line"       # (a result that does not fit is the caller's error)
+                atom = self.coerce(v, rt, f'function {self.func.name}')
+                self.line = saved
+                self.store("ret", atom, skind(rt))
         for k, name in self.temps:                 # this statement's temporaries, which the jump would skip
             self.emit(f"rt_free_{k}(&{name});")
         self.emit("goto fn_end;")
