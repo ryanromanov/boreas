@@ -418,3 +418,86 @@ class BuiltinArgumentTests(unittest.TestCase):
     def test_a_user_function_with_a_builtins_name_is_not_checked_as_the_builtin(self):
         source = "function size2(int :: a, int :: b) -> int\n  return a + b\nend function\nprogram t\n  println(size2(1, 2))\nend program\n"
         self.assertEqual([e[2] for e in check_errors(source)], [])
+
+
+COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
+  return 1
+end function
+function takes_int(int :: n) -> int
+  return n
+end function
+"""
+DECL_COLL = "map[string, int] :: age\n  set[string] :: seen\n  map[int, int] :: sq\n  map[string, set[string]] :: g\n  "
+COLLECTION_MISTAKES = {
+    "a map plus a map": ("age + age", "a map cannot be used with '+'"),
+    "a number plus a map": ("1 + age", "a map cannot be used with '+'"),
+    "a set ordered": ("println(seen < seen)", "a set cannot be used with '<'; maps and sets can be compared with == and /=, not ordered"),
+    "negating a map": ("println(-age)", "a map cannot be used with '-'"),
+    "a map equal to a number": ("println(age == 1)", "cannot compare a map with an int"),
+    "a map equal to a set": ("println(age == seen)", "cannot compare a map with a set"),
+    "two maps of different types": ("println(age == sq)", "cannot compare a map with a map: their types differ"),
+    "a wrong key on a read": ("println(age[1])", "the map 'age' has string keys, got int"),
+    "a wrong key on a write": ("age[3] = 1", "the map 'age' has string keys, got int"),
+    "an int key for a string map": ("sq[\"a\"] = 1", "the map 'sq' has int keys, got string"),
+    "indexing a set": ('println(seen["x"])', "'seen' is a set, which has no entries to index; test a member with has(seen, x)"),
+    "has of a number": ("println(has(3, 1))", "has() needs a map or a set, got int"),
+    "get of a set": ('println(get(seen, "x"))', "get() needs a map, got set"),
+    "values of a set": ("println(values(seen))", "values() needs a map, got set"),
+    "values of a map of sets": ("println(values(g))", "values() gives an array of single values, but this map's values are sets; loop with do k in keys(m), or read one entry at a time"),
+    "has with a wrong member": ("println(has(seen, 3))", "a set has string members, got int"),
+    "get with a wrong key": ("println(get(age, 1))", "the map has string keys, got int"),
+    "size with a dimension": ("println(size(age, 1))", "size(): a map or a set has no dimensions to pick"),
+    "add on a map": ('call add(@age, "x")', "add needs a set, but 'age' is a map; a map gets entries with m[key] = value"),
+    "add with a wrong member": ("call add(@seen, 3)", "the set 'seen' has string members, got int"),
+    "remove with a wrong key": ("call remove(@age, 3)", "the map 'age' has string keys, got int"),
+    "add with one argument": ("call add(@seen)", "add expects 2 arguments: call add(set, member)"),
+    "add without the mark": ('call add(seen, "x")', "add changes its first argument, so mark it: call add(@seen, ...)"),
+    "looping over a number": ("int :: n = 3\n  do x in n\n    println(x)\n  end do", "'do ... in' loops over a map, a set or an array, got int"),
+    "a set stored in a map": ("age = seen", "'age': expected a map[string, int], got a set[string]"),
+    "a map of other types": ("age = sq", "'age': expected a map[string, int], got a map[int, int]"),
+    "a number stored in a map": ("age = 5", "'age': expected a map[string, int], got a int"),
+    "a set literal for a map": ('age = {"p"}', "'age': expected a map[string, int], got a set literal; a map is written {key: value}"),
+    "a map literal for a set": ('seen = {"p": 1}', "'seen': expected a set[string], got a map literal; a set is written {a, b}"),
+    "a literal with a wrong key": ("age = {1: 1}", "'age': the map literal has string keys, got int"),
+    "a literal with a wrong value": ('age = {"x": "no"}', "'age': a value of the map literal: cannot assign string to int"),
+    "a literal with a wrong member": ("seen = {1}", "'seen': the set literal has string members, got int"),
+    "an entry of the wrong kind": ('g["a"] = 5', "a value of 'g': expected a set[string], got a int"),
+    "an entry of a set of other members": ('set[int] :: n\n  g["a"] = n', "a value of 'g': expected a set[string], got a set[int]"),
+    "an entry with a wrong value": ('age["a"] = "x"', "a value of 'age': cannot assign string to int"),
+    "a set passed for a map": ("println(takes_map(seen))", "argument 'm': expected a map[string, int], got a set[string]"),
+    "a map passed for an int": ("println(takes_int(age))", "argument 'n': cannot assign map to int"),
+    "a map declared from a set": ("map[string, int] :: z = seen", "'z': expected a map[string, int], got a set[string]"),
+}
+ALLOWED_COLLECTIONS = {
+    "an empty literal for either": "age = {}\n  seen = {}\n  println(age == {}, seen == {})",
+    "a literal compared": 'println(age == {"a": 1})',
+    "two maps of one type": "map[string, int] :: other\n  println(age == other)",
+    "ordinary use": 'age["a"] = 1\n  call add(@seen, "x")\n  call remove(@age, "a")\n  println(has(seen, "x"), size(age), size(seen))',
+    "a map of sets": 'g["a"] = seen\n  call add(@g["a"], "x")\n  println(has(g["a"], "x"))',
+    "loops": 'string :: k\n  int :: v\n  string :: x\n  age["a"] = 1\n  do k, v in age\n    println(k, v)\n  end do\n  do x in seen\n    println(x)\n  end do',
+    "keys and values": 'age["a"] = 1\n  println(keys(age), values(age), keys(seen))',
+    "get with a default": 'println(get(age, "q") ?? 0)',
+    "an entry of a matching kind": 'age["a"] = 2\n  g["a"] = seen\n  age["b"] = age["a"] + 1',
+    "a copy of the same type": "map[string, int] :: copy = age\n  copy = age",
+}
+
+
+class CollectionTests(unittest.TestCase):
+    """Maps and sets used as something they are not: the interpreter stops at the line, and `boreas check` says so first."""
+    def program(self, body):
+        return COLLECTION_DEFS + "program t\n  " + DECL_COLL + body + "\nend program\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (body, message) in COLLECTION_MISTAKES.items():
+            with self.subTest(name):
+                source = self.program(body)
+                self.assertIn(message, [e[2] for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, body in ALLOWED_COLLECTIONS.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(body))], [])
+                run_bor(self.program(body))

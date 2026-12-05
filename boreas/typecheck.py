@@ -11,11 +11,12 @@ import json
 import os
 from . import types as T
 from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType,
-                     MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
+                     CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
 from .tree import STATEMENTS, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import LO32, HI32
+from .interp import article_for
 
 TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
 
@@ -403,6 +404,8 @@ class Checker:
             t = self.expr(e.operand, env)
             if not t.known:
                 return UNKNOWN
+            if self.plain(t) and t.kind in ("map", "set"):
+                self.error(f"a {t.kind} cannot be used with '{e.op}'", e)
             if e.op == "not":
                 self.need_logical(t)
             return LOGICAL.with_rank(t.rank) if e.op == "not" else t.unwrapped()
@@ -472,7 +475,10 @@ class Checker:
                 return Type(lt.kind, 0, rt.optional)     # the fallback takes the kind of x: `real32? ?? 0.5` is a real32
             return UNKNOWN
         if op in ("==", "/=") and ("map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind)):     # two collections (or a literal) compared
+            self.collection_binary(e, lt, rt)
             return LOGICAL
+        if "map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind):
+            self.collection_binary(e, lt, rt)
         if not (lt.known and rt.known):
             return UNKNOWN
         # a real literal next to a single is a single (as in Fortran)
@@ -581,6 +587,7 @@ class Checker:
             if t.kind == "proc":
                 return self.proc_result(name, args)
             if t.kind in ("map", "set"):                      # age["ann"]: the value type, when it is a single value
+                self.collection_index(e, t, args, arg_nodes)
                 if t.kind == "map" and e.bracket and len(args) == 1 and len(t.args) == 2 and t.args[1] in TAKES_SCALAR:
                     return Type(t.args[1])
                 if t.kind == "map" and e.bracket and len(args) == 1 and len(t.args) == 2:     # a set or array that lives in the map
@@ -625,6 +632,162 @@ class Checker:
         return UNKNOWN
 
     NEEDS_STRING = ("upper", "lower", "trim", "len", "split", "fields", "repeat", "to_integer", "to_real", "to_logical")
+
+    PLAIN = ("int", "real", "logical", "string")
+
+    def plain(self, t):
+        """A known single value (or collection) that is not optional, so that the interpreter looks at it as it is."""
+        return t.known and t.rank == 0 and not t.optional
+
+    def collection_binary(self, e, lt, rt):
+        """An operator next to a map or a set. Only declared collections are looked at (a literal `{}` or `{"a": 1}` is read
+        as the type of the other side)."""
+        if not (self.plain(lt) and self.plain(rt)) or "null" in (lt.kind, rt.kind):
+            return
+        if e.op not in ("==", "/="):
+            first = lt if lt.kind in ("map", "set") else rt
+            hint = "; maps and sets can be compared with == and /=, not ordered" if e.op in ("<", "<=", ">", ">=") else ""
+            return self.error(f"a {first.kind} cannot be used with '{e.op}'{hint}", e)
+        if lt.kind in ("map", "set") and rt.kind in ("map", "set"):
+            if not (lt.args and rt.args):
+                return
+            if lt.kind != rt.kind:
+                return self.error(f"cannot compare {article_for(lt.kind)} with {article_for(rt.kind)}", e)
+            if lt.args != rt.args:
+                return self.error(f"cannot compare {article_for(lt.kind)} with {article_for(rt.kind)}: their types differ", e)
+        elif (lt.kind in ("map", "set") and lt.args and rt.kind in self.PLAIN) \
+                or (rt.kind in ("map", "set") and rt.args and lt.kind in self.PLAIN):
+            self.error(f"cannot compare {article_for(lt.kind)} with {article_for(rt.kind)}", e)
+
+    def key_problem(self, want, got, who, noun="keys"):
+        """`the map 'age' has string keys, got int`: a key or member of the wrong kind (only int and string are ever wanted)."""
+        if got.known and got.rank == 0 and not got.optional and got.kind in ("int", "real", "logical", "string") \
+                and got.kind != want:
+            return f"{who} has {want} {noun}, got {got.kind}"
+        return None
+
+    def collection_index(self, e, t, args, arg_nodes):
+        """`age["ann"]` and `seen["x"]`, read or written."""
+        if t.rank != 0 or t.optional or not t.args:
+            return
+        name = e.name
+        if t.kind == "set":
+            return self.error(f"'{name}' is a set, which has no entries to index; test a member with has({name}, x)", e, len(name))
+        if not e.bracket or len(arg_nodes) != 1 or isinstance(arg_nodes[0], Slice):
+            return self.error(f"'{name}' is a map: look up one key with {name}[key]", e, len(name))
+        problem = self.key_problem(t.args[0], args[0], f"the map '{name}'")
+        if problem:
+            self.error(problem, e, len(name))
+
+    def collection_builtin(self, name, args):
+        """has, get, keys, values and size given something that is not a map or a set, or a key of the wrong kind."""
+        if name not in ("has", "get", "keys", "values", "size") or not args or not self.plain(args[0]):
+            return None
+        c = args[0]
+        if c.kind in self.PLAIN and name != "size":
+            return f"{name}() needs {'a map' if name in ('get', 'values') else 'a map or a set'}, got {c.kind}"
+        if c.kind not in ("map", "set") or not c.args:
+            return None
+        if name in ("get", "values") and c.kind == "set":
+            return f"{name}() needs a map, got set"
+        if name == "size":
+            return "size(): a map or a set has no dimensions to pick" if len(args) == 2 else None
+        if name == "values" and len(c.args) == 2 and (c.args[1].startswith("set[") or c.args[1].endswith("]")):
+            return ("values() gives an array of single values, but this map's values are "
+                    f"{'sets' if c.args[1].startswith('set[') else 'arrays'}; loop with do k in keys(m), or read one entry at a time")
+        if name in ("has", "get") and len(args) == 2:
+            if name == "get":
+                return self.key_problem(c.args[0], args[1], "the map")
+            return self.key_problem(c.args[0], args[1], f"a {c.kind}", "keys" if c.kind == "map" else "members")
+        return None
+
+    def check_collection_call(self, s):
+        """`call add(@seen, "x")` and `call remove(@age, "ann")`, in the order the interpreter looks at them."""
+        from .printer import expr as show
+        what = "a set" if s.name == "add" else "a map or a set"
+        noun = "member" if s.name == "add" else "key"
+        if len(s.args) != 2:
+            return self.error(f"{s.name} expects 2 arguments: call {s.name}(set, {noun})", s)
+        marks = s.marks or [False] * len(s.args)
+        if not marks[0]:
+            try:
+                return self.error(f"{s.name} changes its first argument, so mark it: call {s.name}(@{show(s.args[0])}, ...)", s)
+            except Exception:
+                return None
+        if marks[1]:
+            return self.error(f"'@' marks what the call changes; the {noun} is not changed: remove the '@'", s)
+        first = s.args[0]
+        t = self.type_of_node(first)
+        if isinstance(first, Var) and self.plain(t):
+            name = first.name
+            wanted = ("set",) if s.name == "add" else ("map", "set")
+            if t.kind in self.PLAIN + ("map", "set") and t.kind not in wanted:
+                hint = "; a map gets entries with m[key] = value" if s.name == "add" and t.kind == "map" else ""
+                return self.error(f"{s.name} needs {what}, but '{name}' is a {t.kind}{hint}", s)
+            if t.kind in wanted and t.args:
+                problem = self.key_problem(t.args[0], self.type_of_node(s.args[1]), f"the {t.kind} '{name}'",
+                                           "keys" if t.kind == "map" else "members")
+                if problem:
+                    self.error(problem, s)
+
+    @staticmethod
+    def collection_name(t):
+        return f"{t.kind}[{', '.join(t.args)}]"
+
+    def collection_problem(self, target, node, value):
+        """Why the value `node` (of type `value`) cannot be stored in the declared map or set `target`, in the interpreter's
+        words (after the place it names and a colon), or None."""
+        if not (self.plain(target) and target.kind in ("map", "set") and target.args):
+            return None
+        typ = self.collection_name(target)
+        if isinstance(node, CollLit):
+            if node.kind in ("map", "set") and node.kind != target.kind and node.keys:
+                return f"expected a {typ}, got a {node.kind} literal; " + (
+                    "a map is written {key: value}" if target.kind == "map" else "a set is written {a, b}")
+            if node.kind != target.kind:
+                return None
+            noun = "keys" if target.kind == "map" else "members"
+            for i, k in enumerate(node.keys):
+                problem = self.key_problem(target.args[0], self.type_of_node(k), f"the {target.kind} literal", noun)
+                if problem:
+                    return problem
+                if target.kind == "map" and target.args[1] in self.PLAIN:
+                    v = self.type_of_node(node.values[i])
+                    inner = self.assign_problem(Type(target.args[1]), v) if self.plain(v) else None
+                    if inner:
+                        return f"a value of the map literal: {inner}"
+            return None
+        if not self.plain(value):
+            return None
+        if value.kind in self.PLAIN:
+            return f"expected a {typ}, got a {value.kind}"
+        if value.kind in ("map", "set") and value.args and (value.kind, value.args) != (target.kind, target.args):
+            return f"expected a {typ}, got a {self.collection_name(value)}".replace("got a map[", "got a map[", 1)
+        return None
+
+    def entry_of(self, target, env):
+        """The map `target` is an entry of (`g["a"] = ...`), as its type, or None."""
+        if isinstance(target, Apply) and target.bracket and target.chain is None and len(target.args) == 1:
+            t = env.get(target.name)
+            if t is not None and self.plain(t) and t.kind == "map" and len(t.args) == 2:
+                return t
+        return None
+
+    def entry_problem(self, mt, tt, value_node):
+        """What stops `value_node` being stored as an entry of the map of type `mt`."""
+        vt = self.type_of_node(value_node)
+        want = mt.args[1]
+        if want in self.PLAIN:
+            if self.plain(vt) and vt.kind in self.PLAIN:
+                return self.assign_problem(Type(want), vt)
+            return None
+        if want.startswith("set[") and self.plain(vt):
+            typ = f"{want}"
+            if vt.kind in self.PLAIN:
+                return f"expected a {typ}, got a {vt.kind}"
+            if vt.kind in ("map", "set") and vt.args and f"{vt.kind}[{', '.join(vt.args)}]" != typ:
+                return f"expected a {typ}, got a {self.collection_name(vt)}"
+        return None
 
     def check_select(self, subject, groups, node):
         """The subject of a `select case` is a whole number, a string or a logical, and each written-out case value is
@@ -677,7 +840,8 @@ class Checker:
                 and args[0].kind in ("int", "real", "logical", "string") and not args[0].optional:
             problem = f"{name}() needs an array, got {args[0].kind}"
         if problem is None:
-            problem = self.literal_elements_problem(name, arg_nodes) or self.scalar_problem(name, args)
+            problem = self.literal_elements_problem(name, arg_nodes) or self.scalar_problem(name, args) \
+                or self.collection_builtin(name, args)
         if problem:
             self.error(problem, e, len(name))
 
@@ -960,6 +1124,8 @@ class Checker:
             what, want, shape, hint = "a set", 1, "do x in s", ""
         elif t.rank > 0:
             what, want, shape, hint = "an array", 1, "do x in a", " (for the position as well, use do i = 1, size(a))"
+        elif self.plain(t) and t.kind in self.PLAIN:
+            return self.error(f"'do ... in' loops over a map, a set or an array, got {t.kind}", s)
         else:
             return
         if len(s.vars) != want:
@@ -985,6 +1151,9 @@ class Checker:
         self.check_fixed_writes(s)
         if isinstance(s, DoEach):
             self.check_each(s)
+        if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.name not in env \
+                and s.name not in self.scope.funcs:
+            self.check_collection_call(s)
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.args and s.name not in env:
             t = self.types.get(id(s.args[0]))
             kind = self.fixed.get(root_name(s.args[0])) if self.write_name(s.args[0]) else None
@@ -1011,12 +1180,27 @@ class Checker:
                 self.error(f"unknown type '{base}'", s)                   # the interpreter's own words when the declaration runs
         if isinstance(s, Assign):
             self.convert(s.value, self.type_of_node(s.target))
-            problem = self.assign_problem(self.type_of_node(s.target), self.type_of_node(s.value)) \
-                or self.conform_problem(self.type_of_node(s.target), self.type_of_node(s.value))
+            tt = self.type_of_node(s.target)
+            entry = self.entry_of(s.target, env)
+            who = self.write_name(s.target) if isinstance(s.target, Var) else None
+            problem = None
+            if entry is not None:
+                inner = self.entry_problem(entry, tt, s.value)
+                if inner:
+                    return self.error(f"a value of '{s.target.name}': {inner}", s)
+            elif who is not None and (self.plain(tt) and tt.kind in ("map", "set")):
+                inner = self.collection_problem(tt, s.value, self.type_of_node(s.value))
+                if inner:
+                    return self.error(f"'{who}': {inner}", s)
+            problem = self.assign_problem(tt, self.type_of_node(s.value)) \
+                or self.conform_problem(tt, self.type_of_node(s.value))
             if problem:
                 self.error(problem, s)
         elif isinstance(s, Decl) and s.init is not None and not s.allocatable:
             self.convert(s.init, env.get(s.name, UNKNOWN))
+            inner = self.collection_problem(env.get(s.name, UNKNOWN), s.init, self.type_of_node(s.init))
+            if inner:
+                return self.error(f"'{s.name}': {inner}", s)
             problem = self.assign_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init)) \
                 or self.conform_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init))
             if problem:
@@ -1055,6 +1239,16 @@ class Checker:
             return
         scope = self.interp.scopes.get(id(f), self.scope)
         for (typ, pname, intent), a in zip(f.params, args):
+            if intent == "in" and isinstance(typ, (MapType, SetType)):
+                inner = self.collection_problem(parse(typ, scope), a, self.type_of_node(a))
+                if inner:
+                    self.error(f"argument '{pname}': {inner}", node)
+                continue
+            if intent == "in" and isinstance(typ, str) and typ in self.PLAIN:
+                at = self.type_of_node(a)
+                if self.plain(at) and at.kind in ("map", "set"):
+                    self.error(f"argument '{pname}': cannot assign {at.kind} to {typ}", node)
+                    continue
             if not isinstance(typ, str):
                 continue
             ptype, atype = parse(typ, scope), self.type_of_node(a)
