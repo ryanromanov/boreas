@@ -11,8 +11,8 @@ import json
 import os
 from . import types as T
 from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType,
-                     MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, SelectExpr, SelectType, Slice, Str, Unary, Var,
-                     is_optional, root_name)
+                     MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
+                     NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
 from .tree import STATEMENTS, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import LO32, HI32
@@ -437,6 +437,7 @@ class Checker:
             for arm in e.arms:
                 self.expr(arm.values, env)
                 self.expr(arm.value, env)
+            self.check_select(e.subject, [arm.values for arm in e.arms], e)
             ts = {self.types[id(arm.value)] for arm in e.arms if id(arm.value) in self.types}
             if len(ts) == 1 and next(iter(ts)).known:
                 return next(iter(ts))
@@ -608,6 +609,7 @@ class Checker:
                 if a.known and a.kind in ("string", "logical"):
                     self.error(f"{name}(): needs numbers, got {a.kind}", e, len(name))
                     break
+        self.check_builtin(name, arg_nodes, args, e)
         if name in VALUE_DEPENDENT:
             self.value_dependent.append((e.line, f"{name}() gives an int or an int32 depending on its value"))
             return UNKNOWN
@@ -621,6 +623,120 @@ class Checker:
             except (IndexError, AttributeError):
                 return UNKNOWN
         return UNKNOWN
+
+    NEEDS_STRING = ("upper", "lower", "trim", "len", "split", "fields", "repeat", "to_integer", "to_real", "to_logical")
+
+    def check_select(self, subject, groups, node):
+        """The subject of a `select case` is a whole number, a string or a logical, and each written-out case value is
+        one of the same type; a name used as a case value must be a constant. The interpreter looks at every value
+        as soon as it reaches the select, whichever case matches."""
+        t = self.type_of_node(subject)
+        if not t.known or t.optional:
+            return
+        if t.rank > 0:
+            return self.error("select case needs an integer, string or logical value, got array", node)
+        if t.kind in ("real", "record"):
+            return self.error(f"select case needs an integer, string or logical value, got "
+                              f"{t.name if t.kind == 'record' else t.kind}", node)
+        if t.kind not in T.INTEGERS and t.kind not in ("string", "logical"):
+            return
+        want = "int" if t.kind in T.INTEGERS else t.kind
+        for values in groups:
+            for item in values or []:
+                for x in ((item.lo, item.hi) if isinstance(item, Slice) else (item,)):
+                    if x is None:
+                        continue
+                    if isinstance(x, Var):
+                        if x.name in self.fixed and self.fixed[x.name] != "const":
+                            return self.error(f"case value '{x.name}' is not a scalar const", node)
+                        return
+                    v = literal_value(x)
+                    if v is NOT_LITERAL:
+                        return
+                    if literal_type(v) != want:
+                        return self.error(f"case value {show_value(v)} is {literal_type(v)}, but the select value is {want}", node)
+
+    def check_builtin(self, name, arg_nodes, args, e):
+        """A call of a built-in: how many arguments, and the first one of a text function being a number or logical."""
+        if any(isinstance(a, (NamedArg, Slice)) for a in arg_nodes):
+            return
+        from .interp import arity_problem, ELEMENTAL, BUILTINS
+        if name == "present":
+            problem = "present() takes one value" if len(arg_nodes) != 1 else None
+        elif name == "allocated":
+            problem = None if len(arg_nodes) == 1 and isinstance(arg_nodes[0], Var) \
+                else "allocated() needs the name of an allocatable array"
+        elif name in ELEMENTAL or name in BUILTINS:
+            problem = arity_problem(name, len(arg_nodes))
+        else:
+            return
+        if problem is None and name in self.NEEDS_STRING and args and args[0].known and args[0].rank == 0 \
+                and args[0].kind in ("int", "real", "logical") and not args[0].optional:
+            problem = f"{name}(): needs a string, got {args[0].kind}"
+        if problem is None and name in self.ARRAY_FIRST and args and args[0].known and args[0].rank == 0 \
+                and args[0].kind in ("int", "real", "logical", "string") and not args[0].optional:
+            problem = f"{name}() needs an array, got {args[0].kind}"
+        if problem is None:
+            problem = self.literal_elements_problem(name, arg_nodes) or self.scalar_problem(name, args)
+        if problem:
+            self.error(problem, e, len(name))
+
+    ARRAY_FIRST = ("size", "shape", "flatten", "count", "cshift", "maxloc", "minloc", "findloc", "norm2", "pack", "sum",
+                   "product", "maxval", "minval", "matmul", "transpose", "dot_product", "any", "all", "ubound", "lbound",
+                   "reshape")
+
+    def scalar_problem(self, name, args):
+        """What is wrong with single values given to a built-in that wants others (all of them plain int, real, logical or
+        string: an array might be empty, and then the interpreter never looks at its elements)."""
+        if not args or not all(a.known and a.rank == 0 and not a.optional and a.kind in ("int", "real", "logical", "string")
+                               for a in args):
+            return None
+        kinds = [a.kind for a in args]
+        if name == "tf" and kinds[0] != "logical":
+            return f"tf(): needs a logical, got {kinds[0]}"
+        if name in ("epsilon", "tiny") and kinds[0] != "real":
+            return f"{name}() needs a real"
+        if name == "huge" and kinds[0] in ("logical", "string"):
+            return f"huge() needs an integer or a real, got {kinds[0]}"
+        if name in ("fixed", "scientific", "general") and kinds[0] in ("logical", "string"):
+            return f"{name}(): needs a real or integer number, got {kinds[0]}"
+        if name == "aimag":
+            return f"aimag(): needs a complex number, got {kinds[0]}"
+        if name in ("max", "min"):
+            if len(kinds) < 2:
+                return f"{name}(): needs at least two values (use {name}val for an array)"
+            if "logical" in kinds or ("string" in kinds and len(set(kinds)) > 1):
+                return f"{name}(): needs all numbers or all strings, got " + ", ".join(sorted(kinds))
+        if name == "merge" and len(kinds) == 3:
+            if kinds[2] != "logical":
+                return f"merge(): the mask must be logical, got {kinds[2]}"
+            if kinds[0] != kinds[1]:
+                return f"merge(): both values must have the same type, got {kinds[0]} and {kinds[1]}"
+        return None
+
+    def literal_elements_problem(self, name, arg_nodes):
+        """What is wrong with the elements of a written-out array given to a reduction. Only a literal with at least one
+        plain item is looked at: a variable's array may be empty, and then the interpreter finds nothing to object to."""
+        if not arg_nodes or not isinstance(arg_nodes[0], ArrayLit) or not arg_nodes[0].items \
+                or any(isinstance(i, Gen) for i in arg_nodes[0].items):
+            return None
+        kinds = {self.type_of_node(i).kind if self.type_of_node(i).known and self.type_of_node(i).rank == 0
+                 and not self.type_of_node(i).optional else None for i in arg_nodes[0].items}
+        if len(kinds) != 1 or None in kinds:
+            return None
+        kind = kinds.pop()
+        if kind not in ("int", "real", "logical", "string"):
+            return None
+        plural = {"int": "ints", "real": "reals", "logical": "logicals", "string": "strings"}[kind]
+        if name in ("sum", "product", "maxval", "minval") and kind in ("logical", "string"):
+            return f"{name}(): needs numbers, got {plural}"
+        if name == "count" and kind != "logical":
+            return f"count() needs an array of logicals, got {plural}"
+        if name == "norm2" and kind != "real":
+            return f"norm2() needs an array of reals, got {plural}"
+        if name in ("maxloc", "minloc") and kind == "logical":
+            return f"{name}() needs numbers or strings that can be ordered, got {plural}"
+        return None
 
     def proc_result(self, name, args):
         proc = self.procs.get(name)
@@ -912,6 +1028,8 @@ class Checker:
             problem = self.assign_problem(ret, self.type_of_node(s.value)) or self.conform_problem(ret, self.type_of_node(s.value))
             if problem:
                 self.error(f"function {self.func.name}: {problem}", s)
+        elif isinstance(s, Select) and not isinstance(s, SelectType):
+            self.check_select(s.subject, [c.values for c in s.cases], s)
         elif isinstance(s, DoWhile):
             self.need_logical(self.type_of_node(s.cond), s)
         elif isinstance(s, If):
