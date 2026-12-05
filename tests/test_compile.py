@@ -1108,5 +1108,37 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog('  int :: n = 1\n  println(present(try_open("x", "read")), n)'), "(line 3)")
 
 
+ARRAY_FIELD_GROUPS = [
+    ('record r\n  int[3] :: v = 7\n  int[3] :: w = [1, 2, 3]\n  int[2] :: z\n  real[2] :: q\n  int32[2] :: n\nend record\nfunction total(int[] :: v) -> int\n  return sum(v)\nend function\n',
+     {'print fields': 'r :: x\n  println(x.v, x.w, x.z, x.q, x.n)', 'assign whole': 'r :: x\n  x.w = [4, 5, 6]\n  println(x.w)', 'assign scalar': 'r :: x\n  x.w = 9\n  println(x.w)', 'assign wrong len': 'r :: x\n  x.w = [4, 5]\n  println(x.w)', 'assign int to real': 'r :: x\n  x.q = [1, 2]\n  println(x.q)', 'assign int32': 'r :: x\n  x.n = [1, 2]\n  println(x.n)', 'arith': 'r :: x\n  println(x.w * 2, sum(x.w), x.w + x.v)', 'copy': 'r :: x\n  r :: y\n  y = x\n  y.w[1] = 100\n  println(x.w, y.w)', 'from array': 'r :: x\n  int[3] :: a = [7, 8, 9]\n  x.w = a\n  a[1] = 0\n  println(x.w, a)', 'to array': 'r :: x\n  int[3] :: a\n  a = x.w\n  println(a)', 'pass in': 'r :: x\n  println(total(x.w))'}),
+    ('record r\n  int[3] :: w = [1, 2, 3]\n  real[2] :: q = [0.5, 1.5]\n  int32[2] :: n\n  logical[2] :: b = true\nend record\nrecord outer\n  r :: inner\n  int[2] :: k = 4\nend record\nsubroutine double(inout int[] :: v)\n  int :: i\n  do i = 1, size(v)\n    @v[i] = v[i] * 2\n  end do\nend subroutine\nsubroutine fill(out r :: x)\n  @x.w = [9, 9, 9]\n  @x.q = [1.0, 2.0]\n  @x.n = [1, 2]\n  @x.b = false\nend subroutine\nsubroutine half(out r :: x)\n  @x.w = [9, 9, 9]\nend subroutine\nfunction sumf(r :: x) -> int\n  return sum(x.w) + size(x.q)\nend function\nfunction mk() -> r\n  r :: y\n  y.w = [7, 7, 7]\n  return y\nend function\n',
+     {'inout field': 'r :: x\n  call double(@x.w)\n  println(x.w)', 'nested': 'outer :: o\n  o.inner.w = [4, 5, 6]\n  o.k = 1\n  println(o.inner.w, o.k, sum(o.inner.w))', 'array of records': 'r[2] :: a\n  a[2].w = [3, 3, 3]\n  println(a[1].w, a[2].w)', 'function call field': 'println(mk().w, sumf(mk()))', 'self assign': 'r :: x\n  x.w = x.w * 2\n  x.w = x.w + x.w\n  println(x.w)', 'int32 overflow': 'r :: x\n  int[2] :: big = [3000000000, 1]\n  x.n = big\n  println(x.n)', 'int32 scalar': 'r :: x\n  x.n = 3000000000\n  println(x.n)', 'logical': 'r :: x\n  x.b = [true, false]\n  println(x.b, count(x.b), any(x.b))', 'merge where': 'r :: x\n  println(merge(x.w, 0, x.w > 1))', 'print compare': 'r :: x\n  println(x.w == [1, 2, 3], x.w > 1)', 'loop': 'r :: x\n  int :: i\n  do i = 1, size(x.w)\n    x.w[i] = x.w[i] + i\n  end do\n  println(x.w)', 'each': 'r :: x\n  int :: v\n  do v in x.w\n    println(v)\n  end do', 'copy then change': 'r :: x\n  r :: y = x\n  y.w = 0\n  println(x.w, y.w)', 'optional record': 'r? :: x\n  println(1)', 'matmul dot': 'r :: x\n  println(dot_product(x.w, x.w))', 'shape mismatch binary': 'r :: x\n  println(x.w + [1, 2])'}),
+    ('record seg\n  real :: a = 1.5\n  int[3] :: tags\n  real[2] :: q = 0.5\n  int32[2] :: n = [1, 2]\nend record\n',
+     {'named': 'seg :: s = seg(tags = [4, 5, 6])\n  println(s.tags, s.q, s.n, s.a)', 'positional': 'seg :: s = seg(2.5, [4, 5, 6], [1.0, 2.0])\n  println(s)', 'wrong len': 'seg :: s = seg(tags = [1, 2])\n  println(s.tags)', 'in call': 'println(seg(tags = [1, 2, 3]).tags)'}),
+]
+
+
+
+@unittest.skipUnless(HAVE_CC, "needs a C compiler")
+class ArrayFieldTests(unittest.TestCase):
+    """A whole array field of a record (`x.w`): read as an array, assigned a value or an array, given in a constructor, passed
+    and copied with its record, all the way the interpreter does it (the section `x.w[1:2]` is still refused)."""
+    def test_array_fields_match_the_interpreter(self):
+        for defs, cases in ARRAY_FIELD_GROUPS:
+            for name, body in cases.items():
+                with self.subTest(name):
+                    same_as_interpreter(self, prog("  " + body, defs))
+
+    def test_a_section_of_an_array_field_is_still_refused(self):
+        for body in ("r :: x\n  println(x.w[2:3])", "r :: x\n  x.w[1:2] = [8, 9]"):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "p.bor")
+                with open(path, "w") as f:
+                    f.write(prog("  " + body, ARRAY_FIELD_GROUPS[0][0]))
+                built = boreas("emit-c", path)
+                self.assertNotEqual(built.returncode, 0)
+                self.assertIn("a field with subscripts", built.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

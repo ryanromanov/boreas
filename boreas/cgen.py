@@ -1212,7 +1212,15 @@ class Compiler:
                 self.refuse("a field of a type that is not handled", s)
             ft = self.types[id(root)]
             if ft.rank != 0:
-                self.refuse("an assignment to a whole array field", s)
+                if not self.whole_field_ok(root):
+                    self.refuse("an assignment to a whole array field", s)
+                vt = self.types.get(id(s.value))
+                if vt is None or vt.optional or vt.rank not in (0, 1) or vt.kind not in KINDS \
+                        or (vt.kind == "logical") != (ft.kind == "logical") or not self.kind_ok(vt):
+                    self.refuse("a value that is not numbers or logicals stored in an array field", s)
+                if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
+                    self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
+                return
             if root.args is not None:
                 if not self.field_element(root):
                     self.refuse("a field with subscripts", s)
@@ -1388,6 +1396,14 @@ class Compiler:
             return False
         t = self.types.get(id(e))
         return isrec(t) and t.rank == 0
+
+    def whole_field_ok(self, e):
+        """Is `e` a whole array field `a.f` (no subscript) of a record that is a variable or an element of an array, an array of
+        numbers or logicals with its size written in the record?"""
+        t = self.types.get(id(e))
+        return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank == 1
+                and not t.optional and t.kind in KINDS and self.field_array(e)
+                and not (self.types.get(id(e.base)) is not None and self.types[id(e.base)].optional))
 
     def field_element(self, e):
         """Is `e` one element `a.f[i]` of an array field (a single subscript that is not a range)?"""
@@ -2078,6 +2094,8 @@ class Compiler:
         if kind is FieldAccess:
             src = self.field_source(e, e)
             t = self.types.get(id(e))
+            if self.kind_ok(t) and t.rank != 0 and self.whole_field_ok(e):
+                return                                  # a whole array field, read as an array in place
             if not self.kind_ok(t) or t.rank != 0:
                 if id(e) not in self.skip:
                     self.refuse(f"a field of type {t if t is not None else 'unknown'}", e)
@@ -2309,7 +2327,13 @@ class Compiler:
                 continue
             ft = self.fbase(by_name[fname])
             if by_name[fname].dims is not None:
-                self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
+                ftp = self.field_type(by_name[fname])
+                vt = self.types.get(id(value))
+                if len(by_name[fname].dims) != 1 or ftp.kind not in KINDS or ftp.optional or vt is None or vt.optional \
+                        or vt.rank != 1 or vt.kind not in KINDS or (vt.kind == "logical") != (ftp.kind == "logical") \
+                        or not self.kind_ok(vt):
+                    self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
+                continue
             if self.fopt(by_name[fname]) or self.is_optional_value(value):
                 if not self.fopt(by_name[fname]):
                     self.refuse(f"a call of {e.name}() giving an optional value to the plain field '{fname}'", e)
@@ -2794,6 +2818,8 @@ class Compiler:
             return self.map_read(e)
         if t is FieldAccess and self.types[id(e)].kind in COLLECTIONS:         # r.m: the map itself, in place
             return V(self.types[id(e)], self.field_lvalue(e))
+        if t is FieldAccess and self.types[id(e)].rank == 1:         # a whole array field: a view of it, in place
+            return V(self.types[id(e)], self.field_view(e))
         if t is FieldAccess:
             ft = self.types[id(e)]
             if self.field_source(e, e) is None:                    # a field of what a call gives
@@ -3410,6 +3436,33 @@ class Compiler:
             return ".".join([e.name] + names[::-1])
         return None
 
+    def store_whole(self, view, ft, v, line):
+        """The value `v` (one value for every element, or an array of the same shape) stored in the array `view`."""
+        if v.t.rank == 0:
+            atom = self.narrow(v.atom, v.t.kind, ft.kind, line, f"line {line}")
+            k = self.loop_var()
+            self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) {view}.data[{k}] = {atom};")
+        else:
+            self.emit(f"rt_same_shape({view}.shape, {view}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
+            self.copy_into(view, ft.kind, v, line, f"line {line}")
+
+    def field_view(self, e):
+        """An array descriptor that points at the array field `e` (not owning it: it is never freed)."""
+        ft = self.types[id(e)]
+        n = self.field_size(self.types[id(e.base)].name, e.field)
+        if isinstance(e.base, Var) and e.base.name in self.out_recs:             # a field of an out record: assigned yet?
+            bit = [fd.name for fd in self.records[self.out_recs[e.base.name]].fields].index(e.field)
+            self.emit(f'if (!(*set_{e.base.name} & (UINT64_C(1) << {bit}))) rt_fail({self.line}, '
+                      f'"field \'{self.dotted(e)}\' is used before it is assigned");')
+        if self.is_method_call(e.base) or (isinstance(e.base, Apply) and not e.base.bracket):       # a field of what a call gives
+            place = f"{self.value(e.base).atom}.m_{e.field}"
+        else:
+            place = self.field_lvalue(e)
+        self.n += 1
+        name = f"t{self.n}"
+        self.emit(f"rt_{akind(ft)}_arr {name} = {{ {place}, {{ {n} }}, 1, {n} }};")
+        return name
+
     def field_lvalue(self, e):
         """The C lvalue of `a.b.c` (a chain of fields of a variable)."""
         if isinstance(e, Var):
@@ -3440,6 +3493,16 @@ class Compiler:
             ftp = self.field_type(by_name[fname])
             if ftp.kind in COLLECTIONS:
                 self.emit(f"rt_map_set(&{res}.m_{fname}, &{self.coll_value(value, ftp)}, {self.line});")
+                continue
+            if by_name[fname].dims is not None:                     # an array field: a value, or an array of its size
+                n = by_name[fname].dims[0].value
+                self.n += 1
+                view = f"t{self.n}"
+                v = self.value(value)
+                self.emit(f"rt_{akind(Type(ftp.kind, 1))}_arr {view} = {{ {res}.m_{fname}, {{ {n} }}, 1, {n} }};")
+                self.emit(f'if ({v.atom}.shape[0] != {n}) rt_fail({self.line}, "field \'{fname}\' of {e.name} is an array of shape '
+                          f'({n}), got shape (%lld)", (long long){v.atom}.shape[0]);')
+                self.copy_into(view, ftp.kind, v, self.line, f"line {self.line}")
                 continue
             atom = self.typed(value, ftp, f"field '{fname}' of {e.name}")
             self.store(f"{res}.m_{fname}", atom, skind(ftp))
@@ -4703,6 +4766,15 @@ class Compiler:
         if isinstance(target, FieldAccess) and self.types[id(target)].kind in COLLECTIONS:   # r.m = other
             t, m, _ = self.coll_ref(target)
             self.emit(f"rt_map_set(&{m}, &{self.coll_value(s.value, t)}, {line});")
+            return
+        if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1:      # a whole array field
+            ft = self.types[id(target)]
+            v = self.value(s.value)
+            view = self.field_view(target)
+            self.store_whole(view, ft, v, line)
+            if isinstance(target.base, Var) and target.base.name in self.out_recs:
+                bit = [fd.name for fd in self.records[self.out_recs[target.base.name]].fields].index(target.field)
+                self.emit(f"*set_{target.base.name} |= UINT64_C(1) << {bit};")
             return
         if isinstance(target, FieldAccess):
             ft = self.types[id(target)]
