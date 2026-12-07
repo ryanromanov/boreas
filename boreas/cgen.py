@@ -11,6 +11,7 @@ element or whole), `if`, `do`, `do while`, `exit`, `cycle`, `stop`, `return`, `p
 subroutines whose parameters are single values or arrays, passed `in` or (subroutines) `inout`."""
 import os
 import shutil
+from types import SimpleNamespace
 import sys
 import subprocess
 import tempfile
@@ -1260,6 +1261,13 @@ class Compiler:
                 self.refuse(f"an assignment to '{root.name}' with the wrong `@` mark", s)
         if isinstance(root, Apply) and root.chain:                  # m["a"][i] = x
             self.check_entry_element(root)
+            if isinstance(root.chain[0], Slice):                 # a section of the entry: an array, or one value for each element
+                et = self.nested_type(self.entry_map(root, True).args[1])
+                vt = self.types.get(id(s.value))
+                if vt is None or vt.optional or vt.rank not in (0, 1) or vt.kind not in KINDS \
+                        or (vt.kind == "logical") != (et.kind == "logical") or not self.kind_ok(vt):
+                    self.refuse("a value that is not numbers or logicals stored in part of a map's array", s)
+                return
             self.fits(s.value, self.nested_type(self.entry_map(root, True).args[1]).kind, "the array element", s)
             return
         tt = self.vars_type(root.name, body, f)
@@ -1846,8 +1854,8 @@ class Compiler:
         return vt
 
     def entry_map_work(self, e, chained):
-        if isinstance(e, Apply) and e.bracket and (e.chain is not None) == chained and e.name in self.locals_of_body \
-                and len(e.args) == 1 and not isinstance(e.args[0], (Slice, NamedArg)):
+        if isinstance(e, Apply) and e.bracket and (e.chain is not None) == chained \
+                and (e.name in self.locals_of_body or e.name in self.module_colls) and len(e.args) == 1 and not isinstance(e.args[0], (Slice, NamedArg)):
             vt = self.vtypes.get(e.name)
         elif isinstance(e, FieldAccess) and not chained:
             vt = self.map_sub_type(e)
@@ -1939,11 +1947,14 @@ class Compiler:
     def check_entry_element(self, e):
         """`m["a"][i]`: one element of an array that lives in a map (a single whole-number subscript, no ranges)."""
         em = self.entry_map(e, True)
-        if em is None or not em.args[1].endswith("[]") or len(e.chain) != 1 or isinstance(e.chain[0], (Slice, NamedArg)):
+        if em is None or not em.args[1].endswith("[]") or em.args[1].endswith(",]") or len(e.chain) != 1 \
+                or isinstance(e.chain[0], NamedArg):
             self.refuse("a chained subscript", e)
-        it = self.types.get(id(e.chain[0]))
-        if it is None or it.rank != 0 or it.kind not in ("int", "int32"):
-            self.refuse("an array subscript that is not a whole number", e)
+        sub = e.chain[0]
+        for x in ([sub.lo, sub.hi, sub.step] if isinstance(sub, Slice) else [sub]):    # `m["a"][2:3]`: a section of the entry
+            it = self.types.get(id(x)) if x is not None else None
+            if x is not None and (it is None or it.rank != 0 or it.kind not in ("int", "int32")):
+                self.refuse("an array subscript that is not a whole number", e)
         self.key_ok(em, e.args[0], e)
 
     def check_coll_call(self, s):
@@ -3225,7 +3236,7 @@ class Compiler:
                 if a.step is not None:
                     self.emit(f"rt_check_step_nonzero({step}, {line});")
                     if a.lo is None or a.hi is None:
-                        self.emit(f'rt_check_backwards({step}, "{e.name}", {n}, {line});')
+                        self.emit(f'rt_check_backwards({step}, "{getattr(e, "msg_name", e.name)}", {n}, {line});')
                 lo = self.tmp("int64_t", self.scalar(a.lo, "int")) if a.lo is not None else "INT64_C(1)"
                 hi = self.tmp("int64_t", self.scalar(a.hi, "int")) if a.hi is not None else self.tmp("int64_t", n)
                 count = self.tmp("int64_t", f"rt_slice_count({lo}, {hi}, {step}, {n}, {d + 1}, {rank}, {1 if a.step is not None else 0}, {line})")
@@ -3578,6 +3589,8 @@ class Compiler:
     def apply(self, e):
         line = self.line
         vt = self.vars[e.name][0] if e.name in self.vars else None
+        if e.bracket and vt is not None and vt.kind in COLLECTIONS and e.chain and isinstance(e.chain[0], Slice):
+            return self.section(self.entry_view(e))
         if e.bracket and vt is not None and vt.kind in COLLECTIONS and e.chain:
             arr, i = self.map_element(e)
             return V(Type(arr.t.kind), self.tmp(CSCALAR[arr.t.kind], f"{arr.atom}.data[{i} - 1]"))
@@ -4535,6 +4548,17 @@ class Compiler:
             return V(Type("string"), self.tmp_str(f"rt_str_copy({ent}->val.s, {self.line})"))
         return V(Type(want), self.tmp(CSCALAR[want], f"{ent}->val.{ {'int': 'i', 'real': 'd', 'logical': 'b'}[want] }"))
 
+    def entry_view(self, e):
+        """`m["a"][2:3]`: the array stored under the key, as a variable of its own that the section code can work on (the key is
+        looked up first). The interpreter's messages name the map, as `e.name` does."""
+        arr = self.map_read(e)
+        self.n += 1
+        name = f"$entry{self.n}"
+        self.vars[name] = (Type(arr.t.kind, 1), arr.atom)
+        node = Apply(name, e.chain, e.line, e.col, True)
+        node.msg_name = e.name
+        return node
+
     def map_element(self, e):
         """`m["a"][i]` of an array in a map: the element (the key is looked up first, then the subscript checked)."""
         arr = self.map_read(e)
@@ -4785,6 +4809,10 @@ class Compiler:
                 self.emit(f"*set_{target.base.name} |= UINT64_C(1) << {bit};")
             return
         t = self.vars[target.name][0]
+        if t.kind in COLLECTIONS and isinstance(target, Apply) and target.chain and isinstance(target.chain[0], Slice):
+            node = self.entry_view(target)                                          # m["a"][2:3] = [8, 9]
+            self.assign_section(SimpleNamespace(target=node, value=s.value), Type(self.vars[node.name][0].kind, 1))
+            return
         if t.kind in COLLECTIONS and isinstance(target, Apply) and target.chain:      # m["a"][i] = x
             arr, i = self.map_element(target)
             kind = arr.t.kind
