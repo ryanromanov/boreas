@@ -441,25 +441,55 @@ class ErrorTests(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("mod(5, 0): division by zero", done.stderr)
 
+    # One method per group of record cases, so that tools/run_tests.py can run the groups side by side.
+    def records_behave_as_in_the_interpreter(self, defs, cases):
+        for name, body in cases.items():
+            with self.subTest(name):
+                built = boreas("emit-c", self.write(prog(body, defs)))
+                if built.returncode != 0:                       # not compiled: refused as a whole, never partial
+                    self.assertIn("not supported by the compiler yet", built.stderr)
+                    continue
+                same_as_interpreter(self, prog(body, defs))
+                same_as_interpreter(self, "use ieee\n" + prog(body, defs))
+
     def test_records_behave_as_in_the_interpreter(self):
-        for defs, cases in ((RECORD_DEFS, RECORD_CASES), (RECORD_DEFS_2, RECORD_CASES_2), (RECORD_DEFS_3, RECORD_CASES_3),
-                            (RECORD_DEFS_4, RECORD_CASES_4),
-                            (RECORD_DEFS_5, RECORD_CASES_5),
-                            (IFACE_DEFS, IFACE_CASES),
-                            (SELECT_DEFS, SELECT_CASES),
-                            (CASE_DEFS, CASE_CASES),
-                            (FIELD_DEFS, FIELD_CASES),
-                            (OPT_DEFS, OPT_CASES),
-                            (MODULE_DEFS, MODULE_CASES),
-                            (STRING_DEFS, STRING_CASES), ("", FORMAT_CASES)):
-            for name, body in cases.items():
-                with self.subTest(name):
-                    built = boreas("emit-c", self.write(prog(body, defs)))
-                    if built.returncode != 0:                       # not compiled: refused as a whole, never partial
-                        self.assertIn("not supported by the compiler yet", built.stderr)
-                        continue
-                    same_as_interpreter(self, prog(body, defs))
-                    same_as_interpreter(self, "use ieee\n" + prog(body, defs))
+        self.records_behave_as_in_the_interpreter(RECORD_DEFS, RECORD_CASES)
+
+    def test_records_2_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(RECORD_DEFS_2, RECORD_CASES_2)
+
+    def test_records_3_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(RECORD_DEFS_3, RECORD_CASES_3)
+
+    def test_records_4_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(RECORD_DEFS_4, RECORD_CASES_4)
+
+    def test_records_5_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(RECORD_DEFS_5, RECORD_CASES_5)
+
+    def test_interfaces_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(IFACE_DEFS, IFACE_CASES)
+
+    def test_select_type_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(SELECT_DEFS, SELECT_CASES)
+
+    def test_record_case_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(CASE_DEFS, CASE_CASES)
+
+    def test_record_fields_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(FIELD_DEFS, FIELD_CASES)
+
+    def test_optional_records_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(OPT_DEFS, OPT_CASES)
+
+    def test_module_records_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(MODULE_DEFS, MODULE_CASES)
+
+    def test_record_strings_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter(STRING_DEFS, STRING_CASES)
+
+    def test_formats_behave_as_in_the_interpreter(self):
+        self.records_behave_as_in_the_interpreter("", FORMAT_CASES)
 
     def write(self, source):
         handle, path = tempfile.mkstemp(suffix=".bor")
