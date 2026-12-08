@@ -11,7 +11,10 @@ Currently a tree-walking interpreter written in Python.
 
 ## Test
 
-    python3 -m unittest discover -s tests
+    python3 tools/run_tests.py
+
+This runs the tests several at a time, one process per core (about two minutes on a 10-core machine).
+`python3 -m unittest discover -s tests` runs the same tests one at a time.
 
 ## Example
 
