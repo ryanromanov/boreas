@@ -5824,9 +5824,11 @@ def install_corpus_dump(interp_class, directory):
             text = to_source(self.unit)
             name = hashlib.sha1(text.encode()).hexdigest()[:12] + ".bor"
             path = os.path.join(directory, name)
-            if not os.path.exists(path):
-                with open(path, "w") as f:
+            if not os.path.exists(path):                 # several test processes may save the same program at once
+                part = f"{path}.{os.getpid()}.part"
+                with open(part, "w") as f:
                     f.write(text)
+                os.replace(part, path)
         except Exception:
             pass
         return original(self)
