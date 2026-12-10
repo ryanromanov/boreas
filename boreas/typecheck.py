@@ -1341,12 +1341,19 @@ def install_oracle(interp_class, path):
             self.checker = None
             record({"crash": f"{type(err).__name__}: {err}"})
 
+    def append(line):
+        """One write on an append-only handle: whole lines, even when several test processes write at once."""
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, (line + "\n").encode())
+        finally:
+            os.close(fd)
+
     def record(item):
         key = json.dumps(item, sort_keys=True)
         if key not in seen:
             seen.add(key)
-            with open(path, "a") as out:
-                out.write(key + "\n")
+            append(key)
 
     def evaluate(self, e, env):
         v = original_eval(self, e, env)
@@ -1373,8 +1380,7 @@ def install_oracle(interp_class, path):
         return v
 
     def summary():
-        with open(path, "a") as out:
-            out.write(json.dumps({"counts": counts, "untyped": untyped}) + "\n")
+        append(json.dumps({"counts": counts, "untyped": untyped}))
 
     original_run = interp_class.run_program
 
