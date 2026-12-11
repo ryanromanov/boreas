@@ -1545,5 +1545,97 @@ class TextPartTests(unittest.TestCase):
         same_as_interpreter(self, TEXT_PART_MODULE)
 
 
+# sum, product, maxval, minval, count, any and all with a dimension: one answer for each line along it
+REDUCTION_DIM_CASES = {
+    'overflow line': """program t
+  int[2, 2] :: m = reshape([9223372036854775807, 1, 1, 1], [2, 2])
+  println(sum(m, 1))
+  println(sum(m, 2))
+end program t
+""",
+    'int32 overflow': """program t
+  int32[2, 2] :: m = reshape([2147483647, 1, 1, 1], [2, 2])
+  println(sum(m, 1), product(m, 2))
+  println(sum(m, 2))
+end program t
+""",
+    'empty lines': """program t
+  int[0, 3] :: m
+  println(sum(m, 1), product(m, 1))
+  println(sum(m, 2))
+  println(maxval(m, 2))
+  println(minval(m, 1))
+end program t
+""",
+    'real32 rounding': """program t
+  real32[3, 2] :: m = reshape([0.1, 0.2, 0.3, 1.0e7, 1.0, 1.0], [3, 2])
+  println(sum(m, 1), sum(m, 2), product(m, 1))
+end program t
+""",
+    'reals': """program t
+  real[3, 2] :: m = reshape([0.1, 0.2, 0.3, 1.0e16, 1.0, -1.0e16], [3, 2])
+  println(sum(m, 1), sum(m, 2), maxval(m, 1), minval(m, 2), product(m, 2))
+end program t
+""",
+    'complex': """program t
+  complex[2, 2] :: z = reshape([cmplx(1.0, 2.0), cmplx(3.0, -1.0), cmplx(0.5, 0.5), cmplx(2.0, 0.0)], [2, 2])
+  println(sum(z, 1), product(z, 2))
+end program t
+""",
+    'three d': """program t
+  int[2, 3, 4] :: a
+  int :: i
+  a = reshape([(i * i - 7 * i do i = 1, 24)], [2, 3, 4])
+  println(sum(a, 1))
+  println(sum(a, 2))
+  println(sum(a, 3))
+  println(maxval(a, 2), minval(a, 3))
+  println(sum(a, 4))
+end program t
+""",
+    'logicals': """program t
+  logical[2, 3] :: m = reshape([true, false, true, true, false, false], [2, 3])
+  println(count(m, 1), count(m, 2), any(m, 1), all(m, 2), any(m, 2), all(m, 1))
+  println(count(m, 0))
+end program t
+""",
+    'vector dims': """program t
+  int[4] :: v = [3, -1, 4, 1]
+  logical[3] :: b = [true, false, true]
+  println(sum(v, 1), product(v, 1), maxval(v, 1), minval(v, 1), count(b, 1), any(b, 1), all(b, 1))
+  println(sum(v, 2))
+end program t
+""",
+    'sections and expressions': """program t
+  int[3, 4] :: m
+  int :: i
+  m = reshape([(i do i = 1, 12)], [3, 4])
+  println(sum(m[2:3, :], 1), sum(m[:, ::2], 2), sum(m * 2 - 1, 1), count(m > 5, 1), maxval(abs(m - 6), 2))
+end program t
+""",
+    'in a function and loop': """function colsum(real[,] :: m) -> real[]
+  return sum(m, 1)
+end function
+program t
+  real[2, 3] :: m
+  int :: k
+  do k = 1, 3
+    m = reshape([1.5, 2.5, 3.5, 4.5, 5.5, 6.5], [2, 3]) * k
+    println(colsum(m), maxval(m, 1))
+  end do
+end program t
+""",
+}
+
+
+class ReductionDimTests(unittest.TestCase):
+    """`sum(m, 1)` and the like, as the interpreter has them: the lines in the order it takes them (the first of the other
+    dimensions varying fastest), each added, checked or compared as for a whole array; a dimension out of range is its error."""
+    def test_reductions_along_a_dimension_match_the_interpreter(self):
+        for name, source in REDUCTION_DIM_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
 if __name__ == "__main__":
     unittest.main()
