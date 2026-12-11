@@ -1016,6 +1016,21 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  big :: b\n  call s(@b)", rec + "subroutine s(out big :: b)\n  println(1)\nend subroutine\n"), "out parameter 'b'")
         pt = "record pt\n  real :: x\n  real :: y\nend record\n\n"
         self.refused(prog("  pt :: p\n  call s(@p)", pt + "subroutine s(out pt :: p)\n  println(p)\nend subroutine\n"), "used as a whole")
+        inner = "record inner\n  int :: k\nend record\n\nrecord outer\n  inner :: i\nend record\n\n"
+        self.refused(prog("  outer :: o\n  call s(@o)", inner + "subroutine s(out outer :: o)\n  println(1)\nend subroutine\n"),
+                     "a field that is a record")
+        home = "record address\n  string :: city\nend record\n\nrecord person\n  address? :: home\nend record\n\n"
+        for body in ['  @p.home.city = "Oslo"', "  println(p.home.city)"]:
+            with self.subTest(body):
+                self.refused(prog("  person :: p\n  call s(@p)", home + f"subroutine s(out person :: p)\n{body}\nend subroutine\n"),
+                             "a field or function of a field of the out record 'p'")
+        shape = ("interface figure\n  subroutine grow(inout self, real :: k)\nend interface\n\nrecord circle is figure\n  real :: r = 1.0\n"
+                 "  subroutine grow(inout self, real :: k)\n    @self.r = self.r * k\n  end subroutine\nend record\n\n"
+                 "record scene\n  figure :: top\nend record\n\n")
+        self.refused(prog("  scene :: sc\n  call s(@sc)", shape + "subroutine s(out scene :: x)\n  call @x.top.grow(2.0)\nend subroutine\n"),
+                     "a field or function of a field of the out record 'x'")
+        arr = "record w\n  real[3] :: v = 0.5\nend record\n\n"
+        self.refused(prog("  w :: x\n  call s(@x)", arr + "subroutine s(out w :: x)\n  @x.v[2] = 9.0\nend subroutine\n"), "used as a whole")
 
     def test_a_variable_used_before_its_declaration_has_run_is_refused(self):
         """The interpreter stops there; the compiled program used to read whatever was in memory."""
@@ -1187,6 +1202,195 @@ class EntrySectionTests(unittest.TestCase):
 
     def test_a_modules_map_of_arrays_matches_the_interpreter(self):
         same_as_interpreter(self, ENTRY_SECTION_MODULE + ENTRY_SECTION_MODULE_PROGRAM)
+
+
+OUT_RECORD_DEFS = """interface figure
+  function name(self) -> string
+end interface
+
+record circle is figure
+  real :: r = 1.0
+  function name(self) -> string
+    return "circle"
+  end function
+end record
+
+record address
+  string :: city
+end record
+
+record person
+  string :: name
+  address? :: home
+  int? :: age
+end record
+
+record book
+  int :: pages = 1
+  map[string, int] :: stock
+  set[string] :: tags
+  string :: title
+end record
+
+record scene
+  figure[2] :: items
+  figure :: highlight
+  int :: count = 0
+  real[3] :: w = 0.5
+end record
+
+"""
+
+# whole programs: an out record whose fields are optional, maps and sets, interfaces, or arrays with a default
+OUT_RECORD_CASES = {
+    'two calls loop': """subroutine fresh(out book :: b, int :: k)
+  @b.title = "t"
+  @b.pages = k
+  if (k == 2) then
+    @b.pages = 9
+  end if
+end subroutine
+program t
+  book :: b
+  int :: i
+  do i = 1, 3
+    call fresh(@b, i)
+    println(b)
+  end do
+end program t
+""",
+    'opt read before': """subroutine fill(out person :: p)
+  @p.name = "x"
+  println(present(p.home))
+end subroutine
+program t
+  person :: p
+  call fill(@p)
+end program t
+""",
+    'opt assigned': """subroutine fill(out person :: p)
+  @p.name = "x"
+  @p.home = address("Oslo")
+  @p.age = 3
+  println(present(p.home), p.age)
+end subroutine
+program t
+  person :: p
+  call fill(@p)
+  println(p.name, p.home.city, p.age)
+end program t
+""",
+    'opt null': """subroutine fill(out person :: p)
+  @p.name = "x"
+  @p.home = null
+  @p.age = null
+  println(present(p.home), present(p.age))
+end subroutine
+program t
+  person :: p
+  p.home = address("Bergen")
+  call fill(@p)
+  println(p.name, present(p.home), present(p.age))
+end program t
+""",
+    'opt age missing': """subroutine fill(out person :: p)
+  @p.name = "x"
+  @p.home = null
+end subroutine
+program t
+  person :: p
+  call fill(@p)
+end program t
+""",
+    'map field in proc': """subroutine fresh(out book :: b)
+  @b.title = "t"
+  println(size(b.stock), size(b.tags))
+  call add(@b.tags, "new")
+  println(b.stock, b.tags)
+end subroutine
+program t
+  book :: b
+  b.stock["old"] = 1
+  call add(@b.tags, "old")
+  call fresh(@b)
+  println(b)
+  call fresh(@b)
+  println(b)
+end program t
+""",
+    'map field whole': """subroutine fresh(out book :: b)
+  map[string, int] :: m
+  m["z"] = 26
+  @b.title = "t"
+  @b.stock = m
+end subroutine
+program t
+  book :: b
+  call fresh(@b)
+  println(b)
+end program t
+""",
+    'title missing': """subroutine fresh(out book :: b)
+  @b.pages = 2
+end subroutine
+program t
+  book :: b
+  call fresh(@b)
+end program t
+""",
+    'read title before': """subroutine fresh(out book :: b)
+  println(b.pages)
+  println(b.title)
+end subroutine
+program t
+  book :: b
+  call fresh(@b)
+end program t
+""",
+    'iface empty read after': """subroutine fill(out scene :: s)
+  @s.count = 4
+end subroutine
+program t
+  scene :: sc
+  sc.highlight = circle()
+  println(sc.highlight.name())
+  call fill(@sc)
+  println(sc.count, sc.w)
+  println(sc.highlight.name())
+end program t
+""",
+    'iface assigned': """subroutine fill(out scene :: s)
+  @s.highlight = circle(2.0)
+  @s.w = [1.0, 2.0, 3.0]
+end subroutine
+program t
+  scene :: sc
+  call fill(@sc)
+  println(sc.highlight.name(), sc.count, sc.w)
+  println(sc.items[1].name())
+end program t
+""",
+    'print whole in proc': """subroutine fill(out scene :: s)
+  println(s.w, s.count)
+end subroutine
+program t
+  scene :: sc
+  sc.count = 7
+  call fill(@sc)
+  println(sc.count)
+end program t
+""",
+}
+
+
+class OutRecordFieldTests(unittest.TestCase):
+    """An out record starts as the interpreter's blank record: plain and optional fields with no value (each must be
+    assigned before it is read, and before the call ends), maps and sets empty, interfaces empty (they may stay so),
+    and a field with a default holding it."""
+    def test_out_records_with_more_kinds_of_field_match_the_interpreter(self):
+        for name, body in OUT_RECORD_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, OUT_RECORD_DEFS + body)
 
 
 if __name__ == "__main__":

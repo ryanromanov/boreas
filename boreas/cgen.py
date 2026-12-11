@@ -73,6 +73,9 @@ CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
 
 
+PLAIN_FIELD = ("int", "int32", "real", "real32", "logical", "string")
+
+
 class NotCompiled(Exception):
     """The program uses something the compiler does not handle yet."""
     def __init__(self, what, line=None):
@@ -395,7 +398,7 @@ class Compiler:
     def record_global_ok(self, rn, value):
         from .interp import Record
         r = self.records.get(rn)
-        if r is None or not isinstance(value, Record) or not self.out_record_ok(rn):
+        if r is None or not isinstance(value, Record) or not self.plain_record_ok(rn):
             return False
         for fd in r.fields:
             slot = value.fields.get(fd.name)
@@ -715,7 +718,7 @@ class Compiler:
                     self.refuse(f"{intent} parameter '{name}' of the function '{f.name}'")
                 if intent == "out" and pt.kind == "record" and pt.rank == 0:
                     if not self.out_record_ok(pt.name):
-                        self.refuse(f"out parameter '{name}' of '{f.name}' (a record that is not only single numbers, logicals and texts)")
+                        self.refuse(f"out parameter '{name}' of '{f.name}' (a record with a field that is a record, or an array without a default)")
                     if any(f is m for m in self.methods.values()):
                         self.refuse(f"out parameter '{name}' of a record's function '{f.name}'")
                     self.check_out_record_uses(f, name)
@@ -1089,7 +1092,8 @@ class Compiler:
 
     def check_out_record_uses(self, f, pname):
         """An `out` record starts with only the fields that have defaults given: the procedure may assign a field (`@p.x = v`), read
-        one (checked when it runs) or assign the whole record (`@p = ...`), and do nothing else with it."""
+        one (checked when it runs) or assign the whole record (`@p = ...`), and do nothing else with it (not even go through
+        a field, as in `p.home.city`, since the interpreter's message for a field with no value yet differs there)."""
         allowed = set()
         for n in walk(f.body):
             if isinstance(n, FieldAccess) and isinstance(n.base, Var) and n.base.name == pname and n.args is None and not n.chain:
@@ -1097,16 +1101,45 @@ class Compiler:
             elif isinstance(n, Assign) and isinstance(n.target, Var) and n.target.name == pname and n.update:
                 allowed.add(id(n.target))
         for n in walk(f.body):
+            through = n.base if isinstance(n, FieldAccess) else getattr(n, "receiver", None) if isinstance(n, Call) else None
+            if isinstance(through, FieldAccess) and isinstance(through.base, Var) and through.base.name == pname:
+                # `p.home.city`, `s.shape.area()`, `call @s.shape.grow(2)`: the field may have no value yet
+                self.refuse(f"a field or function of a field of the out record '{pname}' of '{f.name}'", n)
             if isinstance(n, (Var, Apply, Call)) and getattr(n, "name", None) == pname and id(n) not in allowed:
                 self.refuse(f"the out record '{pname}' of '{f.name}' used as a whole (only its fields, or `@{pname} = ...`)", n)
             if isinstance(n, Decl) and n.name == pname:
                 self.refuse(f"a declaration of '{pname}', a parameter", n)
 
-    def out_record_ok(self, name):
-        """A record that can be passed as `out`: only single numbers, logicals and texts (each has a flag for being assigned)."""
+    def plain_record_ok(self, name):
+        """A record of only single numbers, logicals and texts."""
         r = self.records.get(name)
         return r is not None and 0 < len(r.fields) <= 64 and all(
-            fd.dims is None and not fd.allocatable and fd.type in ("int", "int32", "real", "real32", "logical", "string") for fd in r.fields)
+            fd.dims is None and not fd.allocatable and fd.type in PLAIN_FIELD for fd in r.fields)
+
+    def out_record_ok(self, name):
+        """A record that can be passed as `out`. Each field has a flag for being assigned, so each must start either with
+        no value (a single number, logical or text, or an optional one, or an optional record), or as the interpreter's
+        blank record has it from the start: a default given, an empty map or set, or an interface left empty."""
+        r = self.records.get(name)
+        if r is None or not 0 < len(r.fields) <= 64:
+            return False
+        for fd in r.fields:
+            if fd.allocatable:
+                return False
+            if self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces:
+                continue
+            if fd.dims is not None:
+                if not (fd.init is not None and fd.type in PLAIN_FIELD and fd.type != "string"):
+                    return False
+            elif not (self.fbase(fd) in PLAIN_FIELD or self.fopt(fd) and self.fbase(fd) in self.records):
+                return False
+        return True
+
+    def out_start_mask(self, rn):
+        """The fields of an `out` record `rn` that count as assigned when the call starts: those with a default, the maps
+        and sets (they start empty) and the interfaces (they may be left empty)."""
+        return self.default_mask(rn) | sum(1 << i for i, fd in enumerate(self.records[rn].fields)
+                                           if self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces)
 
     @staticmethod
     def out_param_names(f):
@@ -1637,7 +1670,7 @@ class Compiler:
             pk = self.param_type(typ) or Type("int")
             if intent == "out" and pk.kind == "record" and pk.rank == 0:
                 if not self.out_record_ok(pk.name):
-                    self.refuse(f"a record passed as out whose fields are not all single numbers, logicals or texts ({pk.name})", s)
+                    self.refuse(f"a record passed as out with a field that is a record, or an array without a default ({pk.name})", s)
                 if not isinstance(a, Var) or a.name not in self.locals_of_body or a.name in self.out_param_names(self.cur_fn):
                     self.refuse("a record passed as out that is not a variable of this procedure", s)
             elif intent == "out" and pk.kind in ("record", "interface") and pk.rank != 0:
@@ -3381,10 +3414,12 @@ class Compiler:
                     self.n += 1
                     mask = f"mask{self.n}"
                     self.emit(f"rt_set_rec_{rn}(&{lv}, d_{rn}());" if self.deep[rn] else f"{lv} = d_{rn}();")
-                    self.emit(f"uint64_t {mask} = UINT64_C({self.default_mask(rn)});")
+                    self.emit(f"uint64_t {mask} = UINT64_C({self.out_start_mask(rn)});")
                     out.append(ref)
                     out.append("&" + mask)
                     for i, fd in enumerate(fields):
+                        if self.out_start_mask(rn) >> i & 1 and fd.init is None:     # a map, set or interface: never missing
+                            continue
                         self.after_call.append(f'if (!({mask} & (UINT64_C(1) << {i}))) rt_fail({self.line}, '
                                                f'"out parameter \'{pname}\' was not fully assigned in {f.name}: \'{pname}.{fd.name}\' has no value");')
                     continue
