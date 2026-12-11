@@ -1780,13 +1780,14 @@ class Compiler:
         return True
 
     def entries_of_one_map(self, args, root, params):
-        """Do all the arguments of a call that start at `root` stand for entries (whole values or arrays, not elements) of one map?
-        Then they only clash if their keys are equal, which the program checks when it runs."""
+        """Do all the arguments of a call that start at `root` stand for entries of one map passed as out or inout (whole values or
+        arrays, or elements of arrays: `m[k][i]`)? Then they only clash if they are one place (equal keys; an element of an array
+        entry and that entry; two elements at one index), which the program checks when it runs."""
         group = [(a, p[2]) for a, p in zip(args, params) if self.root_name(a) == root]
         ids = set()
         for a, intent in group:
             info = self.entry_arg(a) if intent in ("out", "inout") else None
-            if info is None or info[1] == "element":
+            if info is None:
                 return False
             ids.add(self.map_id(a))
         return len(ids) == 1 and None not in ids
@@ -3362,6 +3363,7 @@ class Compiler:
         self.after_call = []
         entries = []                                         # the arguments that are entries of a map: (node, position, map type, key, intent)
         places = [None] * len(args)                          # the address of each out or inout single value passed by address
+        in_place = []                                        # arrays in a map and elements of them, worked on where they are: (position, node, entry, element address)
         for n, (a, (typ, pname, intent)) in enumerate(zip(args, f.params)):
             pt = self.param_type(typ)
             if pt.kind == "proc":                            # the function's address with its name (or the parameter passed on)
@@ -3377,7 +3379,7 @@ class Compiler:
             info = self.entry_infos.get(id(a)) if intent in ("inout", "out") else None
             if info is not None and info[1] == "array":                   # an array in a map: the callee works on it where it is
                 out.append(self.map_read(a).atom)
-                entries.append((a, n, info[0], None, intent))
+                in_place.append((n, a, self.last_entry, None))
                 continue
             if intent in ("inout", "out") and pt.rank == 0:
                 if isinstance(a, Var) and a.name in self.outs and intent == "inout":     # an unassigned out parameter is read
@@ -3386,6 +3388,7 @@ class Compiler:
                 if info is not None and info[1] == "element":
                     arr, i = self.map_element(a)
                     lv = f"{arr.atom}.data[{i} - 1]"
+                    in_place.append((n, a, self.element_entry, "&" + lv))
                 elif info is not None:                                    # a value in a map: copied in, written back after the call
                     vt = info[0]
                     _, m, mname = self.map_of(a)
@@ -3477,20 +3480,32 @@ class Compiler:
                 out.append(v.atom)
         for typ, pname, intent in f.params[len(args):]:               # optional parameters left off arrive absent
             out.append(f"(({cscalar(self.param_type(typ))}){{0}})")
+        checks = []                                                   # (position, C statement): the interpreter looks at the arguments in order
+        alias = f"is passed as %s and also as another argument to {f.name}; arguments must not alias"
         places = [(n, a, p) for n, (a, p) in enumerate(zip(args, places)) if p is not None]
         for n, a, p in places:                                        # two places of one variable passed by address are one place when their addresses are
             for m, b, q in places:
                 if m != n and self.root_name(a) == self.root_name(b):
                     name = a.name if not isinstance(a, FieldAccess) else self.dotted(a)
-                    self.emit(f'if ((const void *){p} == (const void *){q}) rt_fail({self.line}, '
-                              f'"\'{name}\' is passed as {f.params[n][2]} and also as another argument to {f.name}; arguments must not alias");')
+                    checks.append((n, f'if ((const void *){p} == (const void *){q}) rt_fail({self.line}, '
+                                      f'"\'{name}\' {alias % f.params[n][2]}");'))
         for a, n, vt, kn, intent in entries:                          # two entries of one map are the same place when their keys are equal
-            if kn is None:
-                continue
             for b, m_, vt2, kn2, _ in entries:
-                if m_ != n and kn2 is not None and self.map_id(a) == self.map_id(b):
-                    self.emit(f'if (rt_key_eq({KEYKINDS[vt.args[0]]}, {kn}, {kn2})) rt_fail({self.line}, '
-                              f'"\'{self.map_of(a)[2]}\' is passed as {intent} and also as another argument to {f.name}; arguments must not alias");')
+                if m_ != n and self.map_id(a) == self.map_id(b):
+                    checks.append((n, f'if (rt_key_eq({KEYKINDS[vt.args[0]]}, {kn}, {kn2})) rt_fail({self.line}, '
+                                      f'"\'{self.map_of(a)[2]}\' {alias % intent}");'))
+        for n, a, ent, el in in_place:                                # an array in a map (by its entry) and an element of one (by its address)
+            mname = self.map_of(a)[2]
+            if el is None:
+                shown, extra = mname, ""
+            else:                                                     # the interpreter names the entry by its key: m["a"]
+                shown, extra = f"{mname}[%s]", f", rt_key_show({self.map_of(a)[1]}.kk, {ent}->key)"
+            for m_, b, ent2, el2 in in_place:
+                if m_ != n and self.map_id(a) == self.map_id(b):
+                    same = f"{el} == {el2}" if el is not None and el2 is not None else f"{ent} == {ent2}"
+                    checks.append((n, f'if ({same}) rt_fail({self.line}, "\'{shown}\' {alias % f.params[n][2]}"{extra});'))
+        for _, c in sorted(checks, key=lambda c: c[0]):
+            self.emit(c)
         return out
 
     def dotted(self, e):
@@ -4687,6 +4702,7 @@ class Compiler:
         vt, m, mname = self.map_of(e)
         key = self.key_cell(self.value(e.args[0]), vt)
         ent = self.tmp("rt_entry *", f'rt_map_at(&{m}, {key}, "{mname}", {self.line})')
+        self.last_entry = ent
         want = vt.args[1]
         if want in NESTED:                                  # a set or array that lives in the map: the place itself
             nt = self.nested_type(want)
@@ -4709,6 +4725,7 @@ class Compiler:
     def map_element(self, e):
         """`m["a"][i]` of an array in a map: the element (the key is looked up first, then the subscript checked)."""
         arr = self.map_read(e)
+        self.element_entry = self.last_entry               # (the subscript may read another map)
         i = self.tmp("int64_t", self.scalar(e.chain[0], "int"))
         self.emit(f"rt_check_index({i}, {arr.atom}.shape[0], 1, 1, {self.line});")
         return arr, i
