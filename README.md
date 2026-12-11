@@ -958,7 +958,9 @@ values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); a
 `erf`, `floor`, `ceiling`, `nint`, `aint`, `anint`, `sign`, `modulo`, `dim`, `int32`, `int64`, `real64`, `huge`, `epsilon`, `tiny`,
 and `reshape` (with the shape written out), `transpose`, `flatten`, `shape`, `merge`, `any`, `all`, `count`, `maxloc`,
 `minloc` (of vectors and matrices), `findloc`, `pack`, `spread`, `lbound`, `ubound` and `norm2` (added exactly, as the interpreter does); the bit functions (`iand`, `ishft`, `btest`, `popcnt`, ... on `int` and `int32`), `to_integer`, `to_real` and `to_logical`, `nan`, `infinity`, `isnan` and `isinf`; and records whose fields are numbers, logicals, text or other records (defaults, constructors with
-positional or named values, `p.x = ...`, `a.b.c`, printing, as `in` or `inout` parameters and as function results, and a
+positional or named values, `p.x = ...`, `a.b.c`, printing, as `in` or `inout` parameters and as function results, as `out`
+parameters of a subroutine (assigned field by field, `@p.x = ...`, or whole; a field that is a record must be optional and an
+array field needs a default), and a
 record's own functions: `x.area()`, `call @x.grow(2)`). Text (ASCII only): `string` variables, parameters and results, `+`, the
 comparisons, `s[i]`, `s[lo:hi]`, `len`, `len_trim`, `trim`, `upper`, `lower`, `repeat`, `index`, `contains`, `starts_with`,
 `ends_with`, `scan`, `verify`, `replace`, `adjustl`, `adjustr`, `iachar`, and the formatting functions `text`, `tf`, `right`, `left`, `fixed`, `scientific` and `general` (with the
