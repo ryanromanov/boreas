@@ -1144,7 +1144,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: n = 1\n  call s(n)", "subroutine s(inout int :: k)\n  @k = 2\nend subroutine\n"), "the interpreter rejects")
         self.refused(prog("  const int :: n = 1\n  call t(@n)", "subroutine t(inout int :: k)\n  @k = 2\nend subroutine\n"),
                      "'n' is a constant and cannot be passed as inout")
-        self.refused(prog("  int[3] :: a = [1, 2, 3]\n  int :: t = 0\n  println(mod(a, 2), t)"), "mod() of an array")
+        self.refused(prog("  int[3] :: a = [1, 2, 3]\n  int[2, 2] :: m = 1\n  println(mod(a, m))"), "mod() of an array")       # (arrays of two ranks)
 
     def test_a_program_with_a_type_error_is_refused(self):
         self.refused(prog("  int :: n = 2.5"), "type error")
@@ -1633,6 +1633,147 @@ class ReductionDimTests(unittest.TestCase):
     dimensions varying fastest), each added, checked or compared as for a whole array; a dimension out of range is its error."""
     def test_reductions_along_a_dimension_match_the_interpreter(self):
         for name, source in REDUCTION_DIM_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
+ELEMENT_CASES = {
+    'each function': """program t
+  int :: b = 0
+  int[2,2] :: m = reshape([1,2,3,4],[2,2])
+  int32[3] :: s = int32([7, -8, 9])
+  println(mod([5, -6], 4), modulo([5, -6], 4), mod(m, 3), modulo(-7, [2, 3]))
+  println(mod([5.5, -6.0], 4), modulo([5.5, -6.0], real32(4.0)))
+  println(iand([1, 2, 3], 1), ior(m, 8), ieor(s, int32(1)), popcnt([1, 3, 7]), bitnot([0, 1]))
+  println(ishft([1, 2], [1, -1]), btest([1, 2], 0), shiftl(s, 2), ibset([0, 0], [0, 3]), leadz(s), trailz([8, 16]), bit_size(s))
+  println(mod(s, int32(4)), modulo(s, 4), sign([1, -2], -1), dim([5, 1], 3), atan2([1.0, 2.0], 1.0), hypot([3.0], [4.0]))
+  println(mod([5, 6], [b, 1]))
+end program t
+""",
+    'shapes that differ': """program t
+  println(mod([5, 6], [1, 2, 3]))
+end program t
+""",
+    'the shapes before a zero': """program t
+  println(mod([5, 6], [0, 2, 3]))
+end program t
+""",
+    'modulo by zero names the array': """program t
+  int :: b = 0
+  println(modulo([5.0, 6.0], b))
+end program t
+""",
+    'a shift out of range': """program t
+  println(ishft([1, 2], 70))
+end program t
+""",
+    'sign overflow': """program t
+  println(sign([-9223372036854775807-1], 1))
+end program t
+""",
+    'dim overflow': """program t
+  println(dim([9223372036854775807], -1))
+end program t
+""",
+    'hypot too large names the array': """program t
+  println(hypot([real32(3e38)], real32(3e38)))
+end program t
+""",
+    'hypot of reals': """program t
+  println(hypot([1e308, 3.0], 1e308), hypot([3.0, 5.0], [4.0, 12.0]))
+end program t
+""",
+    'use ieee: NaN': """use ieee
+program t
+  println(mod([5.0, 6.0], 0.0), mod([7, 8], 3))
+end program t
+""",
+    'use ieee: whole numbers by zero': """use ieee
+program t
+  int :: b = 0
+  println(mod([5, 6], b))
+end program t
+""",
+    'mod by 0.0': """program t
+  println(mod([5.0, 6.0], 0.0))
+end program t
+""",
+    'a real32 beside the array': """program t
+  println(mod(real32(0.1), [0.0]))
+end program t
+""",
+    'a real beside the array': """program t
+  real :: x = 1.0/3.0
+  println(mod(x, [0.0]))
+end program t
+""",
+    'mod of Infinity': """program t
+  println(mod([infinity()], 2.0))
+end program t
+""",
+    'modulo of Infinity': """program t
+  println(modulo([infinity()], 2.0))
+end program t
+""",
+    'modulo of NaN': """program t
+  println(modulo([nan()], 2.0))
+end program t
+""",
+    'mod of NaN': """program t
+  println(mod([nan()], 2.0))
+end program t
+""",
+    'a bit position out of range': """program t
+  println(atan2([real32(1e30)], real32(1e-30)), btest([1], 70))
+end program t
+""",
+    'int32 arrays': """program t
+  println(mod(int32([5, 6]), 4), modulo(int32([5]), int32(0)))
+end program t
+""",
+    'an empty array': """program t
+  allocatable int[] :: e
+  allocate e[0]
+  println(mod(e, 0), iand(e, 1))
+end program t
+""",
+    'the least int by -1': """program t
+  int :: low = -9223372036854775807
+  low = low - 1
+  println(mod([low, 7], -1), modulo([low], -1))
+end program t
+""",
+    'in an expression': """program t
+  int[3] :: v = [10, 20, 30]
+  int[3] :: w
+  w = mod(v, 7) + iand(v, 6)
+  println(w, sum(mod(v, [3, 4, 7])))
+end program t
+""",
+    'a matrix': """program t
+  real[2,3] :: m = reshape([1.0,2.0,3.0,4.0,5.0,6.0],[2,3])
+  println(modulo(m, 2.5), dim(m, 3.0), sign(m, -1.0))
+end program t
+""",
+    'int8 arrays': """program t
+  int8[2] :: q = int8([5, 6])
+  println(mod(q, int8(4)), iand(q, int8(3)))
+end program t
+""",
+    'sections': """program t
+  int[5] :: v = [1, 2, 3, 4, 5]
+  println(mod(v[2:4], 2), ishft(v[::2], 1), iand(v[1:3], v[3:5]))
+end program t
+""",
+}
+
+
+class EachElementTests(unittest.TestCase):
+    """mod, modulo, sign, dim, atan2, hypot and the bit functions of arrays (and single values beside them), element by
+    element as the interpreter works them out: the shapes checked first, a division by zero or a result too large named
+    by the arrays' shapes, the other messages by the element."""
+    def test_functions_of_each_element_match_the_interpreter(self):
+        for name, source in ELEMENT_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, source)
 

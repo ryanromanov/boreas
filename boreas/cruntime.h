@@ -171,7 +171,9 @@ static inline int64_t rt_div_m(int64_t a, int64_t b, int line) {
 #endif
     return b == -1 ? (int64_t)(0 - (uint64_t)a) : a / b;
 }
+static const char *rt_args_shown = NULL;     /* set while mod, modulo or hypot runs over arrays: the call as the message names it */
 static inline int64_t rt_mod(int64_t a, int64_t b, int line) {      /* mod(a, b): the sign of a */
+    if (b == 0 && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
     if (b == 0) rt_fail(line, "mod(%lld, 0): division by zero", (long long)a);
     if (b == -1) return 0;
     return a % b;
@@ -402,6 +404,7 @@ static inline double rt_fmod(double a, double b, int a_int, int b_int, int line)
 #ifdef BOREAS_IEEE
     (void)a_int; (void)b_int; (void)line;
 #else
+    if ((b == 0.0 || (isinf(a) && b == b)) && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
     if (b == 0.0 || (isinf(a) && b == b)) { char x[48], y[48]; rt_fail(line, "mod(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y)); }
 #endif
     return fmod(a, b);
@@ -461,6 +464,7 @@ static inline int32_t rt_neg32(int32_t a, int line) {
     return (int32_t)(0 - (uint32_t)a);
 }
 static inline int32_t rt_mod32(int32_t a, int32_t b, int line) {
+    if (b == 0 && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
     if (b == 0) rt_fail(line, "mod(%d, 0): division by zero", a);
     if (b == -1) return 0;
     return a % b;
@@ -1292,6 +1296,11 @@ static inline void rt_check_range(rt_i128 v, int64_t lo, int64_t hi, const char 
 #endif
 }
 
+static void rt_array_shown(char *buf, const int64_t *shape, int rank) {     /* an array in a message: by its shape */
+    char sh[80];
+    rt_shape_text(sh, shape, rank);
+    sprintf(buf, "an array of shape %s", sh);
+}
 static void rt_set_shown(char *buf, const int64_t *shape, int rank) {
     char sh[80];
     rt_shape_text(sh, shape, rank);
@@ -1479,6 +1488,7 @@ static inline int32_t rt_sign_int32(int32_t a, int32_t b, int line) {
     return b < 0 ? -m : m;
 }
 static inline int64_t rt_modulo(int64_t a, int64_t b, int line) {
+    if (b == 0 && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
     if (b == 0) rt_fail(line, "modulo(%lld, %lld): division by zero", (long long)a, (long long)b);
     if (b == -1) return 0;
     int64_t r = a % b;
@@ -1486,8 +1496,9 @@ static inline int64_t rt_modulo(int64_t a, int64_t b, int line) {
 }
 static inline double rt_fmodulo(double a, double b, int a_int, int b_int, int line) {
     char x[48], y[48];
-    if (b == 0.0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));
     double q = a / b;
+    if ((b == 0.0 || q - q != 0) && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
+    if (b == 0.0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));
     if (q - q != 0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));     /* (the interpreter words every failure of modulo so) */
     return a - floor(q) * b;
 }
@@ -1939,6 +1950,7 @@ static inline float rt_hypotf(float a, float b, int line) {
     float r = hypotf(a, b);
 #ifndef BOREAS_IEEE
     char x[48], y[48];
+    if (isinf(r) && isfinite(a) && isfinite(b) && rt_args_shown) rt_fail(line, "%s is too large for a real (a file that says `use ieee` gets Infinity instead)", rt_args_shown);
     if (isinf(r) && isfinite(a) && isfinite(b)) rt_fail(line, "hypot(%s, %s) is too large for a real (a file that says `use ieee` gets Infinity instead)", rt_shown((double)a, 0, x), rt_shown((double)b, 0, y));
 #else
     (void)line;

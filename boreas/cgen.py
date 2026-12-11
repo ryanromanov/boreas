@@ -2565,8 +2565,8 @@ class Compiler:
             if len(e.args) != 1:
                 self.refuse(f"{name}() with {len(e.args)} arguments", e)
         elif name in ELEMENTAL2:
-            if len(e.args) != 2 or any(r != 0 for r in ranks):
-                self.refuse(f"{name}() of anything but two single values", e)
+            if len(e.args) != 2 or any(r != 0 for r in ranks) and not self.each_element_ok(e):
+                self.refuse(f"{name}() of anything but two single values (or arrays of one rank)", e)
             if name == "modulo" and self.unit.ieee:
                 self.refuse("modulo() in a file that says `use ieee`", e)
         elif name in ARRAY_FUNCTIONS:
@@ -2581,8 +2581,8 @@ class Compiler:
             if len(e.args) != 1 or ranks[0] != 0 or self.types[id(e.args[0])].kind not in ("int", "int32", "real", "real32"):
                 self.refuse(f"{name}() of anything but a single number", e)
         elif name in BITFUNCS:
-            if len(e.args) != BITFUNCS[name] or any(r != 0 for r in ranks):
-                self.refuse(f"{name}() of anything but {BITFUNCS[name]} single value{'s' if BITFUNCS[name] > 1 else ''}", e)
+            if len(e.args) != BITFUNCS[name] or any(r != 0 for r in ranks) and not self.each_element_ok(e):
+                self.refuse(f"{name}() of anything but {BITFUNCS[name]} single value{'s' if BITFUNCS[name] > 1 else ''} (or arrays of one rank)", e)
             if any(self.types[id(a)].kind not in WHOLE for a in e.args):
                 self.refuse(f"{name}() of anything but whole numbers", e)
         elif name in CONSTANTS:
@@ -2608,10 +2608,20 @@ class Compiler:
                 ok = ok and ts[0].rank in (1, 2) and ts[1].rank in (1, 2)
             if not ok:
                 self.refuse(f"{name}() of anything but two real or two int arrays of the right rank", e)
-        elif any(r != 0 for r in ranks) and not (name in ("max", "min") and (self.text_pick(e) or self.number_pick(e))):
+        elif any(r != 0 for r in ranks) and not (name in ("max", "min") and (self.text_pick(e) or self.number_pick(e))
+                                                 or name == "mod" and len(e.args) == 2 and self.each_element_ok(e)):
             self.refuse(f"{name}() of an array", e)
         if name in ("mod", "min", "max", "int", "sign", "modulo", "dim", "atan2", "atan") and any(self.types[id(a)].kind in ("logical",) for a in e.args):
             self.refuse(f"{name}() of a logical", e)
+
+    def each_element_ok(self, e):
+        """A function of single values (mod, modulo, iand ...) given arrays, all of one rank, and perhaps single values
+        beside them: it is worked out for each element."""
+        ts = [self.types.get(id(a)) for a in e.args]
+        if any(t is None or t.optional or isinstance(a, NamedArg) for t, a in zip(ts, e.args)) \
+                or any(self.is_optional_value(a) for a in e.args):
+            return False
+        return len({t.rank for t in ts if t.rank > 0}) == 1
 
     def number_pick(self, e):
         """max or min of two or more numbers where some are arrays (all of one rank), taken element by element."""
@@ -4279,10 +4289,12 @@ class Compiler:
             if vals[0].t.kind in ("int", "int32"):
                 return V(Type("logical"), self.tmp("bool", f"((void){vals[0].atom}, false)"))
             return V(Type("logical"), self.tmp("bool", f"{name}({vals[0].atom})"))
-        if name in BITFUNCS:
-            return self.bit_function(name, vals, line)
-        if name in ELEMENTAL2:
-            return self.elemental2(name, e, vals, line)
+        if name in BITFUNCS or name in ELEMENTAL2 or name == "mod" and len(vals) == 2:
+            one = (lambda vs: self.bit_function(name, vs, line)) if name in BITFUNCS else \
+                  (lambda vs: self.elemental2(name, e, vs, line)) if name in ELEMENTAL2 else (lambda vs: self.mod(e, vs, line))
+            if all(v.t.rank == 0 for v in vals):
+                return one(vals)
+            return self.each_element(name, e, vals, line, one)
         if name in ELEMENTAL1:
             v = vals[0]
             if v.t.rank == 0:
@@ -4313,25 +4325,6 @@ class Compiler:
             return self.products(name, vals[0], vals[1], line)
         kinds = [v.t.kind for v in vals]
         atoms = [v.atom for v in vals]
-        was = [1 if k in WHOLE else 0 for k in kinds]
-        if name == "mod" and len(atoms) == 2:
-            if kinds == ["int", "int"]:
-                return V(Type("int"), self.tmp("int64_t", f"rt_mod({atoms[0]}, {atoms[1]}, {line})"))
-            if kinds == ["int32", "int32"]:
-                return V(Type("int32"), self.tmp("int32_t", f"rt_mod32({atoms[0]}, {atoms[1]}, {line})"))
-            if all(k in WHOLE for k in kinds):             # (the kind of the result is the checker's: the wider, int8 and int16 their own)
-                a, b = (self.cast(atoms[i], kinds[i], "int") for i in (0, 1))
-                out = self.types[id(e)].kind
-                if out in SMALL:
-                    return V(Type(out), self.tmp(CSCALAR[out], f"(({CSCALAR[out]})rt_mod({a}, {b}, {line}))"))
-                if out == "int32":
-                    return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_mod({a}, {b}, {line}))"))
-                return V(Type("int"), self.tmp("int64_t", f"rt_mod({a}, {b}, {line})"))
-            a, b = (self.cast(atoms[i], kinds[i], "real") for i in (0, 1))
-            m = f"rt_fmod({a}, {b}, {was[0]}, {was[1]}, {line})"
-            if self.types[id(e)].kind == "real32":             # the remainder of two singles is a single (exactly)
-                return V(Type("real32"), self.tmp("float", f"rt_r32({m}, {line})"))
-            return V(Type("real"), self.tmp("double", m))
         if name in ("min", "max") and len(atoms) >= 2:
             kind = self.types[id(e)].kind
             op = '>' if name == 'max' else '<'
@@ -4365,6 +4358,66 @@ class Compiler:
                 return V(Type("int"), self.cast(atoms[0], kinds[0], "int"))
             return V(Type("int"), self.tmp("int64_t", f"rt_trunc_int({self.cast(atoms[0], kinds[0], 'real')}, {line})"))
         raise NotCompiled(f"the function '{name}' with {len(atoms)} arguments", line)
+
+    def mod(self, e, vals, line):
+        """mod(a, b) of two single values: the remainder with the sign of a."""
+        kinds = [v.t.kind for v in vals]
+        atoms = [v.atom for v in vals]
+        was = [1 if k in WHOLE else 0 for k in kinds]
+        if kinds == ["int", "int"]:
+            return V(Type("int"), self.tmp("int64_t", f"rt_mod({atoms[0]}, {atoms[1]}, {line})"))
+        if kinds == ["int32", "int32"]:
+            return V(Type("int32"), self.tmp("int32_t", f"rt_mod32({atoms[0]}, {atoms[1]}, {line})"))
+        if all(k in WHOLE for k in kinds):             # (the kind of the result is the checker's: the wider, int8 and int16 their own)
+            a, b = (self.cast(atoms[i], kinds[i], "int") for i in (0, 1))
+            out = self.types[id(e)].kind
+            if out in SMALL:
+                return V(Type(out), self.tmp(CSCALAR[out], f"(({CSCALAR[out]})rt_mod({a}, {b}, {line}))"))
+            if out == "int32":
+                return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_mod({a}, {b}, {line}))"))
+            return V(Type("int"), self.tmp("int64_t", f"rt_mod({a}, {b}, {line})"))
+        a, b = (self.cast(atoms[i], kinds[i], "real") for i in (0, 1))
+        m = f"rt_fmod({a}, {b}, {was[0]}, {was[1]}, {line})"
+        if self.types[id(e)].kind == "real32":             # the remainder of two singles is a single (exactly)
+            return V(Type("real32"), self.tmp("float", f"rt_r32({m}, {line})"))
+        return V(Type("real"), self.tmp("double", m))
+
+    def each_element(self, name, e, vals, line, one):
+        """`one` (a function of single values) for each element of the arrays among `vals`, a single value beside them
+        used for every element. The shapes are checked before any element is looked at; a message about the call
+        (division by zero, a result too large) names an array by its shape, as the interpreter does."""
+        arrays = [v for v in vals if v.t.rank > 0]
+        if len(arrays) > 1:
+            self.n += 1
+            n = self.n
+            self.emit(f"const int64_t *ps{n}[] = {{{', '.join(f'{v.atom}.shape' for v in arrays)}}};")
+            self.emit(f"const int pr{n}[] = {{{', '.join(f'{v.atom}.rank' for v in arrays)}}};")
+            self.emit(f"rt_common_shape({len(arrays)}, ps{n}, pr{n}, {line});")
+        t = self.types[id(e)]
+        res = self.array_like(arrays[0], t.kind)
+        k = self.loop_var()
+        named = name in ("mod", "modulo", "hypot")
+        if named:
+            parts = []
+            for i, v in enumerate(vals):
+                p = f"sa{k}_{i}"
+                if v.t.rank > 0:
+                    self.emit(f"char {p}[96]; rt_array_shown({p}, {v.atom}.shape, {v.atom}.rank);")
+                elif v.t.kind in WHOLE:
+                    self.emit(f'char {p}[48]; snprintf({p}, 48, "%lld", (long long)({v.atom}));')
+                else:
+                    self.emit(f"char {p}[48]; rt_shown((double)({v.atom}), 0, {p});")
+                parts.append(p)
+            self.emit(f'char sa{k}[256]; snprintf(sa{k}, 256, "{name}({", ".join(["%s"] * len(vals))})", {", ".join(parts)}); rt_args_shown = sa{k};')
+        self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {{")
+        self.depth += 1
+        r = one([V(Type(v.t.kind), self.elem(v, k)) if v.t.rank > 0 else v for v in vals])
+        self.emit(f"{res}.data[{k}] = {self.cast(r.atom, r.t.kind, t.kind)};")
+        self.depth -= 1
+        self.emit("}")
+        if named:
+            self.emit("rt_args_shown = NULL;")
+        return V(Type(t.kind, arrays[0].t.rank), res)
 
     def pick_number(self, op, atoms, kinds, kind, line):
         """The greatest (`op` is >) or least of the single numbers `atoms`, the first of equal ones, as a value of `kind`."""
