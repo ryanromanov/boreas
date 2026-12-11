@@ -2597,8 +2597,8 @@ class Compiler:
                     self.refuse("size() of anything but a whole array field", e)
                 self.skip.add(id(a))
         elif name in ("maxval", "minval", "sum", "product"):
-            if len(e.args) != 1 or ranks[0] < 1:
-                self.refuse(f"{name}() of anything but a whole array", e)
+            if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not self.literal_dim(e.args[1])):
+                self.refuse(f"{name}() of anything but a whole array (and a dimension written out as a whole number)", e)
         elif name in ("matmul", "dot_product"):
             ts = [self.types[id(a)] for a in e.args]
             ok = len(ts) == 2 and ts[0].kind == ts[1].kind and ts[0].kind in ("real", "real32", "int", "complex")
@@ -2642,6 +2642,11 @@ class Compiler:
                 return ko
         return None
 
+    @staticmethod
+    def literal_dim(x):
+        """A dimension written out as a whole number (one out of range is the interpreter's error when it is reached)."""
+        return isinstance(x, Num) and type(x.value) is int
+
     def check_loc_options(self, e, rest, ts, ranks):
         """The optional `dim` (a whole number written out: 0 for the whole array) and `back` (a logical) of maxloc, minloc, findloc."""
         if rest and not (isinstance(rest[0], Num) and type(rest[0].value) is int):
@@ -2673,8 +2678,9 @@ class Compiler:
             if len(e.args) != 3 or ts[2].kind != "logical" or self.merge_kind(e) is None:
                 self.refuse("merge() of values of different types", e)
         elif name in ("any", "all", "count"):
-            if len(e.args) != 1 or ranks[0] < 1 or ts[0].kind != "logical":
-                self.refuse(f"{name}() of anything but a whole array of logicals", e)
+            if len(e.args) not in (1, 2) or ranks[0] < 1 or ts[0].kind != "logical" \
+                    or (len(e.args) == 2 and not self.literal_dim(e.args[1])):
+                self.refuse(f"{name}() of anything but a whole array of logicals (and a dimension written out as a whole number)", e)
         elif name in ("maxloc", "minloc"):
             if not 1 <= len(e.args) <= 3 or not 1 <= ranks[0] <= MAX_RANK or ts[0].kind in ("logical", "string", "complex"):
                 self.refuse(f"{name}() of anything but an array of numbers", e)
@@ -3901,15 +3907,7 @@ class Compiler:
                       f"{res}.data[{j} + {i} * {a.atom}.shape[1]] = {src};")
             return V(Type(kind, 2), res)
         if name in ("any", "all", "count"):
-            k = self.loop_var()
-            if name == "count":
-                acc = self.tmp("int64_t", "0")
-                self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) if ({a.atom}.data[{k}]) {acc}++;")
-                return V(Type("int"), acc)
-            acc = self.tmp("bool", "false" if name == "any" else "true")
-            test = f"{a.atom}.data[{k}]" if name == "any" else f"!{a.atom}.data[{k}]"
-            self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) if ({test}) {{ {acc} = {'true' if name == 'any' else 'false'}; break; }}")
-            return V(Type("logical"), acc)
+            return self.reduction(name, e, vals, line)
         if name == "pack":
             mask, kind, k = vals[1], a.t.kind, self.loop_var()
             keep = f"{mask.atom}.data[{k}]" if mask.t.rank > 0 else mask.atom
@@ -4310,7 +4308,7 @@ class Compiler:
                 raise NotCompiled(f"size() with the dimension {d}", line)
             return V(Type("int"), self.tmp("int64_t", f"{a.atom}.shape[{d - 1}]"))
         if name in ("maxval", "minval", "sum", "product"):
-            return self.reduction(name, vals[0], line)
+            return self.reduction(name, e, vals, line)
         if name in ("matmul", "dot_product"):
             return self.products(name, vals[0], vals[1], line)
         kinds = [v.t.kind for v in vals]
@@ -4382,35 +4380,85 @@ class Compiler:
             self.emit(f"if ({x} {op} {best}) {best} = {x};")
         return best
 
-    def reduction(self, name, a, line):
+    def reduction(self, name, e, vals, line):
+        """sum, product, maxval, minval, count, any and all of a whole array, or with a dimension (written out as a whole
+        number) one answer for each line along it, the lines in the order the interpreter takes them."""
+        a = vals[0]
+        out = "int" if name == "count" else "logical" if name in ("any", "all") else a.t.kind
+        if len(e.args) == 1:
+            return V(Type(out), self.reduce_line(name, a, f"{a.atom}.n", "1", "0", line))
+        return self.along(a, e.args[1].value, out, name, line, lambda count, step, base: self.reduce_line(name, a, count, step, base, line))
+
+    def along(self, a, dim, out, name, line, one):
+        """`one(count, step, base)` (a C expression) for each line of `a` along `dim`: the elements `base + j * step` for j
+        below `count`. A vector gives one value; a bigger array gives an array without that dimension, the first of the
+        other dimensions varying fastest."""
+        r = a.t.rank
+        if not 1 <= dim <= r:
+            self.emit(f'rt_fail({line}, "{name}(): dimension must be 1..{r}");')
+            return V(Type(out), self.tmp(CSCALAR[out], "0")) if r == 1 else V(Type(out, r - 1), self.tmp_array(out, r - 1))
+        count = f"{a.atom}.shape[{dim - 1}]"
+        step = "1" if dim == 1 else "(" + " * ".join(f"{a.atom}.shape[{d}]" for d in range(dim - 1)) + ")"
+        if r == 1:
+            return V(Type(out), one(count, "1", "0"))
+        others = [d for d in range(r) if d != dim - 1]
+        shape = [f"{a.atom}.shape[{d}]" for d in others] + ["1"] * (3 - len(others))
+        res = self.tmp_array(out, r - 1)
+        self.emit(f"rt_alloc_{out}(&{res}, {r - 1}, {shape[0]}, {shape[1]}, {shape[2]}, {line});")
+        o = self.loop_var()
+        rest, base = self.tmp("int64_t", "0"), self.tmp("int64_t", "0")
+        self.emit(f"for (int64_t {o} = 0; {o} < {res}.n; {o}++) {{")
+        self.depth += 1
+        self.emit(f"{rest} = {o}; {base} = 0;")
+        stride = "1"
+        for d in range(r):
+            if d != dim - 1:
+                self.emit(f"{base} += ({rest} % {a.atom}.shape[{d}]) * ({stride}); {rest} /= {a.atom}.shape[{d}];")
+            stride = f"{stride} * {a.atom}.shape[{d}]"
+        self.emit(f"{res}.data[{o}] = {one(count, step, base)};")
+        self.depth -= 1
+        self.emit("}")
+        return V(Type(out, r - 1), res)
+
+    def reduce_line(self, name, a, count, step, base, line):
+        """One reduction of the elements `base + k * step` of `a`, k below `count`, as a C expression."""
         kind = a.t.kind
         k = self.loop_var()
+        x = self.elem(a, f"({base} + {k} * {step})")
+        if name == "count":
+            acc = self.tmp("int64_t", "0")
+            self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) if ({x}) {acc}++;")
+            return acc
+        if name in ("any", "all"):
+            acc = self.tmp("bool", "false" if name == "any" else "true")
+            test = x if name == "any" else f"!{x}"
+            self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) if ({test}) {{ {acc} = {'true' if name == 'any' else 'false'}; break; }}")
+            return acc
         ct = CSCALAR[kind]
-        x = self.elem(a, k)
         if name in ("maxval", "minval"):
-            self.emit(f'if ({a.atom}.n == 0) rt_fail({line}, "{name}(): the array is empty");')
-            best = self.tmp(ct, f"{a.atom}.data[0]")
-            self.emit(f"for (int64_t {k} = 1; {k} < {a.atom}.n; {k}++) if ({x} {'>' if name == 'maxval' else '<'} {best}) {best} = {x};")
-            return V(Type(kind), best)
+            self.emit(f'if ({count} == 0) rt_fail({line}, "{name}(): the array is empty");')
+            best = self.tmp(ct, self.elem(a, base))
+            self.emit(f"for (int64_t {k} = 1; {k} < {count}; {k}++) if ({x} {'>' if name == 'maxval' else '<'} {best}) {best} = {x};")
+            return best
         if kind == "complex":                              # added or multiplied one at a time from the left, from 0 or 1 as Python does
             acc = self.tmp("rt_cx", "rt_cx_mk(1.0, 0.0)" if name == "product" else "rt_cx_mk(0.0, 0.0)")
-            self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {acc} = {'rt_cx_mul' if name == 'product' else 'rt_cx_add'}({acc}, {x});")
-            return V(Type(kind), acc)
+            self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {acc} = {'rt_cx_mul' if name == 'product' else 'rt_cx_add'}({acc}, {x});")
+            return acc
         if kind in ("real", "real32"):                      # plain multiplication or addition, one at a time from the left
             op = '*' if name == 'product' else '+'
             if kind == "real32":                             # every step rounded to single, as in Fortran
                 acc = self.tmp("float", "1.0f" if name == "product" else "0.0f")
-                self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {acc} = rt_r32((double){acc} {op} (double){x}, {line});")
-                return V(Type(kind), acc)
+                self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {acc} = rt_r32((double){acc} {op} (double){x}, {line});")
+                return acc
             acc = self.tmp("double", "1.0" if name == "product" else "0.0")
-            self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {acc} = {acc} {op} {x};")
-            return V(Type(kind), acc)
+            self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {acc} = {acc} {op} {x};")
+            return acc
         wide = self.tmp("rt_i128", "1" if name == "product" else "0")   # exact, then checked once, like the interpreter
         op = "*" if name == "product" else "+"
-        self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {wide} = {wide} {op} (rt_i128){x};")
+        self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {wide} = {wide} {op} (rt_i128){x};")
         limit = "INT64_MIN, INT64_MAX" if kind == "int" else "INT32_MIN, INT32_MAX"
         self.emit(f'rt_check_range({wide}, {limit}, "{name}", {1 if kind == "int" else 32}, {line});')
-        return V(Type(kind), self.tmp(ct, f"({ct}){wide}"))
+        return self.tmp(ct, f"({ct}){wide}")
 
     def products(self, name, a, b, line):
         """dot_product and matmul of two real arrays (added one at a time from the left, as the interpreter does) or of two
