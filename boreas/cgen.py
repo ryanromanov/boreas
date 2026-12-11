@@ -1343,8 +1343,16 @@ class Compiler:
                 self.refuse("a value that is not text or an array of texts stored in an array of texts", s)
         elif tt is not None and tt.kind == "string" and not tt.optional and not self.is_optional_value(s.value):
             vt = self.types.get(id(s.value))
-            if isinstance(root, Apply):
-                self.refuse("an assignment to part of a text", s)
+            if isinstance(root, Apply):                                  # s[i] = "x", s[lo:hi] = "..."
+                a = root.args[0] if len(root.args) == 1 else None
+                if a is None or isinstance(a, NamedArg):
+                    self.refuse("an assignment to a part of a text written any other way than s[i] or s[lo:hi]", s)
+                if root.name in self.out_param_names(f):          # (it may have no value yet)
+                    self.refuse("an assignment to part of a text that is an out parameter", s)
+                for x in ([a.lo, a.hi] if isinstance(a, Slice) else [a]):
+                    xt = self.types.get(id(x)) if x is not None else None
+                    if x is not None and (xt is None or xt.rank != 0 or xt.kind not in ("int", "int32")):
+                        self.refuse("a text index that is not a whole number", s)
             if vt is None or vt.kind != "string" or vt.rank != 0:
                 self.refuse("a value that is not text stored in a text", s)
 
@@ -2248,7 +2256,7 @@ class Compiler:
                         self.refuse("a subscript that is not a whole number", e)
                 elif rt is not None and rt.kind == "string":                  # s[i] or s[lo:hi] of a text variable
                     a = e.args[0] if len(e.args) == 1 else None
-                    if a is None or (isinstance(a, Slice) and a.step is not None):
+                    if a is None or isinstance(a, NamedArg):            # (a step is the interpreter's error, made when it runs)
                         self.refuse("a part of a text written any other way than s[i] or s[lo:hi]", e)
                     for x in ([a.lo, a.hi] if isinstance(a, Slice) else [a]):
                         xt = self.types.get(id(x)) if x is not None else None
@@ -3648,6 +3656,9 @@ class Compiler:
         line = self.line
         base = self.vars[e.name][1]
         a = e.args[0]
+        if isinstance(a, Slice) and a.step is not None:
+            self.emit(f'rt_fail({line}, "a substring has no step; write {e.name}[lo:hi]");')
+            return V(Type("string"), "RT_LIT(\"\")")
         if not isinstance(a, Slice):
             i = self.scalar(a, "int")
             return V(Type("string"), self.tmp_str(f"rt_str_char({base}, {i}, {line})"))
@@ -4816,6 +4827,24 @@ class Compiler:
     def st_assign(self, s):
         line = self.line
         target = s.target
+        if isinstance(target, Apply) and target.bracket and not target.chain and target.name in self.vars \
+                and self.vars[target.name][0].kind == "string" and self.vars[target.name][0].rank == 0:   # s[i] = "x"
+            base = self.vars[target.name][1]
+            a = target.args[0]
+            if isinstance(a, Slice) and a.step is not None:
+                self.emit(f'rt_fail({line}, "a substring has no step; write {target.name}[lo:hi]");')
+                return
+            if isinstance(a, Slice):
+                lo = self.tmp("int64_t", self.scalar(a.lo, "int") if a.lo is not None else "INT64_C(1)")
+                hi = self.tmp("int64_t", self.scalar(a.hi, "int") if a.hi is not None else f"{base}.n")
+                self.emit(f'rt_str_place({base}, {lo}, {hi}, "{target.name}", {line});')
+            else:
+                lo = hi = self.tmp("int64_t", self.scalar(a, "int"))
+                self.emit(f'if ({lo} < 1 || {lo} > {base}.n) rt_fail({line}, "index %lld out of bounds 1..%lld", '
+                          f'(long long){lo}, (long long){base}.n);')
+            v = self.scalar(s.value, "string")
+            self.emit(f'rt_str_put(&{base}, {lo}, {hi}, {v}, "{target.name}", {line});')
+            return
         if isinstance(target, FieldAccess) and self.map_sub_type(target) is not None:      # r.m[key] = value
             t, m, _ = self.map_of(target)
             val = self.store_cell(s.value, t)

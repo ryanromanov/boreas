@@ -1730,6 +1730,18 @@ static rt_str rt_str_part(rt_str s, int64_t lo, int64_t hi, const char *name, in
     return rt_str_new(rt_cs(s) + lo - 1, hi - lo + 1, line);
 }
 
+/* s[lo:hi] = v: the bounds are checked before the value is worked out, then the value must have the part's length */
+static void rt_str_place(rt_str s, int64_t lo, int64_t hi, const char *name, int line) {
+    if (lo < 1 || hi > s.n || lo > hi + 1)
+        rt_fail(line, "substring %s[%lld:%lld] is outside the string (length %lld)", name, (long long)lo, (long long)hi, (long long)s.n);
+}
+static void rt_str_put(rt_str *s, int64_t lo, int64_t hi, rt_str v, const char *name, int line) {
+    if (v.n != hi - lo + 1)
+        rt_fail(line, "%s[%lld:%lld] holds %lld character%s; got \"%.*s\"", name, (long long)lo, (long long)hi,
+                (long long)(hi - lo + 1), hi - lo ? "s" : "", (int)v.n, rt_cs(v));
+    if (v.n > 0) memmove(s->p + lo - 1, v.p, (size_t)v.n);
+}
+
 /* ---- files: a file value is a pointer to a handle that everything holding that file shares (NULL: never opened) ------- */
 typedef struct { char *name; int mode; FILE *fh; } rt_file_s;           /* mode: 1 read, 2 write, 3 append */
 typedef rt_file_s *rt_file;
