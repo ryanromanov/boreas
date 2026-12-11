@@ -1894,5 +1894,29 @@ class SectionInoutTests(unittest.TestCase):
                 same_as_interpreter(self, source)
 
 
+TEXT_ARRAY_FUNCTION_CASES = {
+    'maxloc minloc': 'program t\n  string[5] :: w = ["pear", "apple", "fig", "apple", "Zed"]\n  string :: k = "apple"\n  println(maxloc(w), minloc(w), maxloc(w, 1, true), minloc(w, 1, true))\nend program t\n',
+    'findloc': 'program t\n  string[5] :: w = ["pear", "apple", "fig", "apple", "Zed"]\n  string :: k = "apple"\n  println(findloc(w, k), findloc(w, k, 1, true), findloc(w, "kiwi"), findloc(w, "fig", 1))\nend program t\n',
+    'cshift': 'program t\n  string[5] :: w = ["pear", "apple", "fig", "apple", "Zed"]\n  string :: k = "apple"\n  println(cshift(w, 2), cshift(w, -1), cshift(w, 7))\n  w = cshift(w, 1)\n  println(w)\nend program t\n',
+    'empty': 'program t\n  allocatable string[] :: e\n  allocate e[0]\n  println(findloc(e, "a"))\n  println(maxloc(e))\nend program t\n',
+    'dim bad': 'program t\n  string[5] :: w = ["pear", "apple", "fig", "apple", "Zed"]\n  string :: k = "apple"\n  println(maxloc(w, 2))\nend program t\n',
+    'split': 'program t\n  allocatable string[] :: parts\n  parts = split("c b a b", " ")\n  println(minloc(parts), findloc(parts, "b", 1, true), cshift(parts, 1))\nend program t\n',
+    'prefix': 'program t\n  println(maxloc(["ab", "abc", "a"]), minloc(["ab", "abc", "a", ""]), findloc(["x", "x "], "x "))\nend program t\n',
+    'cshift dim': 'program t\n  string[5] :: w = ["pear", "apple", "fig", "apple", "Zed"]\n  string :: k = "apple"\n  println(cshift(w, 1, 2))\nend program t\n',
+    'corpus 103b635ecdcb': 'program t\n  println(findloc([4, 9, 9], 9), findloc([4, 9, 9], 5), findloc(["a", "b"], "b"))\nend program t\n',
+    'corpus 916547793465': 'program t\n  println(maxloc(["b", "c", "a"]), minloc(["b", "c", "a"], 1))\nend program t\n',
+    'corpus c221c3a70a66': 'program t\n  println(cshift(["a", "b", "c"], 1))\nend program t\n',
+}
+
+
+class TextArrayFunctionTests(unittest.TestCase):
+    """maxloc, minloc, findloc and cshift of an array of texts: texts compared in the order of their characters, as the
+    interpreter compares them, and every text shifted a copy."""
+    def test_loc_functions_and_cshift_of_texts_match_the_interpreter(self):
+        for name, source in TEXT_ARRAY_FUNCTION_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
 if __name__ == "__main__":
     unittest.main()

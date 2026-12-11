@@ -2320,9 +2320,11 @@ class Compiler:
                     if e.name in ("max", "min", "merge") and self.text_pick(e):
                         continue
                     if at is not None and at.kind == "string" and at.rank > 0:
-                        if e.name not in ("size", "allocated", "join"):
+                        if e.name not in ("size", "allocated", "join", "maxloc", "minloc", "findloc", "cshift"):
                             self.refuse(f"an array of texts as an argument of '{e.name}'", e)
                         continue
+                    if e.name == "findloc" and at is not None and at.kind == "string" and at.rank == 0 and not at.optional:
+                        continue                                    # (the text to look for in an array of texts)
                     if at is not None and (isrec(at) or (at.kind == "string" and e.name not in STRFUNCS | FORMATFUNCS | COLLFUNCS | SYSTEM | TEXTARR | FILEFUNCS | MORETEXT)):
                         self.refuse(f"{'a record' if at.kind == 'record' else 'text'} as an argument of '{e.name}'", e)
                 if any(isinstance(a, NamedArg) for a in e.args):
@@ -2727,8 +2729,8 @@ class Compiler:
                     or (len(e.args) == 2 and not self.literal_dim(e.args[1])):
                 self.refuse(f"{name}() of anything but a whole array of logicals (and a dimension written out as a whole number)", e)
         elif name in ("maxloc", "minloc"):
-            if not 1 <= len(e.args) <= 3 or not 1 <= ranks[0] <= MAX_RANK or ts[0].kind in ("logical", "string", "complex"):
-                self.refuse(f"{name}() of anything but an array of numbers", e)
+            if not 1 <= len(e.args) <= 3 or not 1 <= ranks[0] <= MAX_RANK or ts[0].kind in ("logical", "complex"):
+                self.refuse(f"{name}() of anything but an array of numbers or texts", e)
             self.check_loc_options(e, e.args[1:], ts[1:], ranks)
         elif name == "pack":
             if len(e.args) != 2 or not 1 <= ranks[0] <= MAX_RANK or ts[0].kind == "string" or ts[1].kind != "logical" \
@@ -2740,7 +2742,7 @@ class Compiler:
                 self.refuse("spread() of anything but a value or array, a dimension and a number of copies", e)
         elif name == "findloc":
             same = lambda k: "i" if k in ("int", "int32") else "r" if k in ("real", "real32") else k
-            if not 2 <= len(e.args) <= 4 or not 1 <= ranks[0] <= MAX_RANK or ranks[1] != 0 or ts[0].kind == "string" \
+            if not 2 <= len(e.args) <= 4 or not 1 <= ranks[0] <= MAX_RANK or ranks[1] != 0 or ts[1].optional \
                     or same(ts[0].kind) != same(ts[1].kind):
                 self.refuse("findloc() of anything but an array and one value of the same sort", e)
             self.check_loc_options(e, e.args[2:], ts[2:], ranks)
@@ -4054,7 +4056,10 @@ class Compiler:
             stride = "1" if dim == 1 else f"{a.atom}.shape[0]"
             k = self.loop_var()
             src = self.elem(V(a.t, a.atom, a.src), f"rt_cshift_source({k}, {shift}, {n}, {stride})")
-            self.emit(f"if ({n} > 0) for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {src};")
+            if kind == "string":                                            # every text copied
+                self.emit(f"if ({n} > 0) for (int64_t {k} = 0; {k} < {res}.n; {k}++) rt_str_set(&{res}.data[{k}], {src}, {line});")
+            else:
+                self.emit(f"if ({n} > 0) for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {src};")
             return V(Type(kind, a.t.rank), res)
         raise NotCompiled(f"{name}()", line)
 
@@ -4099,6 +4104,9 @@ class Compiler:
             elif a.t.kind == "logical":
                 want = vals[1].atom
                 same = lambda idx: f"({self.elem(a, idx)} == {want})"
+            elif a.t.kind == "string":
+                want = vals[1].atom
+                same = lambda idx: f"(rt_str_cmp({self.elem(a, idx)}, {want}) == 0)"
             else:
                 want = self.cast(vals[1].atom, vals[1].t.kind, "real")
                 same = lambda idx: f"((double){self.elem(a, idx)} == {want})"
@@ -4118,7 +4126,11 @@ class Compiler:
                 best = f"({base} + {out} * {step})"
                 x = f"({base} + {j} * {step})"
                 self.emit(f"{out} = 0;")
-                self.emit(f"for (int64_t {j} = 1; {j} < {count}; {j}++) if ({self.elem(a, x)} {op} {self.elem(a, best)} || ({back} && {self.elem(a, x)} == {self.elem(a, best)})) {out} = {j};")
+                if a.t.kind == "string":                            # texts in the order of their characters
+                    c = f"rt_str_cmp({self.elem(a, x)}, {self.elem(a, best)})"
+                    self.emit(f"for (int64_t {j} = 1; {j} < {count}; {j}++) if ({c} {op} 0 || ({back} && {c} == 0)) {out} = {j};")
+                else:
+                    self.emit(f"for (int64_t {j} = 1; {j} < {count}; {j}++) if ({self.elem(a, x)} {op} {self.elem(a, best)} || ({back} && {self.elem(a, x)} == {self.elem(a, best)})) {out} = {j};")
                 self.emit(f"{out} += 1;")
         if dim == 0:
             best = self.tmp("int64_t", "0")
