@@ -632,6 +632,13 @@ static void rt_common_shape(int n, const int64_t *const *shape, const int *rank,
     rt_shape_text(x, shape[low], rank[low]); rt_shape_text(y, shape[next], rank[next]);
     rt_fail(line, "array shape mismatch: %s vs %s", x, y);
 }
+static bool rt_picks_meet(int64_t lo1, int64_t st1, int64_t n1, int64_t lo2, int64_t st2, int64_t n2) {   /* do two runs of indexes share one */
+    for (int64_t j = 0; j < n1; j++) {
+        int64_t d = lo1 + j * st1 - lo2;
+        if (d % st2 == 0 && d / st2 >= 0 && d / st2 < n2) return true;
+    }
+    return false;
+}
 static void rt_elem_shapes(const char *name, const int64_t *a, int ra, const int64_t *b, int rb, int line) {
     int same = ra == rb;
     for (int d = 0; same && d < ra; d++) same = a[d] == b[d];

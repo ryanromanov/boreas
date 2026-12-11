@@ -1710,14 +1710,15 @@ class Compiler:
                     (isinstance(a, Apply) and a.bracket and a.name in self.vtypes and self.vtypes[a.name].kind in COLLECTIONS)
                     or self.map_sub_type(a) is not None) and not (intent == "inout" and self.is_coll_var(a)):
                 self.check_entry_arg(a, typ, intent, s)
-            if intent in ("out", "inout") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args):
+            if intent in ("out", "inout") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) \
+                    and not (intent == "inout" and self.section_arg_ok(a, pk)):
                 self.refuse(f"a section of '{a.name}' passed as {intent}", s)
         for (typ, pname, intent), root in zip(f.params, roots):
             if intent in ("out", "inout") and (root in fixed or (root is not None and root not in self.locals_of_body and self.scope is not None
                                                                   and root in self.scope.consts and self.scope.consts[root][3] == "const")):
                 self.refuse(f"the constant or parameter '{root}' passed as {intent}", s)
             if intent in ("out", "inout") and root is not None and roots.count(root) > 1 and not self.entries_of_one_map(args, root, f.params) \
-                    and not self.places_of_one_variable(args, root, f.params):
+                    and not self.places_of_one_variable(args, root, f.params) and not self.sections_of_one_variable(args, root, f.params):
                 self.refuse(f"'{root}' passed as {intent} and as another argument of the same call", s)
 
     def entry_arg(self, a):
@@ -1768,6 +1769,23 @@ class Compiler:
             return a.name
         d = self.dotted(a.base) if isinstance(a, FieldAccess) else None
         return None if d is None else f"{d}.{a.field}"
+
+    def section_arg_ok(self, a, pt):
+        """`@a[1:9:2]`, `@m[2, :]` for an inout array parameter: a section of a local array or parameter of numbers or logicals,
+        of the parameter's kind and rank. It goes in as a copy and is written back after the call, as the interpreter does."""
+        t = self.vtypes.get(a.name)
+        params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
+        if t is None or t.rank == 0 or t.optional or t.kind not in KINDS or a.chain is not None or not a.bracket \
+                or len(a.args) != t.rank or any(isinstance(x, NamedArg) for x in a.args) \
+                or (a.name not in self.locals_of_body and a.name not in params):
+            return False
+        return pt is not None and pt.kind == t.kind and not pt.optional and pt.rank == sum(isinstance(x, Slice) for x in a.args)
+
+    def sections_of_one_variable(self, args, root, params):
+        """Are all the arguments of a call that start at `root` sections of it passed as inout? Whether two of them share an element
+        is settled when the call runs, from the subscripts."""
+        return all(isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) and intent == "inout"
+                   for a, (_, _, intent) in zip(args, params) if self.root_name(a) == root)
 
     def places_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` single out or inout places inside it: elements of an array, fields, elements of an
@@ -3345,8 +3363,10 @@ class Compiler:
             self.emit("}")
 
     def section(self, e):
+        return self.section_from(e, self.section_plan(e))
+
+    def section_from(self, e, plan):
         t = self.vars[e.name][0]
-        plan = self.section_plan(e)
         slices = [p for p in plan if p[0] == "s"]
         res = self.tmp_array(t.kind, len(slices))
         counts = [p[3] for p in slices] + ["1"] * (3 - len(slices))
@@ -3380,6 +3400,7 @@ class Compiler:
         entries = []                                         # the arguments that are entries of a map: (node, position, map type, key, intent)
         places = [None] * len(args)                          # the address of each out or inout single value passed by address
         in_place = []                                        # arrays in a map and elements of them, worked on where they are: (position, node, entry, element address)
+        sections = []                                        # sections passed as inout: (position, node, plan)
         for n, (a, (typ, pname, intent)) in enumerate(zip(args, f.params)):
             pt = self.param_type(typ)
             if pt.kind == "proc":                            # the function's address with its name (or the parameter passed on)
@@ -3396,6 +3417,17 @@ class Compiler:
             if info is not None and info[1] == "array":                   # an array in a map: the callee works on it where it is
                 out.append(self.map_read(a).atom)
                 in_place.append((n, a, self.last_entry, None))
+                continue
+            if intent == "inout" and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args):    # a section: a copy, written back
+                plan = self.section_plan(a)
+                v = self.section_from(a, plan)
+                out.append(v.atom)
+                sections.append((n, a, plan))
+                arr = self.vars[a.name][1]
+                start = len(self.lines)
+                self.section_loops(a, plan, lambda pos, k: self.emit(f"{arr}.data[{pos}] = {v.atom}.data[{k}];"))
+                self.after_call += [line.strip() for line in self.lines[start:]]
+                del self.lines[start:]
                 continue
             if intent in ("inout", "out") and pt.rank == 0:
                 if isinstance(a, Var) and a.name in self.outs and intent == "inout":     # an unassigned out parameter is read
@@ -3520,6 +3552,12 @@ class Compiler:
                 if m_ != n and self.map_id(a) == self.map_id(b):
                     same = f"{el} == {el2}" if el is not None and el2 is not None else f"{ent} == {ent2}"
                     checks.append((n, f'if ({same}) rt_fail({self.line}, "\'{shown}\' {alias % f.params[n][2]}"{extra});'))
+        for n, a, plan in sections:                                   # two sections of one array that share an element
+            for m_, b, plan2 in sections:
+                if m_ != n and a.name == b.name:
+                    pick = lambda p: (p[1], "INT64_C(1)", "INT64_C(1)") if p[0] == "i" else p[1:]
+                    meet = " && ".join(f"rt_picks_meet({', '.join(pick(p))}, {', '.join(pick(q))})" for p, q in zip(plan, plan2))
+                    checks.append((n, f'if ({meet}) rt_fail({self.line}, "\'{a.name}\' {alias % "inout"}");'))
         for _, c in sorted(checks, key=lambda c: c[0]):
             self.emit(c)
         return out
