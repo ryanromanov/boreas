@@ -885,15 +885,31 @@ class Compiler:
         return NOT_LITERAL
 
     def check_type_subject(self, subject, node):
-        """What a select type or `is` looks at: an interface variable, parameter or element (not a computed value, whose
-        temporary a jump out of the statement would leave behind)."""
+        """What a select type or `is` looks at: an interface or record variable, parameter or element (not a computed value,
+        whose temporary a jump out of the statement would leave behind). A record's case is known here; a variable that is
+        neither (a number, a text, an array) is the interpreter's error when the program gets there."""
         t = self.types.get(id(subject))
-        if t is None or t.kind != "interface" or t.rank != 0:
-            self.refuse("a select type or `is` on anything but an interface value", node)
+        if t is not None and self.not_a_record(t) and isinstance(subject, Var):
+            if isinstance(node, IsType) and node.var:
+                self.refuse("an `is ... as` on a value that is not a record", node)
+            if subject.name in self.out_param_names(self.cur_fn):          # (unassigned, it is another message)
+                self.refuse("a select type or `is` on an out parameter that is not a record", node)
+            return
+        if t is None or t.kind not in ("interface", "record") or t.rank != 0 or t.optional:
+            self.refuse("a select type or `is` on anything but an interface or record value", node)
         place = isinstance(subject, Var) or self.record_element(subject) or (
             isinstance(subject, FieldAccess) and not self.is_method_call(subject) and self.field_source(subject, node) is not None)
         if not place:
             self.refuse("a select type or `is` on a computed value", node)
+
+    @staticmethod
+    def not_a_record(t):
+        """The name the interpreter gives a value of the type `t` that select type and `is` cannot look at, or None."""
+        if t.optional:
+            return None
+        if t.rank > 0:
+            return "array" if t.kind in (*KINDS, "string", "complex") else None
+        return t.kind if t.kind in (*KINDS, "string", "complex") else None
 
     def check_type_name(self, name, node):
         if name not in self.records and name not in self.ifaces:
@@ -5303,6 +5319,17 @@ class Compiler:
     def type_test(self, e):
         """`x is circle as c`: whether `x` holds that record (or one that fits that interface); if so, `c` is made."""
         sub = self.value(e.subject)
+        if sub.t.kind not in ("interface", "record"):
+            self.emit(f'rt_fail({getattr(e, "line", None) or self.line}, "\'is\' needs a record or interface value, got {self.not_a_record(sub.t)}");')
+            return self.tmp("bool", "false")
+        if sub.t.kind == "record":
+            rn = sub.t.name
+            holds = rn == e.type or e.type in self.ifaces and not conformance(self.records[rn], self.ifaces[e.type])
+            res = self.tmp("bool", "true" if holds else "false")
+            if e.var and holds:
+                name, t = self.tvars[id(e)]
+                self.store(name, self.convert(sub, t), t.name)
+            return res
         sv = self.tmp(f"r_{sub.t.name}", sub.atom)
         tags = self.tags_of(sub.t.name, e.type)
         holds = " || ".join(f"{sv}.tag == {t}" for t in tags) or "false"
@@ -5318,6 +5345,27 @@ class Compiler:
 
     def st_selecttype(self, s):
         sub = self.value(s.subject)
+        if sub.t.kind not in ("interface", "record"):
+            self.emit(f'rt_fail({self.line}, "select type needs a record or interface value, got {self.not_a_record(sub.t)}");')
+            return
+        if sub.t.kind == "record":                   # the case is known: the record's own, else the first interface it fits
+            rn = sub.t.name
+            c = next((c for c in s.cases if c.values == rn), None) or next(
+                (c for c in s.cases if c.values in self.ifaces and not conformance(self.records[rn], self.ifaces[c.values])), None) \
+                or next(c for c in s.cases if c.values is None)
+            self.n += 1
+            label = f"brk{self.n}"
+            self.selects.append(label)
+            self.emit("{")
+            self.depth += 1
+            name, t = self.tvars[id(c)]
+            self.store(name, self.convert(sub, t), t.name)
+            self.with_copy(c, s.var, c.body)
+            self.depth -= 1
+            self.emit("}")
+            self.selects.pop()
+            self.emit(f"{label}: ;")
+            return
         iname = sub.t.name
         sv = self.tmp(f"r_{iname}", sub.atom)
         chosen = {}                                  # tag -> the case that runs: a record's own case, then the first interface it fits
@@ -5600,9 +5648,11 @@ class Compiler:
         for n in walk(body):
             if isinstance(n, SelectType):
                 subject = self.types[id(n.subject)]
+                if subject.kind not in ("interface", "record"):         # (the program stops there: no case runs)
+                    continue
                 for c in n.cases:
                     if c.values is None:
-                        t = Type("interface", 0, False, subject.name)
+                        t = Type(subject.kind, 0, False, subject.name)
                     else:
                         t = Type("interface" if c.values in self.ifaces else "record", 0, False, c.values)
                     self.new_copy(c, t)
