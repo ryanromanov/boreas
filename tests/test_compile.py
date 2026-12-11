@@ -1098,8 +1098,8 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  real32 :: x = 1.0\n  int :: n = 2\n  println(n ** x)"), "a real32 power whose base is not a real32")
         self.refused(prog("  string[2, 2] :: s\n  println(1)"), "the declaration of 's'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
-        self.refused(prog("  string :: s = \"abc\"\n  println(s[1:3:2])"), "a part of a text")
-        self.refused(prog("  string :: s = \"abc\"\n  s[1] = \"x\"\n  println(s)"), "part of a text")
+        self.refused("subroutine s(out string :: x)\n  @x[1] = \"a\"\nend subroutine\n\n" + prog("  string :: w = \"abc\"\n  call s(@w)"),
+                     "an assignment to part of a text that is an out parameter")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\n  f :: x = 3\nend program\n", "a value that is not a f")
         self.refused(SELECT_DEFS + "program t\n  figure :: f = circle()\n  select type f as p\n    case circle\n      p = circle()\n    case default\n  end select\nend program\n", "an assignment to 'p'")
         self.refused(SELECT_DEFS + "program t\n  select type describe(circle()) as p\n    case default\n  end select\nend program\n", "anything but an interface value")
@@ -1391,6 +1391,158 @@ class OutRecordFieldTests(unittest.TestCase):
         for name, body in OUT_RECORD_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, OUT_RECORD_DEFS + body)
+
+
+TEXT_PART_DEFS = """function loud(string :: x) -> string
+  println("evaluated " + x)
+  return x
+end function
+
+subroutine cap(inout string :: s, int :: k)
+  @s[k] = "Z"
+  @s[k:k] = loud("Y")
+end subroutine
+
+"""
+
+# s[i] = "x" and s[lo:hi] = "..." (the bounds are checked before the value is worked out, and its length after)
+TEXT_PART_CASES = {
+    'index out first': """program t
+  string :: s = "abc"
+  s[9] = loud("x")
+end program t
+""",
+    'index zero': """program t
+  string :: s = "abc"
+  s[0] = "x"
+end program t
+""",
+    'slice outside first': """program t
+  string :: s = "abc"
+  s[2:5] = loud("xyzw")
+end program t
+""",
+    'lo past hi+1': """program t
+  string :: s = "abc"
+  s[3:1] = ""
+end program t
+""",
+    'empty part': """program t
+  string :: s = "abc"
+  s[3:2] = ""
+  s[4:3] = ""
+  s[1:0] = ""
+  println(s)
+end program t
+""",
+    'empty part wrong': """program t
+  string :: s = "abc"
+  s[2:1] = "q"
+end program t
+""",
+    'open ends': """program t
+  string :: s = "abcdef"
+  s[:2] = "XY"
+  s[5:] = "UV"
+  println(s)
+  s[:] = "123456"
+  println(s)
+  s[:] = s
+  println(s)
+  s[2:3] = s[5:6]
+  println(s)
+end program t
+""",
+    'empty string': """program t
+  string :: s = ""
+  s[:] = ""
+  println("[" + s + "]")
+  s[1] = "x"
+end program t
+""",
+    'int32 index and loop': """program t
+  string :: s = "hello world"
+  int32 :: i
+  do i = 1, 11, 2
+    s[i] = "_"
+  end do
+  println(s)
+end program t
+""",
+    'inout with side effect': """program t
+  string :: w = "abcd"
+  call cap(@w, 2)
+  println(w)
+  call cap(@w, 7)
+end program t
+""",
+    'length with loud': """program t
+  string :: s = "abc"
+  s[1:2] = loud("x")
+end program t
+""",
+    'in function local': """function shout(string :: x) -> string
+  string :: y
+  y = x
+  y[1] = "!"
+  return y
+end function
+program t
+  println(shout("hey"), shout("a"))
+  println(shout(""))
+end program t
+""",
+    'step read in expr': """program t
+  string :: s = "abcdef"
+  println(loud("a") + s[1:5:2])
+end program t
+""",
+    'step assign': """program t
+  string :: s = "abcdef"
+  s[1:5:2] = loud("abc")
+end program t
+""",
+    'step after ok': """program t
+  string :: s = "abcdef"
+  s[1] = "z"
+  println(s)
+  println(s[::1])
+end program t
+""",
+}
+
+TEXT_PART_MODULE = """module keep
+  public string :: g = "abc"
+
+  public function f(string :: x) -> string
+    return x
+  end function
+end module
+
+subroutine poke()
+  use keep: g
+  @g[2:3] = "QQ"
+end subroutine
+
+program t
+  use keep: g, f
+  @g[1] = f("x")
+  call poke()
+  println(g)
+end program
+"""
+
+
+class TextPartTests(unittest.TestCase):
+    """Assigning to part of a text, as the interpreter does it: the target's bounds first, then the value, which must have
+    the part's length; a step (`s[1:5:2]`) is the interpreter's error when it is reached."""
+    def test_parts_of_texts_match_the_interpreter(self):
+        for name, body in TEXT_PART_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, TEXT_PART_DEFS + body)
+
+    def test_part_of_a_module_text_matches_the_interpreter(self):
+        same_as_interpreter(self, TEXT_PART_MODULE)
 
 
 if __name__ == "__main__":
