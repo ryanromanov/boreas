@@ -1104,7 +1104,7 @@ class RefusalTests(unittest.TestCase):
                      "an assignment to part of a text that is an out parameter")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\n  f :: x = 3\nend program\n", "a value that is not a f")
         self.refused(SELECT_DEFS + "program t\n  figure :: f = circle()\n  select type f as p\n    case circle\n      p = circle()\n    case default\n  end select\nend program\n", "an assignment to 'p'")
-        self.refused(SELECT_DEFS + "program t\n  select type describe(circle()) as p\n    case default\n  end select\nend program\n", "anything but an interface or record value")
+        self.refused(SELECT_DEFS + "program t\n  if describe(circle()) is circle as c then\n    println(1)\n  end if\nend program\n", "an `is ... as` on a value that is not a record")
         self.refused(prog("  int :: n = 3\n  if n is circle as c then\n    println(1)\n  end if", SELECT_DEFS), "an `is ... as` on a value that is not a record")
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
@@ -1946,6 +1946,20 @@ CONST_TEXT_SET_CASES = {
 class ConstTextSetTests(unittest.TestCase):
     def test_same_as_interpreter(self):
         for name, source in CONST_TEXT_SET_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
+SELECT_TYPE_COMPUTED_CASES = {
+    'computed subjects': 'interface figure\n  function name(self) -> string\nend interface\n\nrecord circle is figure\n  string :: label = "circle"\n  real :: r = 1.0\n  function name(self) -> string\n    return self.label\n  end function\nend record\n\nrecord rect is figure\n  string :: label = "rect"\n  real :: w = 1.0\n  function name(self) -> string\n    return self.label\n  end function\n  function twin(self) -> rect\n    return rect(label = self.label + "2", w = self.w * 2.0)\n  end function\nend record\n\nfunction pick(int :: i) -> figure\n  if mod(i, 2) == 0 then\n    return rect(label = "r" + text(i), w = real(i))\n  end if\n  return circle(label = "c" + text(i), r = real(i))\nend function\n\nfunction make(int :: i) -> rect\n  return rect(label = "m" + text(i), w = real(i))\nend function\n\nfunction first_rect(int :: n) -> string\n  int :: i\n  do i = 1, n\n    select type pick(i) as p\n      case rect\n        return p.label\n      case default\n        println("skip", p.name())\n    end select\n  end do\n  return "none"\nend function\n\nprogram t\n  int :: i\n  int :: total = 0\n  rect :: q\n  println(first_rect(5))\n  do i = 1, 3000\n    total = total + len(first_rect(3))\n  end do\n  println(total)\n  total = 0\n  do i = 1, 6\n    select type pick(i) as p\n      case circle\n        if i == 5 then\n          exit\n        end if\n        cycle\n      case rect\n        println(p.label, p.w)\n      case default\n        println("?")\n    end select\n  end do\n  println(i)\n  select type make(7) as p\n    case figure\n      println("fig", p.name())\n    case default\n      println("d")\n  end select\n  select type make(8).twin() as p\n    case rect\n      println(p.label, p.w)\n    case default\n      println("d")\n  end select\n  if pick(3) is circle as c then\n    println(c.label, c.r)\n  end if\n  if pick(4) is circle then\n    println("no")\n  else\n    println("not a circle")\n  end if\n  do i = 1, 20000\n    select type pick(i) as p\n      case circle\n        total = total + 1\n      case default\n        total = total + 2\n    end select\n  end do\n  println(total)\n  q = make(2)\n  select type q.twin() as p\n    case circle\n      println("c")\n    case default\n      println(p.name())\n  end select\nend program t\n',
+    'a computed number': 'function n() -> int\n  println("called")\n  return 3\nend function\n\nprogram t\n  select type n() as p\n    case default\n      println("d")\n  end select\nend program t\n',
+    'corpus 9b6173962b80': 'interface figure\n  function name(self) -> string\n  function area(self) -> real\nend interface\n\nrecord circle is figure\n  string :: label = "circle"\n  real :: r = 1.0\n\n  function name(self) -> string\n    return self.label\n  end function\n\n  function area(self) -> real\n    return 3.0 * self.r ** 2\n  end function\n\n  subroutine grow(inout self, real :: factor)\n    @self.r = self.r * factor\n  end subroutine\nend record\n\nrecord rect\n  string :: label = "rect"\n  real :: w = 1.0\n  real :: h = 1.0\n\n  function name(self) -> string\n    return self.label\n  end function\n\n  function area(self) -> real\n    return self.w * self.h\n  end function\nend record\n\nsubroutine describe(figure :: f)\n  println(f.name(), f.area())\nend subroutine\n\nfunction pick() -> figure\n  return rect(w = 2.0, h = 3.0)\nend function\n\nprogram t\n  select type pick() as p\n    case circle\n      println("c")\n    case default\n      println(p.area())\n  end select\nend program t\n',
+}
+
+
+class SelectTypeComputedTests(unittest.TestCase):
+    def test_same_as_interpreter(self):
+        for name, source in SELECT_TYPE_COMPUTED_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, source)
 

@@ -885,22 +885,18 @@ class Compiler:
         return NOT_LITERAL
 
     def check_type_subject(self, subject, node):
-        """What a select type or `is` looks at: an interface or record variable, parameter or element (not a computed value,
-        whose temporary a jump out of the statement would leave behind). A record's case is known here; a variable that is
+        """What a select type or `is` looks at: an interface or record value (a variable, an element, a function's result,
+        ...; a computed one is freed once its case has made the copy). A record's case is known here; a value that is
         neither (a number, a text, an array) is the interpreter's error when the program gets there."""
         t = self.types.get(id(subject))
-        if t is not None and self.not_a_record(t) and isinstance(subject, Var):
+        if t is not None and self.not_a_record(t):
             if isinstance(node, IsType) and node.var:
                 self.refuse("an `is ... as` on a value that is not a record", node)
-            if subject.name in self.out_param_names(self.cur_fn):          # (unassigned, it is another message)
+            if isinstance(subject, Var) and subject.name in self.out_param_names(self.cur_fn):  # (unassigned, it is another message)
                 self.refuse("a select type or `is` on an out parameter that is not a record", node)
             return
         if t is None or t.kind not in ("interface", "record") or t.rank != 0 or t.optional:
             self.refuse("a select type or `is` on anything but an interface or record value", node)
-        place = isinstance(subject, Var) or self.record_element(subject) or (
-            isinstance(subject, FieldAccess) and not self.is_method_call(subject) and self.field_source(subject, node) is not None)
-        if not place:
-            self.refuse("a select type or `is` on a computed value", node)
 
     @staticmethod
     def not_a_record(t):
@@ -5394,7 +5390,10 @@ class Compiler:
         return res
 
     def st_selecttype(self, s):
+        saved, self.temps = self.temps, []
         sub = self.value(s.subject)
+        made, self.temps = self.temps, saved              # a computed subject's temporaries: freed once the case's copy is made,
+        release = lambda: [self.emit(f"rt_free_{k}(&{t});") for k, t in made]   # before a jump out of the case can skip them
         if sub.t.kind not in ("interface", "record"):
             self.emit(f'rt_fail({self.line}, "select type needs a record or interface value, got {self.not_a_record(sub.t)}");')
             return
@@ -5410,6 +5409,7 @@ class Compiler:
             self.depth += 1
             name, t = self.tvars[id(c)]
             self.store(name, self.convert(sub, t), t.name)
+            release()
             self.with_copy(c, s.var, c.body)
             self.depth -= 1
             self.emit("}")
@@ -5448,6 +5448,7 @@ class Compiler:
             self.depth += 1
             name, t = self.tvars[id(c)]
             self.bind(name, t, sv, iname, tags if c is not default else list(range(1, len(self.members[iname]) + 1)))
+            release()
             self.with_copy(c, s.var, c.body)
             self.depth -= 1
         self.emit("}")
