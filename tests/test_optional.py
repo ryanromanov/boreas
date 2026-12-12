@@ -67,6 +67,11 @@ class OptionalValueTests(unittest.TestCase):
     def test_negating_null_is_an_error(self):
         fails(self, "  int? :: n\n  println(-n)", "cannot be used with null")
 
+    def test_int_conversions_of_null_are_an_error(self):
+        for name in ("int", "int8", "int16", "int32", "int64"):
+            with self.subTest(name):
+                fails(self, f"  real? :: x\n  println({name}(x))", f"{name}() cannot be used with null")
+
     def test_integer_widens_into_optional_real(self):
         self.assertEqual(out("  real? :: x\n  x = 3\n  println(x)"), ["3.0"])
 

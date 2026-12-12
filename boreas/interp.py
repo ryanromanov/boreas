@@ -1097,7 +1097,7 @@ def arity_problem(name, given):
 
 PYTHON_WORDING = re.compile(r"positional|unsupported operand|not supported between|not iterable|must be real number|"
                             r"bad operand|<locals>|object|argument must|cannot be interpreted|takes exactly|"
-                            r"takes at least|expected at least|invalid literal|has no attribute|unhashable")
+                            r"takes at least|expected at least|invalid literal|has no attribute|unhashable|doesn't define")
 
 
 def translate_error(name, args, err):
