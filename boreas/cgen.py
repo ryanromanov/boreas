@@ -1408,7 +1408,8 @@ class Compiler:
                 self.refuse("null stored in a plain place", node)
             return
         if vt.optional:
-            if base_name(vt) != base_name(target) or (target.kind not in ("record", "interface") and vt.kind != target.kind):
+            numbers = vt.kind in KINDS and target.kind in KINDS and vt.kind in self.FITS.get(target.kind, ())   # converted as stored
+            if not numbers and (base_name(vt) != base_name(target) or (target.kind not in ("record", "interface") and vt.kind != target.kind)):
                 self.refuse("an optional value of another type", node)
             return
         if target.kind == "record":
@@ -2381,6 +2382,11 @@ class Compiler:
             elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
                      or isinstance(x, Gen) for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
+        if kind is Apply and e.name in ("real", "real32") and not e.bracket and self.fn(e.name) is None and e.name not in self.vtypes \
+                and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
+            at = self.types.get(id(e.args[0]))
+            if at is not None and at.optional and at.rank == 0 and at.kind in KINDS:      # real(x?): x must be present
+                self.opt_ok.add(id(e.args[0]))
         if kind is Apply:
             if e.chain:
                 self.check_entry_element(e)
@@ -3807,6 +3813,9 @@ class Compiler:
             ct = cscalar(target)
             if v.t.kind == "null":
                 return f"(({ct}){{0}})"
+            if v.t.optional and v.t.kind != target.kind and v.t.kind in KINDS:      # another kind of number: converted if present
+                held = self.tmp(cscalar(v.t), v.atom)
+                return f"({held}.has ? (({ct}){{true, {self.narrow(held + '.v', v.t.kind, target.kind, self.line, what)}}}) : (({ct}){{0}}))"
             if v.t.optional:
                 return v.atom
             atom = v.atom if v.t.kind == target.kind else self.narrow(v.atom, v.t.kind, target.kind, self.line, what)
@@ -4426,6 +4435,12 @@ class Compiler:
 
     def builtin(self, e):
         line, name = self.line, e.name
+        if name in ("real", "real32") and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or the interpreter's error
+            pre = Pre()
+            pre.v = self.unwrap(self.value(e.args[0]), f"{name}() cannot be used with null")
+            plain = Apply(name, [pre], e.line, e.col, False)
+            self.types[id(plain)], self.types[id(pre)] = self.types[id(e)], pre.v.t
+            return self.builtin(plain)
         if name in COLLFUNCS or (name == "size" and (self.types[id(e.args[0])].kind in COLLECTIONS or self.entry_map(e.args[0]) is not None
                                                      and self.entry_map(e.args[0]).args[1].startswith("set["))):
             return self.coll_builtin(e)
