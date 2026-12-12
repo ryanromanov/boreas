@@ -229,6 +229,7 @@ class Compiler:
         self.where_assigns = {}         # each assignment inside a `where` -> (the plain assignment of the new array, its Pre)
         self.entry_infos = {}           # each map entry passed as out or inout -> what entry_arg found
         self.proc_errors = {}           # an argument for a procedure parameter that the interpreter stops at -> its message
+        self.method_errors = {}         # x.f(...) that the interpreter stops at -> (whether the arguments run first, message or [(tags, message)])
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
 
@@ -1489,6 +1490,47 @@ class Compiler:
             self.refuse("a field of a computed value or of an element", node)
         return e.name
 
+    def method_error(self, e, bt, f):
+        """For `x.f(...)` on a record or interface variable that the interpreter stops at when it gets there: (whether the
+        arguments are worked out first, the message, or for an interface [(tags, message)] by the record it holds); else None."""
+        t = self.types.get(id(e))
+        if not isinstance(e.base, Var) or e.chain or bt is None or bt.optional or bt.rank != 0 \
+                or (t is not None and t.known and (t.rank != 0 or t.optional or t.kind not in (*KINDS, "string"))):
+            return None
+        name, field = e.base.name, e.field
+        if bt.kind == "interface":
+            idef = self.ifaces[bt.name]
+            if field in idef.functions:
+                return None
+            listed = f"'{field}' is not part of {bt.name} (it lists: {', '.join(idef.functions)})"
+            missing = f"'{field}' is not available through {bt.name}: a value of an interface type has only the functions it lists"
+            members = self.members.get(bt.name, [])
+            has = [i + 1 for i, r in enumerate(members) if (r, field) in self.methods]
+            hasnt = [i + 1 for i, r in enumerate(members) if (r, field) not in self.methods]
+            return False, [(has, listed), (hasnt, missing)]
+        if f is None:
+            fd = next((x for x in self.records[bt.name].fields if x.name == field), None)
+            if fd is None:
+                return False, f"{bt.name} '{name}' has no field or function '{field}'"
+            if self.fcoll(fd) is not None:
+                return None
+            if fd.dims is None and not fd.allocatable:
+                return False, f"field '{name}.{field}' is not an array"
+            return False, f"index with brackets: write {field}[...], not {field}(...)"
+        if f.ret is None:
+            return False, f"'{field}' is a subroutine; use 'call ...{field}(...)'"
+        if not isinstance(f.ret, str) or any(self.param_type(p[0]) is None or self.param_type(p[0]).kind == "proc" for p in f.params[1:]):
+            return None
+        from .parser import is_optional
+        most = least = len(f.params)
+        while least and is_optional(f.params[least - 1][0]):
+            least -= 1
+        got = len(e.args) + 1
+        if least <= got <= most:
+            return None
+        count = str(most) if least == most else f"{least} to {most}"
+        return True, f"{f.name} expects {count} arguments, got {got}"
+
     def check_proc_arg(self, a, want, f, pname, node):
         """What a call passes for a procedure parameter: the name of a procedure (or of a procedure parameter of its own) whose
         signature is exactly the parameter's, as the interpreter requires. Anything else stops the program when the call gets
@@ -2175,7 +2217,11 @@ class Compiler:
             elif bt is not None and bt.rank == 0 and bt.kind == "interface":
                 f = self.iface_function(bt.name, e.field)
             if f is None or f.ret is None or len(e.args) + 1 != len(f.params) or e.chain:
-                self.refuse(f"the call of '{e.field}' on a record", e)
+                stop = self.method_error(e, bt, f)
+                if stop is None:
+                    self.refuse(f"the call of '{e.field}' on a record", e)
+                self.method_errors[id(e)] = stop
+                return
             self.check_call_args(f, [e.base] + list(e.args), e)
             t = self.types.get(id(e))
             if not self.kind_ok(t):
@@ -2920,6 +2966,22 @@ class Compiler:
             return self.binary(e)
         if t is Apply:
             return self.apply(e)
+        if t is FieldAccess and id(e) in self.method_errors:              # a call the interpreter stops at
+            run_args, stop = self.method_errors[id(e)]
+            base = self.value(e.base)
+            if run_args:
+                for a in e.args:
+                    self.value(a)
+            if isinstance(stop, str):
+                self.emit(f'rt_fail({self.line}, "%s", {c_string(stop)});')
+            else:
+                for tags, msg in stop:
+                    if tags:
+                        cond = " || ".join(f"{base.atom}.tag == {k}" for k in tags)
+                        self.emit(f'if ({cond}) rt_fail({self.line}, "%s", {c_string(msg)});')
+            rt = self.types.get(id(e))
+            rt = rt if rt is not None and rt.known else Type("int")
+            return V(rt, 'RT_LIT("")' if rt.kind == "string" else self.tmp(CSCALAR[rt.kind], "0"))
         if t is FieldAccess and e.args is not None and not e.bracket:
             bt = self.types[id(e.base)]
             f = self.iface_function(bt.name, e.field) if bt.kind == "interface" else self.methods[(bt.name, e.field)]
