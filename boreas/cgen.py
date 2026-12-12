@@ -230,6 +230,7 @@ class Compiler:
         self.entry_infos = {}           # each map entry passed as out or inout -> what entry_arg found
         self.proc_errors = {}           # an argument for a procedure parameter that the interpreter stops at -> its message
         self.method_errors = {}         # x.f(...) that the interpreter stops at -> (whether the arguments run first, message or [(tags, message)])
+        self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
 
@@ -1308,6 +1309,8 @@ class Compiler:
                 self.refuse(f"an assignment to '{root.name}' with the wrong `@` mark", s)
         if isinstance(root, Apply) and root.chain:                  # m["a"][i] = x
             self.check_entry_element(root)
+            if id(root) in self.chain_errors:
+                return
             if isinstance(root.chain[0], Slice):                 # a section of the entry: an array, or one value for each element
                 et = self.nested_type(self.entry_map(root, True).args[1])
                 vt = self.types.get(id(s.value))
@@ -2083,13 +2086,60 @@ class Compiler:
         em = self.entry_map(e, True)
         if em is None or not em.args[1].endswith("[]") or em.args[1].endswith(",]") or len(e.chain) != 1 \
                 or isinstance(e.chain[0], NamedArg):
-            self.refuse("a chained subscript", e)
+            stop = self.chain_error(e)
+            if stop is None:
+                self.refuse("a chained subscript", e)
+            self.chain_errors[id(e)] = stop
+            return
         sub = e.chain[0]
         for x in ([sub.lo, sub.hi, sub.step] if isinstance(sub, Slice) else [sub]):    # `m["a"][2:3]`: a section of the entry
             it = self.types.get(id(x)) if x is not None else None
             if x is not None and (it is None or it.rank != 0 or it.kind not in ("int", "int32")):
                 self.refuse("an array subscript that is not a whole number", e)
         self.key_ok(em, e.args[0], e)
+
+    def chain_error(self, e):
+        """For `x[...][...]` that the interpreter stops at: (what it works out first, the message), else None. A map whose values
+        are not arrays (its key first), a map of arrays of another rank (the key, then the entry), an array (whether it is
+        allocated, nothing else)."""
+        from .interp import describe_array_type
+        params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
+        if not isinstance(e, Apply) or not e.bracket or any(isinstance(x, NamedArg) for x in (*e.args, *e.chain)) \
+                or (e.name not in self.locals_of_body and e.name not in params):
+            return None
+        vt, name = self.vtypes.get(e.name), e.name
+        if vt is None or vt.optional:
+            return None
+        if vt.kind == "map":
+            if len(e.args) != 1 or isinstance(e.args[0], Slice):
+                return None
+            val = vt.args[1]
+            if val.startswith("set["):
+                return "key", f"an entry of '{name}' is a set, so test a member with has(m[key], x)"
+            if val in (*KINDS, "string"):
+                return "key", f"an entry of '{name}' is one {val}, not an array, so it takes no second subscript"
+            if val.endswith("]") and val[:val.index("[")] in KINDS:
+                rank = val.count(",") + 1
+                if len(e.chain) != rank:
+                    return "entry", (f"this entry of '{name}' is {describe_array_type(val)}, so it takes {rank} "
+                                     f"subscript{'s' if rank != 1 else ''}, got {len(e.chain)}")
+            return None
+        if vt.kind in COLLECTIONS or vt.rank == 0:
+            return None
+        return "array", f"'{name}' is not a map, so it takes one subscript list: write {name}[i, j] for a matrix"
+
+    def chain_fail(self, e):
+        """Work out what the interpreter does before it stops at `x[...][...]`, then stop with its message."""
+        how, msg = self.chain_errors[id(e)]
+        if how == "array":
+            if e.name in self.allocs:
+                self.emit(f'rt_need_alloc({self.vars[e.name][1]}.data, "{e.name}", {self.line});')
+        elif how == "entry":
+            self.map_read(Apply(e.name, e.args, e.line, e.col, True))
+        else:
+            vt, _, _ = self.map_of(e)
+            self.key_cell(self.value(e.args[0]), vt)
+        self.emit(f'rt_fail({self.line}, "%s", {c_string(msg)});')
 
     def check_coll_call(self, s):
         """`call add(@seen, x)` and `call remove(@age, key)`: a variable of this procedure (not an `in` parameter) is changed."""
@@ -2334,6 +2384,8 @@ class Compiler:
         if kind is Apply:
             if e.chain:
                 self.check_entry_element(e)
+                if id(e) in self.chain_errors:
+                    return
             if any(isinstance(a, Slice) for a in e.args) and not e.bracket:
                 self.refuse("part of an array", e)
             vt = self.vtypes.get(e.name) if (e.name in self.locals_of_body or e.name in self.module_colls) else None
@@ -3804,6 +3856,11 @@ class Compiler:
     def apply(self, e):
         line = self.line
         vt = self.vars[e.name][0] if e.name in self.vars else None
+        if id(e) in self.chain_errors:                                   # the interpreter stops here
+            self.chain_fail(e)
+            rt = self.types.get(id(e))
+            rt = rt if rt is not None and rt.known and rt.rank == 0 and not rt.optional and rt.kind in (*KINDS, "string") else Type("int")
+            return V(rt, 'RT_LIT("")' if rt.kind == "string" else self.tmp(CSCALAR[rt.kind], "0"))
         if e.bracket and vt is not None and vt.kind in COLLECTIONS and e.chain and isinstance(e.chain[0], Slice):
             return self.section(self.entry_view(e))
         if e.bracket and vt is not None and vt.kind in COLLECTIONS and e.chain:
@@ -5096,6 +5153,9 @@ class Compiler:
     def st_assign(self, s):
         line = self.line
         target = s.target
+        if isinstance(target, Apply) and id(target) in self.chain_errors:      # the interpreter stops at the target
+            self.chain_fail(target)
+            return
         if isinstance(target, Apply) and target.bracket and not target.chain and target.name in self.vars \
                 and self.vars[target.name][0].kind == "string" and self.vars[target.name][0].rank == 0:   # s[i] = "x"
             base = self.vars[target.name][1]
