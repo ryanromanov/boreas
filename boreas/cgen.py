@@ -1836,7 +1836,7 @@ class Compiler:
         if isinstance(d.type, (MapType, SetType)):                          # a map or set: empty at first, copied when assigned
             from .types import parse
             t = parse(d.type)
-            return t if d.dims is None and not d.allocatable and not d.const and self.coll_ok(t) else None
+            return t if d.dims is None and not d.allocatable and self.coll_ok(t) else None
         if not isinstance(d.type, str):
             return None
         if d.type.endswith("?"):                                            # `int? :: n`, `address? :: home`
@@ -1859,7 +1859,7 @@ class Compiler:
         if d.type == "string":
             if d.dims is not None and len(d.dims) == 1 and not d.const:       # a text array: fixed in size, or allocatable
                 return Type("string", 1)
-            return None if d.dims is not None or d.allocatable or d.const else Type("string")
+            return None if d.dims is not None or d.allocatable else Type("string")
         if d.type not in CKINDS:
             return None
         rank = len(d.dims) if d.dims is not None else 0
