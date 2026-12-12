@@ -3545,11 +3545,23 @@ class Interp:
             else:
                 values.append(current)
 
-        # Aliasing: an out/inout variable may not overlap any other argument.
+        # Aliasing: an out/inout variable may not overlap any other argument. Each argument's subscripts and keys run once:
+        # an out/inout one keeps the place found above, and an `in` one is looked at again only when it starts at the same
+        # variable as an out/inout one (otherwise the two cannot overlap).
+        places = dict(outs)
+        roots = {id(ref.root) for _, ref in outs}
+        for m, a in enumerate(args):
+            if m not in places:
+                base = a
+                while isinstance(base, FieldAccess):
+                    base = base.base
+                slot = env.get(base.name) if isinstance(base, (Var, Apply)) else None
+                places[m] = None if slot is not None and id(slot) not in roots or not isinstance(base, (Var, Apply)) \
+                    else self.reference_of(a, env, s.line)
         for n, ref in outs:
             name = ref[2]
             for m, a in enumerate(args):
-                other = self.reference_of(a, env, s.line)
+                other = places[m]
                 if m != n and other is not None and aliased(ref, other):
                     raise LangError(f"line {s.line}: '{name}' is passed as {f.params[n][2]} and also "
                                     f"as another argument to {s.name}; arguments must not alias")

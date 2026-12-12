@@ -1918,5 +1918,19 @@ class TextArrayFunctionTests(unittest.TestCase):
                 same_as_interpreter(self, source)
 
 
+ARGS_ONCE_CASES = {
+    'once each': 'subroutine bump(inout int :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine bumps(inout int[] :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine two(inout int :: a, out int :: b)\n  @a = a + 1\n  @b = 0\nend subroutine\n\nsubroutine look(inout int :: a, int :: b)\n  @a = a + b\nend subroutine\n\nfunction n(int :: i) -> int\n  println("n", i)\n  return i\nend function\n\nfunction k(string :: s) -> string\n  println("key", s)\n  return s\nend function\n\nprogram t\n  int[5] :: v = [1, 2, 3, 4, 5]\n  int[5] :: w = [1, 2, 3, 4, 5]\n  map[string, int] :: m\n  m["a"] = 1\n  call bump(@v[n(2)])\n  call bumps(@v[n(1):n(3)])\n  call bump(@m[k("a")])\n  call two(@v[n(1)], @v[n(2)])\n  call look(@v[n(3)], w[n(4)])\n  println(v, m)\nend program\n',
+    'aliased': 'subroutine bump(inout int :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine bumps(inout int[] :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine two(inout int :: a, out int :: b)\n  @a = a + 1\n  @b = 0\nend subroutine\n\nsubroutine look(inout int :: a, int :: b)\n  @a = a + b\nend subroutine\n\nfunction n(int :: i) -> int\n  println("n", i)\n  return i\nend function\n\nfunction k(string :: s) -> string\n  println("key", s)\n  return s\nend function\n\nprogram t\n  int[5] :: v = [1, 2, 3, 4, 5]\n  int[5] :: w = [1, 2, 3, 4, 5]\n  map[string, int] :: m\n  m["a"] = 1\n  call two(@v[n(1)], @v[n(1)])\nend program\n',
+}
+
+
+class ArgsOnceTests(unittest.TestCase):
+    """A call's subscripts and keys run once, in the interpreter as in the compiled program."""
+    def test_same_as_interpreter(self):
+        for name, source in ARGS_ONCE_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
 if __name__ == "__main__":
     unittest.main()
