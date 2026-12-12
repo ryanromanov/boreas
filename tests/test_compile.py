@@ -1074,7 +1074,6 @@ class RefusalTests(unittest.TestCase):
                           ("  allocatable string[] :: p\n  p = split(3, \",\")", "split(): needs a string, got int")]:
             with self.subTest(why):
                 self.refused(prog(body), why)
-        self.refused(prog("  allocatable string[] :: p\n  call s(@p)", "subroutine s(inout string[] :: v)\n  println(1)\nend subroutine\n"), "an array of texts")
         for k, a, o in (("string", '["x", "y"]', '"x"'), ("int", "[1, 2]", "1")):
             for expr in ("a == o", "a /= o", "o == a"):
                 with self.subTest(f"{k} array next to an optional: {expr}"):
@@ -1089,8 +1088,9 @@ class RefusalTests(unittest.TestCase):
     def test_what_is_not_handled_is_refused_as_a_whole(self):
         self.refused(prog("  allocatable string[,] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog("  int[2, 2, 2, 2] :: a\n  println(1)"), "the declaration of 'a'")
-        self.refused(prog("  int[3] :: a = [1, 2, 3]\n  call s(@a[1:2])", "subroutine s(out int[] :: v)\n  @v = 0\nend subroutine\n"),
-                     "a section of 'a' passed as out")
+        self.refused(prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])',
+                          "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"),
+                     "'m' passed as inout and as another argument of the same call")
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
                      "'a' passed as inout and as another argument of the same call")
         self.refused(prog("  real[3] :: a = [1.0, 2.0, 3.0]\n  int[3] :: b = [1, 2, 3]\n  println(matmul(a, b))"), "matmul()")
@@ -1960,6 +1960,30 @@ SELECT_TYPE_COMPUTED_CASES = {
 class SelectTypeComputedTests(unittest.TestCase):
     def test_same_as_interpreter(self):
         for name, source in SELECT_TYPE_COMPUTED_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
+MORE_SECTION_CASES = {
+    'out sections': 'subroutine fill(out int[] :: a)\n  println(size(a))\n  @a = 7\nend subroutine\n\nsubroutine grow(out int[] :: a)\n  @a = [1, 2, 3, 4]\nend subroutine\n\nsubroutine none(out int[] :: a)\n  println("none")\nend subroutine\n\nprogram t\n  int[6] :: v = [1, 2, 3, 4, 5, 6]\n  call fill(@v[2:4])\n  println(v)\n  call none(@v[1:2])\n  println(v)\n  call grow(@v[1:2])\n  println(v)\nend program t\n',
+    'an out section starts as a copy': 'subroutine peek(out int[] :: a)\n  println(size(a), a[1])\n  @a[2] = 0\nend subroutine\n\nsubroutine peekall(out int[] :: a)\n  println(a)\nend subroutine\n\nprogram t\n  int[6] :: v = [1, 2, 3, 4, 5, 6]\n  call peek(@v[2:4])\n  println(v)\n  call peek(@v)\n  println(v)\n  call peekall(@v[1:3])\nend program t\n',
+    'text sections': 'subroutine up(inout string[] :: a)\n  int :: i\n  do i = 1, size(a)\n    @a[i] = upper(a[i]) + "!"\n  end do\nend subroutine\n\nsubroutine both(inout string[] :: a, inout string[] :: b)\n  @a[1] = "x"\n  @b[1] = "y"\nend subroutine\n\nprogram t\n  string[4] :: w = ["a", "b", "c", "d"]\n  call up(@w[2:3])\n  println(w)\n  call both(@w[1:2], @w[3:4])\n  println(w)\n  call both(@w[1:3], @w[3:4])\n  println(w)\nend program t\n',
+    'text arrays as inout and out': 'subroutine edit(inout string[] :: a, string :: tag)\n  int :: i\n  do i = 1, size(a)\n    @a[i] = a[i] + tag\n  end do\n  @a[1:2] = "q"\n  println(size(a), a, join(a, "-"))\nend subroutine\n\nsubroutine reset(out string[] :: a)\n  @a = "_"\nend subroutine\n\nsubroutine copyin(out string[] :: a, string[] :: b)\n  @a = b\nend subroutine\n\nsubroutine resize(inout string[] :: a)\n  @a = ["only"]\nend subroutine\n\nsubroutine pass_on(inout string[] :: a)\n  call edit(@a, "!")\n  call reset(@a)\nend subroutine\n\nprogram t\n  string[4] :: w = ["a", "b", "c", "d"]\n  string[4] :: z = ["1", "2", "3", "4"]\n  allocatable string[] :: s\n  call edit(@w, "+")\n  println(w)\n  call reset(@w)\n  println(w)\n  call copyin(@w, z)\n  println(w)\n  call pass_on(@w)\n  println(w)\n  s = split("x y z", " ")\n  call edit(@s, "?")\n  println(s)\n  call copyin(@w, ["p", "q", "r", "s"])\n  println(w)\n  call resize(@w)\nend program t\n',
+    'an unallocated text array as out': 'subroutine reset(out string[] :: a)\n  @a = "_"\nend subroutine\n\nprogram t\n  allocatable string[] :: u\n  call reset(@u)\n  println(u)\nend program t\n',
+    'out, text and matrix sections': 'subroutine pair(out int[] :: a, inout int[] :: b)\n  @a = 0\n  @b = b + 1\nend subroutine\n\nsubroutine rev(inout string[] :: a)\n  int :: i\n  do i = 1, size(a)\n    @a[i] = text(i) + a[i]\n  end do\nend subroutine\n\nsubroutine row(out real[] :: r)\n  @r = 9.5\nend subroutine\n\nsubroutine twice(inout string[] :: a)\n  call rev(@a[::2])\nend subroutine\n\nprogram t\n  int[6] :: v = [1, 2, 3, 4, 5, 6]\n  real[2, 3] :: m\n  string[5] :: w = ["a", "b", "c", "d", "e"]\n  int :: n = 3\n  m = 1.0\n  call pair(@v[1:3], @v[4:6])\n  println(v)\n  call rev(@w[5:1:-2])\n  println(w)\n  call twice(@w)\n  println(w)\n  call row(@m[2, :])\n  call row(@m[:, n])\n  println(m)\n  call pair(@v[1:n], @v[n:6])\nend program t\n',
+    'an out section overlapping an inout one': 'subroutine pair(out int[] :: a, inout int[] :: b)\n  @a = 0\nend subroutine\n\nsubroutine rev(inout string[] :: a)\n  println(a)\nend subroutine\n\nprogram t\n  int[6] :: v = [1, 2, 3, 4, 5, 6]\n  allocatable string[] :: w\n  call pair(@v[4:6], @v[1:4])\nend program t\n',
+    'a section of an unallocated text array': 'subroutine pair(out int[] :: a, inout int[] :: b)\n  @a = 0\nend subroutine\n\nsubroutine rev(inout string[] :: a)\n  println(a)\nend subroutine\n\nprogram t\n  int[6] :: v = [1, 2, 3, 4, 5, 6]\n  allocatable string[] :: w\n  call rev(@w[1:2])\nend program t\n',
+    'sections of a map entry': 'subroutine bump(inout int[] :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine zero(out real[] :: a)\n  println(size(a))\n  @a = 0.0\nend subroutine\n\nfunction k(string :: s) -> string\n  println("key", s)\n  return s\nend function\n\nfunction n(int :: i) -> int\n  println("n", i)\n  return i\nend function\n\nprogram t\n  map[string, int[]] :: m\n  map[string, real[]] :: r\n  m["b"] = [1, 2, 3, 4, 5]\n  r["x"] = [1.5, 2.5, 3.5]\n  call bump(@m["b"][2:3])\n  println(m)\n  call bump(@m["b"][1:5:2])\n  println(m)\n  call bump(@m["b"][5:1:-1])\n  call bump(@m["b"][:])\n  println(m)\n  call zero(@r["x"][2:])\n  println(r)\n  call bump(@m["b"][4:9])\nend program t\n',
+    'a section of a missing entry': 'subroutine bump(inout int[] :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine zero(out real[] :: a)\n  println(size(a))\n  @a = 0.0\nend subroutine\n\nfunction k(string :: s) -> string\n  println("key", s)\n  return s\nend function\n\nfunction n(int :: i) -> int\n  println("n", i)\n  return i\nend function\n\nprogram t\n  map[string, int[]] :: m\n  map[string, real[]] :: r\n  m["b"] = [1, 2, 3, 4, 5]\n  r["x"] = [1.5, 2.5, 3.5]\n  call bump(@m["b"][2:3])\n  println(m)\n  call bump(@m["b"][1:5:2])\n  println(m)\n  call bump(@m["b"][5:1:-1])\n  call bump(@m["b"][:])\n  println(m)\n  call zero(@r["x"][2:])\n  println(r)\n  call bump(@m["z"][1:2])\nend program t\n',
+    'a zero step on a map entry': 'subroutine bump(inout int[] :: a)\n  @a = a + 100\nend subroutine\n\nsubroutine zero(out real[] :: a)\n  println(size(a))\n  @a = 0.0\nend subroutine\n\nfunction k(string :: s) -> string\n  println("key", s)\n  return s\nend function\n\nfunction n(int :: i) -> int\n  println("n", i)\n  return i\nend function\n\nprogram t\n  map[string, int[]] :: m\n  map[string, real[]] :: r\n  m["b"] = [1, 2, 3, 4, 5]\n  r["x"] = [1.5, 2.5, 3.5]\n  call bump(@m["b"][2:3])\n  println(m)\n  call bump(@m["b"][1:5:2])\n  println(m)\n  call bump(@m["b"][5:1:-1])\n  call bump(@m["b"][:])\n  println(m)\n  call zero(@r["x"][2:])\n  println(r)\n  call bump(@m["b"][::0])\nend program t\n',
+    'corpus b3fb860e45b7': 'subroutine bump(inout int[] :: a)\n  @a[1] = a[1] + 100\nend subroutine\n\nprogram t\n  map[string, int[]] :: m\n  m["b"] = [1, 2, 3]\n  call bump(@m["b"][2:3])\nend program t\n',
+    'corpus f817278e4a07': 'subroutine bump(inout int[] :: a)\n  @a[1] = a[1] + 100\nend subroutine\n\nprogram t\n  map[string, int[]] :: m\n  m["b"] = [1, 2, 3]\n  call bump(@m["b"][:])\nend program t\n',
+}
+
+
+class MoreSectionTests(unittest.TestCase):
+    def test_same_as_interpreter(self):
+        for name, source in MORE_SECTION_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, source)
 
