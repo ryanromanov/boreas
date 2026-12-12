@@ -228,6 +228,7 @@ class Compiler:
         self.where_top = None           # inside a `where`: the line of the outermost one (the interpreter names it for errors of operators)
         self.where_assigns = {}         # each assignment inside a `where` -> (the plain assignment of the new array, its Pre)
         self.entry_infos = {}           # each map entry passed as out or inout -> what entry_arg found
+        self.proc_errors = {}           # an argument for a procedure parameter that the interpreter stops at -> its message
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
 
@@ -1488,15 +1489,32 @@ class Compiler:
             self.refuse("a field of a computed value or of an element", node)
         return e.name
 
-    def check_proc_arg(self, a, want, node):
+    def check_proc_arg(self, a, want, f, pname, node):
         """What a call passes for a procedure parameter: the name of a procedure (or of a procedure parameter of its own) whose
-        signature is exactly the parameter's, as the interpreter requires."""
-        src = self.fn(a.name) if isinstance(a, Var) else None
-        if src is None or (a.name in self.locals_of_body and not isinstance(src, ProcFn)):
+        signature is exactly the parameter's, as the interpreter requires. Anything else stops the program when the call gets
+        to that argument, with the interpreter's message (kept in `proc_errors`)."""
+        from .interp import BUILTINS as RUN_BUILTINS, ELEMENTAL as RUN_ELEMENTAL
+        where = f"argument '{pname}' of {f.name}"
+        if not isinstance(a, Var):
+            self.proc_errors[id(a)] = f"{where} must be the name of a procedure"
+            return
+        params = {p[1]: p for p in self.cur_fn.params} if self.cur_fn is not None else {}
+        src = self.fn(a.name)
+        if a.name in self.locals_of_body or a.name in params:              # a variable of the procedure wins over a function's name
+            if not isinstance(src, ProcFn):
+                if a.name in params and self.param_type(params[a.name][0]) is None:
+                    self.refuse("an argument for a procedure parameter that is not the name of a procedure", node)
+                self.proc_errors[id(a)] = f"{where} must be a procedure, but '{a.name}' is a variable"
+                return
+        elif self.scope is not None and a.name in self.scope.consts:      # a module's constant or variable
             self.refuse("an argument for a procedure parameter that is not the name of a procedure", node)
+        if src is None:
+            self.proc_errors[id(a)] = f"{where}: '{a.name}' is a built-in; write a small function that calls it and pass that" \
+                if a.name in RUN_BUILTINS or a.name in RUN_ELEMENTAL else f"{where}: '{a.name}' is not a procedure"
+            return
         sig = src.ptype if isinstance(src, ProcFn) else signature_of(src)
         if sig != want:
-            self.refuse("a procedure whose signature is not the parameter's", node)
+            self.proc_errors[id(a)] = f"{where} is {want}, but '{a.name}' is {sig}"
         self.skip.add(id(a))
 
     ELEMENT_KINDS = ("int", "int32", "real", "real32", "logical", "complex")
@@ -1522,7 +1540,7 @@ class Compiler:
 
     def check_call_args(self, f, args, node):
         elementwise = self.elementwise_ok(f, args)
-        for a, (typ, _, intent) in zip(args, f.params):
+        for a, (typ, pname, intent) in zip(args, f.params):
             at, pt = self.types.get(id(a)), self.param_type(typ)
             if elementwise and at is not None and at.rank > 0:
                 continue
@@ -1532,7 +1550,7 @@ class Compiler:
                 self.check_store(a, pt, node)
                 continue
             if pt is not None and pt.kind == "proc":             # a procedure parameter: the bare name of a procedure of exactly that signature
-                self.check_proc_arg(a, typ, node)
+                self.check_proc_arg(a, typ, f, pname, node)
                 continue
             if pt is not None and pt.kind in COLLECTIONS:        # a map or set: a variable (or, for `in`, a literal) of the same type
                 if intent == "in":
@@ -2117,8 +2135,8 @@ class Compiler:
 
     def check_expr(self, e, strings):
         kind = type(e)
-        if id(e) in self.skip:                          # the `:` of an allocatable array's declaration
-            return
+        if id(e) in self.skip or id(e) in self.proc_errors:   # the `:` of an allocatable array's declaration; a procedure
+            return                                            # argument the interpreter stops at (never evaluated)
         if kind in self.STATEMENTS:
             return
         t0 = self.types.get(id(e))
@@ -3404,6 +3422,10 @@ class Compiler:
         for n, (a, (typ, pname, intent)) in enumerate(zip(args, f.params)):
             pt = self.param_type(typ)
             if pt.kind == "proc":                            # the function's address with its name (or the parameter passed on)
+                if id(a) in self.proc_errors:                # the interpreter stops here: what follows never runs
+                    self.emit(f'rt_fail({self.line}, "%s", {c_string(self.proc_errors[id(a)])});')
+                    out.append(f"(({pt.name}){{0}})")
+                    continue
                 src = self.fn(a.name)
                 if isinstance(src, ProcFn):
                     out.append(self.vars[a.name][1])
