@@ -73,6 +73,7 @@ CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
 
 
+CONVERTERS = ("real", "real32", "int", "int32", "int8", "int16", "int64")     # the conversions an optional value may be given to (it must be present)
 PLAIN_FIELD = ("int", "int32", "real", "real32", "logical", "string")
 
 
@@ -2382,10 +2383,10 @@ class Compiler:
             elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
                      or isinstance(x, Gen) for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
-        if kind is Apply and e.name in ("real", "real32") and not e.bracket and self.fn(e.name) is None and e.name not in self.vtypes \
+        if kind is Apply and e.name in CONVERTERS and not e.bracket and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
-            if at is not None and at.optional and at.rank == 0 and at.kind in KINDS:      # real(x?): x must be present
+            if at is not None and at.optional and at.rank == 0 and at.kind in KINDS:      # real(x?), int(x?): x must be present
                 self.opt_ok.add(id(e.args[0]))
         if kind is Apply:
             if e.chain:
@@ -4435,7 +4436,7 @@ class Compiler:
 
     def builtin(self, e):
         line, name = self.line, e.name
-        if name in ("real", "real32") and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or the interpreter's error
+        if name in CONVERTERS and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or the interpreter's error
             pre = Pre()
             pre.v = self.unwrap(self.value(e.args[0]), f"{name}() cannot be used with null")
             plain = Apply(name, [pre], e.line, e.col, False)
