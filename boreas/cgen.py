@@ -540,8 +540,10 @@ class Compiler:
         for r in self.records.values():
             for fd in r.fields:
                 note(fd.type)
-        for f in all_functions(self):
-            note(f.ret)
+        ifuncs = [f for idef in self.all_ifaces.values() for f in idef.functions.values()]
+        for f in [*all_functions(self), *ifuncs]:
+            for typ in (f.ret.types if isinstance(f.ret, ResultList) else [f.ret]):     # (each of several results too)
+                note(typ)
             for typ, _, _ in f.params:
                 note(typ)
         own = {f.name for f in all_functions(self)}
