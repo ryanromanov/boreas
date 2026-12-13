@@ -8,6 +8,7 @@ runs them."""
 from types import SimpleNamespace
 from .effects import mark_problem, types_in
 from .hints import name_hint
+from .printer import expr as expr_text
 from .tree import STATEMENTS, children, statements_in
 from .interp import BUILTINS, ELEMENTAL, PREDEFINED, SUBROUTINE_BUILTINS
 from .parser import (Allocate, Apply, ArrayLit, Assign, MatrixLit, CollLit, Binary, Call, Close, Decl, Do, DoEach, DoWhile,
@@ -96,6 +97,11 @@ class Walker:
             self.expr(e.body)
             if added:
                 self.variables.discard(e.var)
+        elif isinstance(e, FieldAccess) and e.args is not None:     # a record's function: its arguments may pass procedures
+            self.expr(e.base)
+            self.arguments(e.args)
+            if e.chain is not None:
+                self.expr(e.chain)
         else:                                       # anything else: look inside it (a field's name is not looked up)
             self.inside(e)
 
@@ -144,8 +150,9 @@ class Walker:
 
     def arguments(self, args):
         """A bare name that is a procedure (and no variable) is how a call passes a callback."""
-        for a in args:
-            if not (isinstance(a, Var) and a.name not in self.variables and a.name in self.scope.funcs):
+        for a in args:                                  # (a built-in passed so stops when the call is reached, as the interpreter says)
+            if not (isinstance(a, Var) and a.name not in self.variables
+                    and (a.name in self.scope.funcs or a.name in BUILTINS or a.name in ELEMENTAL)):
                 self.expr(a)
 
     def statements(self, body):
@@ -208,7 +215,7 @@ class Walker:
                 marks = s.marks or [False] * len(s.args)
                 if s.args and not marks[0]:
                     self.report(s.name, s.line, s.col, f"{s.name} changes its first argument, so mark it: "
-                                                       f"call {s.name}(@..., ...)")
+                                                       f"call {s.name}(@{expr_text(s.args[0])}, ...)")
             elif s.name in self.scope.funcs and s.name not in self.variables and self.scope.funcs[s.name].is_sub:
                 problem = mark_problem(self.scope.funcs[s.name], s)
                 if problem:

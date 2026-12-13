@@ -57,7 +57,7 @@ class StillAnErrorTests(unittest.TestCase):
 
     def test_a_function_with_several_results_cannot_be_applied(self):
         defs = "function two(real :: x) -> (real :: a, real :: b)\n  return x, x\nend function\n"
-        self.fails(V + "  (p, q) = two(v)", "cannot be applied", defs)
+        self.fails(V + "  real :: p\n  real :: q\n  (p, q) = two(v)", "cannot be applied", defs)
 
     def test_a_function_returning_an_array_cannot_be_applied(self):
         defs = "function pair(real :: x) -> real[]\n  return [x, x]\nend function\n"
