@@ -523,3 +523,38 @@ class StopBeforeRunningTests(unittest.TestCase):
         from boreas.cli import run_source
         self.assertEqual(run_source(self.SOURCE.replace('k = "x"', "k = 1").replace("2.5", "2"), out=out.append), 0)
         self.assertEqual(out, ["before", "after"])
+
+
+class NamesStopBeforeRunningTests(unittest.TestCase):
+    """The mistakes of names `boreas check` is sure of stop the program before it runs as well."""
+    def run_file(self, source):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "p.bor")
+            with open(path, "w") as f:
+                f.write(source)
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            return subprocess.run([sys.executable, "-m", "boreas", path], capture_output=True, text=True,
+                                  env={**os.environ, "PYTHONPATH": root})
+
+    def test_an_undeclared_name_in_a_procedure_never_called(self):
+        done = self.run_file('subroutine never()\n  println(qqzx)\nend subroutine\n\nprogram t\n  println("before")\nend program\n')
+        self.assertEqual((done.stdout, done.stderr, done.returncode), ("", "error: line 2: 'qqzx' is not declared\n", 1))
+
+    def test_a_set_not_marked_is_named(self):
+        done = self.run_file('program t\n  set[string] :: seen\n  println("before")\n  call add(seen, "a")\nend program\n')
+        self.assertEqual(done.stderr, "error: line 4: add changes its first argument, so mark it: call add(@seen, ...)\n")
+        self.assertEqual(done.stdout, "")
+
+    def test_procedures_passed_to_a_record_function_are_names_it_knows(self):
+        source = ("record box\n  real :: v = 3.0\n\n  function apply(self, function(real) -> real :: f) -> real\n    return f(self.v)\n"
+                  "  end function\nend record\n\nfunction dbl(real :: x) -> real\n  return 2.0 * x\nend function\n\n"
+                  "program t\n  box :: b\n  println(b.apply(dbl))\nend program t\n")
+        self.assertEqual(check_errors(source), [])
+        self.assertEqual(self.run_file(source).stdout, "6.0\n")
+
+    def test_a_built_in_passed_as_a_procedure_keeps_the_interpreters_message(self):
+        source = ("function integrate(function(real :: x) -> real :: f, real :: a) -> real\n  return f(a)\nend function\n\n"
+                  'program p\n  println("before")\n  println(integrate(sin, 1.0))\nend program p\n')
+        done = self.run_file(source)
+        self.assertEqual(done.stdout, "before\n")
+        self.assertIn("'sin' is a built-in; write a small function that calls it and pass that", done.stderr)

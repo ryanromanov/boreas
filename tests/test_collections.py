@@ -133,7 +133,7 @@ class ErrorTests(unittest.TestCase):
         fails(self, "  call add(@seen)", "add expects 2 arguments")
 
     def test_parentheses_are_for_functions(self):
-        fails(self, '  println(age("ann"))', "look up one key with age[key]")
+        fails(self, '  println(age("ann"))', "index with brackets: write age[...], not age(...)")
 
     def test_no_arithmetic_or_comparison(self):
         fails(self, "  println(age + 1)", "a map cannot be used with '+'")

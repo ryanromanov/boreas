@@ -5,7 +5,7 @@
 With no directory it runs the test suite (tools/run_tests.py) with BOREAS_COMPILE_CORPUS set, so that every program
 the tests run is saved, and prints where; give that directory next time to skip collecting. Then it tries to compile
 each program, several at a time (-j, default one per core). A program the compiler refuses is counted by the reason; one
-with a type error must stop the interpreter with the same message before any output;
+with a mistake `boreas check` is sure of must stop the interpreter with the same message before any output;
 one it compiles is run and its output, error text and exit code are compared with the interpreter's. Each program
 runs in a scratch directory of its own, so programs that write files do not disturb each other or the repository.
 Prints how many programs compiled and every difference (there should be none; a program it accepts but cannot turn
@@ -27,7 +27,7 @@ def run(args, cwd, timeout=40):
 
 
 def check(path):
-    """('refused', reason), ('compiled', None), ('rejected', None) (a type error, the same in both), ('skipped', None), ('different', why) or ('invalid C', why)."""
+    """('refused', reason), ('compiled', None), ('rejected', None) (a sure mistake, the same in both), ('skipped', None), ('different', why) or ('invalid C', why)."""
     work = tempfile.mkdtemp()
     try:
         exe = os.path.join(work, "prog")
@@ -35,7 +35,7 @@ def check(path):
         if built.returncode != 0:
             if "the C compiler failed" in built.stderr:      # accepted, then not valid C: a bug, not a refusal
                 return "invalid C", built.stderr.strip()[:200]
-            if built.stderr.startswith("error: line "):      # a type error: the interpreter must stop the same way, at once
+            if built.stderr.startswith("error: line "):      # a sure mistake: the interpreter must stop the same way, at once
                 want = run([sys.executable, "-m", "boreas", path], work)
                 if (want.stdout, want.stderr, want.returncode) == ("", built.stderr, built.returncode):
                     return "rejected", None
@@ -84,7 +84,7 @@ def main():
             if kind in ("different", "invalid C"):
                 different.append((name, why))
             skipped += kind == "skipped"
-    print(f"{len(files)} programs: {compiled} compiled, {rejected} stopped by a type error in both, {sum(refused.values())} refused")
+    print(f"{len(files)} programs: {compiled} compiled, {rejected} stopped before running in both, {sum(refused.values())} refused")
     print(f"{len(different)} differences" + (f" ({skipped} skipped: the interpreter did not finish)" if skipped else ""))
     for name, why in different[:30]:
         print("  ", name, why)

@@ -98,7 +98,7 @@ class NameTests(unittest.TestCase):
         self.assertIn("must be the name of a procedure", error("  println(integrate(1.0 + 2.0, 1.0))\n"))
 
     def test_an_unknown_name(self):
-        self.assertIn("'nothing' is not a procedure", error("  println(integrate(nothing, 1.0))\n"))
+        self.assertIn("'nothing' is not declared", error("  println(integrate(nothing, 1.0))\n"))   # (before the program runs)
 
     def test_a_procedure_parameter_is_not_a_value(self):
         lib = "function f(function(real) -> real :: g) -> real\n  return g\nend function\n" + LIB

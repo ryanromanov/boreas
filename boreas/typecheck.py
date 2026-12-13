@@ -1284,16 +1284,24 @@ def type_errors(unit, interp):
     return infer(unit, interp).errors
 
 
-def stop_on_type_error(unit, interp):
-    """Before a program runs or is compiled: the first mistake of type (by line, then column) stops it as a LangError,
-    so neither the interpreter nor the compiler runs any of a program the checker is sure is wrong. Returns the checker
-    (for the types it worked out), or None if the checker itself failed, which never stops a program."""
+def stop_before_running(unit, interp):
+    """Before a program runs or is compiled: the first mistake `boreas check` is sure of (an undeclared name, a misused call,
+    a type error; by line, then column) stops it as a LangError, so neither the interpreter nor the compiler runs any of a
+    program that is certainly wrong. Returns the type checker (for the types it worked out), or None if it failed. A
+    failure of either check never stops a program."""
+    from .names import undeclared_names
+    mistakes = []
+    try:
+        mistakes += undeclared_names(unit, interp)
+    except Exception:
+        pass
     try:
         checker = infer(unit, interp)
+        mistakes += checker.errors
     except Exception:
-        return None
-    if checker.errors:
-        line, _, message, _ = min(checker.errors, key=lambda err: (err[0] or 0, err[1] or 0))
+        checker = None
+    if mistakes:
+        line, _, message, _ = min(mistakes, key=lambda err: (err[0] or 0, err[1] or 0))
         raise LangError(f"line {line}: {message}")
     return checker
 
