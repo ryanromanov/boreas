@@ -192,6 +192,8 @@ def compile_to_c(path, release):
         src = f.read()
     unit = parse(src)
     interp = Interp(unit, lambda *a: None)
+    from .typecheck import stop_on_type_error
+    stop_on_type_error(unit, interp)                          # the interpreter's error: "error: line N: ...", exit 1
     try:
         return compile_unit(unit, interp, release), None
     except NotCompiled as err:

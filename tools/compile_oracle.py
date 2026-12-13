@@ -4,7 +4,8 @@
 
 With no directory it runs the test suite (tools/run_tests.py) with BOREAS_COMPILE_CORPUS set, so that every program
 the tests run is saved, and prints where; give that directory next time to skip collecting. Then it tries to compile
-each program, several at a time (-j, default one per core). A program the compiler refuses is counted by the reason;
+each program, several at a time (-j, default one per core). A program the compiler refuses is counted by the reason; one
+with a type error must stop the interpreter with the same message before any output;
 one it compiles is run and its output, error text and exit code are compared with the interpreter's. Each program
 runs in a scratch directory of its own, so programs that write files do not disturb each other or the repository.
 Prints how many programs compiled and every difference (there should be none; a program it accepts but cannot turn
@@ -26,7 +27,7 @@ def run(args, cwd, timeout=40):
 
 
 def check(path):
-    """('refused', reason), ('compiled', None), ('skipped', None), ('different', why) or ('invalid C', why)."""
+    """('refused', reason), ('compiled', None), ('rejected', None) (a type error, the same in both), ('skipped', None), ('different', why) or ('invalid C', why)."""
     work = tempfile.mkdtemp()
     try:
         exe = os.path.join(work, "prog")
@@ -34,6 +35,11 @@ def check(path):
         if built.returncode != 0:
             if "the C compiler failed" in built.stderr:      # accepted, then not valid C: a bug, not a refusal
                 return "invalid C", built.stderr.strip()[:200]
+            if built.stderr.startswith("error: line "):      # a type error: the interpreter must stop the same way, at once
+                want = run([sys.executable, "-m", "boreas", path], work)
+                if (want.stdout, want.stderr, want.returncode) == ("", built.stderr, built.returncode):
+                    return "rejected", None
+                return "different", f"build {built.stderr.strip()[:60]!r}, interpreter {want.returncode} {want.stderr.strip()[:60]!r}"
             m = re.search(r"yet: (.*?)( \(line \d+\))?$", built.stderr.strip().split("\n")[-1])
             return "refused", re.sub(r"'[^']*'", "'..'", m.group(1))[:70] if m else built.stderr.strip()[:80]
         try:
@@ -64,18 +70,21 @@ def main():
         print(f"programs saved in {directory}")
     directory = os.path.abspath(directory)
     files = sorted(f for f in os.listdir(directory) if f.endswith(".bor"))
-    refused, compiled, different, skipped = collections.Counter(), 0, [], 0
+    refused, compiled, different, skipped, rejected = collections.Counter(), 0, [], 0, 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.j)) as pool:
         for name, (kind, why) in zip(files, pool.map(check, [os.path.join(directory, f) for f in files])):
             if kind == "refused":
                 refused[why] += 1
+                continue
+            if kind == "rejected":
+                rejected += 1
                 continue
             if kind != "invalid C":
                 compiled += 1
             if kind in ("different", "invalid C"):
                 different.append((name, why))
             skipped += kind == "skipped"
-    print(f"{len(files)} programs: {compiled} compiled, {sum(refused.values())} refused")
+    print(f"{len(files)} programs: {compiled} compiled, {rejected} stopped by a type error in both, {sum(refused.values())} refused")
     print(f"{len(different)} differences" + (f" ({skipped} skipped: the interpreter did not finish)" if skipped else ""))
     for name, why in different[:30]:
         print("  ", name, why)
