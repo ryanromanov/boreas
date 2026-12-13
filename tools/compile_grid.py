@@ -208,7 +208,7 @@ def run(item):
                 return name, ("refused" if i.returncode == 0 else "refused_err"), e.stderr.strip().split("yet: ")[-1][:120]
             return name, "invalid", e.stderr.strip()[-200:]
         c = os.path.join(t, "p.c"); open(c, "w").write(e.stdout)
-        b = go(["cc", *c_flags(), "-g", "-O0", "-fsanitize=address,undefined", "-ftrivial-auto-var-init=pattern",
+        b = go(["cc", *c_flags("cc"), "-g", "-O0", "-fsanitize=address,undefined", "-ftrivial-auto-var-init=pattern",
                 "-fno-sanitize-recover=undefined", "-o", "prog", "p.c", "-lm"])
         if b.returncode: return name, "BROKEN", b.stderr[:400]
         r = go(["./prog"], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

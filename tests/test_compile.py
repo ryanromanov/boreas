@@ -2116,5 +2116,26 @@ class ResultsTests(unittest.TestCase):
                 same_as_interpreter(self, source)
 
 
+class CFlagsTests(unittest.TestCase):
+    # GCC refuses each of these even with warnings off; clang must too, so such a mistake in the C shows up on any machine.
+    MISTAKES = {
+        "pointer": "struct A { int x; };\nstruct B { int y; };\nstatic void f(struct A *a) { (void)a; }\n"
+                   "int main(void) { struct B b; f(&b); return 0; }\n",
+        "function pointer": "struct A { int x; };\nstruct B { int y; };\nstatic void g(struct B *b) { (void)b; }\n"
+                            "int main(void) { void (*fp)(struct A *) = g; (void)fp; return 0; }\n",
+        "int from pointer": "int main(void) { int b; int x = &b; return x; }\n",
+        "undeclared function": "int main(void) { return undeclared_fn(1); }\n",
+        "return value": "static void v(void) { return 1; }\nint main(void) { v(); return 0; }\n",
+    }
+
+    def test_what_gcc_refuses_in_the_c_is_an_error_on_every_compiler(self):
+        from boreas.cgen import build, find_compiler
+        if find_compiler() is None:
+            self.skipTest("no C compiler")
+        for name, src in self.MISTAKES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                self.assertIsNotNone(build(src, os.path.join(tmp, "prog")))
+
+
 if __name__ == "__main__":
     unittest.main()

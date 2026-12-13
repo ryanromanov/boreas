@@ -6290,11 +6290,35 @@ def find_compiler():
     return None
 
 
-def c_flags():
+_CLANG = {}
+
+
+def is_clang(cc):
+    """Whether the C compiler `cc` is clang (Apple's cc is)."""
+    if cc not in _CLANG:
+        try:
+            r = subprocess.run([cc, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            _CLANG[cc] = "clang" in r.stdout
+        except OSError:
+            _CLANG[cc] = False
+    return _CLANG[cc]
+
+
+def c_flags(cc=None):
     """The flags the C of a program is compiled with (the results depend on them)."""
     # -fno-builtin-sinf ...: the single-precision library functions must run at run time, as the interpreter's do. A compiler
     # that knows sinf may work a constant argument out itself, correctly rounded, where the C library is a bit off now and then.
-    return ["-O2", "-std=gnu11", "-ffp-contract=off", "-fwrapv", "-w",
+    # Warnings are off, but what GCC refuses even with -w is an error on clang too, or a mistake in the generated C would pass
+    # on a Mac and fail elsewhere: a pointer or function pointer of the wrong type, an int made from a pointer, a call to an
+    # undeclared function, implicit int, and a return with or without a value that does not fit the function. Clang's -w
+    # would let the first through, and -Wno-everything all of them, so each is named.
+    cc = cc or find_compiler()
+    quiet = ["-w"]
+    if cc and is_clang(cc):
+        quiet = ["-Wno-everything", *(f"-Werror={name}" for name in (
+            "incompatible-pointer-types", "incompatible-function-pointer-types", "int-conversion",
+            "implicit-function-declaration", "implicit-int", "return-mismatch"))]
+    return ["-O2", "-std=gnu11", "-ffp-contract=off", "-fwrapv", *quiet,
             *(f"-fno-builtin-{name}" for name in (*SINGLE_LIBM.values(), "powf"))]
 
 
@@ -6303,7 +6327,7 @@ def build(src_c, output, release=False, keep=False):
     cc = find_compiler()
     if cc is None:
         return "no C compiler found (set CC, or install cc, clang or gcc)"
-    flags = c_flags()
+    flags = c_flags(cc)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "prog.c")
         with open(path, "w") as f:
