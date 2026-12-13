@@ -509,15 +509,18 @@ class Compiler:
 
     def check_interfaces(self):
         """An interface value holds one of the records that fit the interface (tagged by its place in the list); its functions
-        are called by looking at the tag. Only functions that return one value or nothing are handled."""
+        are called by looking at the tag."""
         for name, idef in self.all_ifaces.items():
             self.ifaces[name] = idef
             self.deep[name] = True
             self.members[name] = [r for r in self.rec_order if not conformance(self.records[r], idef)]
             for fname, f in idef.functions.items():
                 self.cnames[id(f)] = f"iv_{name}__{fname}"
-                if f.ret is not None and (not isinstance(f.ret, str) or (self.param_type(f.ret) or Type("int")).rank != 0):
-                    self.refuse(f"function '{fname}' of interface '{name}' returns several values or an array", line=idef.line)
+                rt = self.param_type(f.ret) if isinstance(f.ret, str) else None
+                if isinstance(f.ret, ResultList):
+                    self.multi_types(f)                          # (refuses what it cannot handle)
+                elif f.ret is not None and (rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string") or rt.optional))):
+                    self.refuse(f"function '{fname}' of interface '{name}' returns {f.ret}", line=idef.line)
         for name in self.records:                                # a record that says it fits must (the interpreter checks it too)
             for iname, _ in self.records[name].implements:
                 if iname not in self.ifaces:
@@ -598,6 +601,19 @@ class Compiler:
 
     def iface_function(self, iname, fname):
         return self.ifaces[iname].functions.get(fname)
+
+    def unpacked_callee(self, call):
+        """The function of `(a, b) = x.f(...)`, when `x` is a record or an interface value (not optional) that has `f`; else None."""
+        if not (self.is_method_call(call) and not call.chain):
+            return None
+        bt = self.types.get(id(call.base))
+        if bt is None or not bt.known or bt.rank != 0 or bt.optional:
+            return None
+        if bt.kind == "record":
+            return self.methods.get((bt.name, call.field))
+        if bt.kind == "interface":
+            return self.iface_function(bt.name, call.field)
+        return None
 
     def folded_default(self, fd, rdef):
         """The default of field `fd` worked out now by the interpreter itself, when it is made only of literals, constants and
@@ -712,7 +728,8 @@ class Compiler:
                 self.multi_types(f)                      # (refuses what it cannot handle)
             elif f.ret is not None:
                 rt = self.param_type(f.ret)
-                if rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
+                records = rt is not None and rt.kind == "record" and rt.rank == 1 and not rt.optional       # (an array of records)
+                if rt is None or (rt.rank != 0 and not records and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
                     self.refuse(f"function '{f.name}' returns {f.ret if isinstance(f.ret, str) else str(f.ret) if isinstance(f.ret, (MapType, SetType)) else 'several values'}")
             for typ, name, intent in f.params:
                 pt = self.param_type(typ)
@@ -761,9 +778,17 @@ class Compiler:
             self.procs[ptype] = len(self.procs)
         return Type("proc", 0, False, f"pt{self.procs[ptype]}")
 
+    @staticmethod
+    def result_member_ok(t):
+        """One of several results: a number, logical, text, record or optional one of these, or an array of numbers,
+        logicals or texts (as a single result may be)."""
+        if t.rank != 0:
+            return t.kind in (*CKINDS, "string") and not t.optional
+        return t.kind in (*CKINDS, "string", "record")
+
     def res_name(self, f):
-        """The C struct several results come back in: named by the kinds, so any two functions that agree on them share one."""
-        return "res_" + "_".join(t.kind for t in self.multi_types(f))
+        """The C struct several results come back in: named by their types, so any two functions that agree on them share one."""
+        return "res_" + "_".join(skind(t) if t.rank == 0 else f"{akind(t)}{t.rank}" for t in self.multi_types(f))
 
     def ret_ctype(self, f):
         """The C type a procedure gives back."""
@@ -788,11 +813,9 @@ class Compiler:
         out = []
         for t in f.ret.types:
             pt = self.param_type(t) if isinstance(t, str) else None
-            if pt is None or pt.rank != 0 or pt.optional or pt.kind not in CKINDS:
+            if pt is None or not self.result_member_ok(pt):
                 self.refuse(f"function '{f.name}' returns several values ({f.ret})")
             out.append(pt)
-        if any(f is m for m in self.methods.values()) or any(self.cnames.get(id(f), "").startswith("iv_") for _ in (0,)):
-            self.refuse(f"function '{f.name}' of a record returns several values")
         return out
 
     def param_type(self, typ):
@@ -1008,15 +1031,7 @@ class Compiler:
                     continue
                 if not isinstance(f.ret, str):
                     self.refuse("a return of several values", s)
-                self.opt_ok.add(id(s.value))
-                if f.ret.endswith("?") or self.is_optional_value(s.value):
-                    self.check_store(s.value, self.param_type(f.ret), s)
-                elif f.ret in self.records or f.ret in self.ifaces:
-                    self.same_record(s.value, f.ret, s)
-                elif self.param_type(f.ret).rank != 0:           # an array: the rank the header says, elements that fit its kind
-                    rt, vt = self.param_type(f.ret), self.types.get(id(s.value))
-                    if vt is None or vt.rank != rt.rank or vt.kind not in self.FITS.get(rt.kind, ()) or vt.optional:
-                        self.refuse(f"a result that is not a {f.ret}", s)
+                self.check_result(s.value, f.ret, s)
                 continue
             if kind is Do and s.var in fixed:
                 self.refuse(f"a loop over the constant or parameter '{s.var}'", s)
@@ -1065,9 +1080,8 @@ class Compiler:
                 types = self.multi_types(f)
                 if len(s.values) != len(types):
                     self.refuse("a return with the wrong number of values", s)
-                for v, t in zip(s.values, types):
-                    self.opt_ok.add(id(v))
-                    self.fits(v, t.kind, "a result", s)
+                for v, typ in zip(s.values, f.ret.types):
+                    self.check_result(v, typ, s, many=True)
             elif kind is MultiAssign:
                 self.check_multi(s, fixed, body, f)
             elif kind is Close:
@@ -1164,10 +1178,16 @@ class Compiler:
     def check_multi(self, s, fixed, body, f):
         """`(q, @r, _) = f(x)`: a call of a function that gives back several numbers, each result then assigned like a single one."""
         call = s.value
-        if not (isinstance(call, Apply) and not call.bracket and not call.chain and self.fn(call.name) is not None
-                and (call.name not in self.locals_of_body or isinstance(self.fn(call.name), ProcFn))):
+        callee, nodes = self.unpacked_callee(call), None
+        if callee is None and not (isinstance(call, Apply) and not call.bracket and not call.chain and self.fn(call.name) is not None
+                                   and (call.name not in self.locals_of_body or isinstance(self.fn(call.name), ProcFn))):
             self.refuse("an unpacking of anything but a call of a function", s)
-        callee = self.fn(call.name)
+        if callee is None:
+            callee, nodes = self.fn(call.name), call.args
+        else:                                            # a record's (or an interface value's) function: the record goes first
+            nodes = [call.base] + list(call.args)
+            if len(nodes) != len(callee.params):
+                self.refuse("an unpacked call of a record's function with the wrong number of arguments", s)
         if not isinstance(callee.ret, ResultList):
             self.refuse("an unpacking of a function that does not give several results", s)
         types = self.multi_types(callee)
@@ -1176,7 +1196,7 @@ class Compiler:
         if any(isinstance(a, NamedArg) for a in call.args):
             self.refuse("a named argument in an unpacked call", s)
         self.opt_ok.update(id(a) for a in call.args)
-        self.check_call_args(callee, call.args, s)
+        self.check_call_args(callee, nodes, s)
         self.skip.add(id(call))                          # (its arguments are checked on their own)
         assigns = []
         for i, ((target, update), t) in enumerate(zip(s.targets, types)):
@@ -1433,6 +1453,24 @@ class Compiler:
 
     FITS = {"complex": ("int", "int32", "real", "real32", "complex"), "int": ("int", "int32"), "int32": ("int", "int32"), "real": ("int", "int32", "real", "real32"),
             "real32": ("int", "int32", "real", "real32"), "logical": ("logical",), "string": ("string",)}
+
+    def check_result(self, value, typ, node, many=False):
+        """`value` can be given back as a result declared `typ` (one of a function's several results when `many`, or its only one)."""
+        self.opt_ok.add(id(value))
+        if typ.endswith("?") or self.is_optional_value(value):
+            self.check_store(value, self.param_type(typ), node)
+        elif typ in self.records or typ in self.ifaces:
+            self.same_record(value, typ, node)
+        elif self.param_type(typ).kind == "record":               # an array of records: one of the same record
+            vt = self.types.get(id(value))
+            if vt is None or vt.kind != "record" or vt.name != self.param_type(typ).name or vt.rank != 1:
+                self.refuse(f"a result that is not a {typ}", node)
+        elif self.param_type(typ).rank != 0:                      # an array: the rank the header says, elements that fit its kind
+            rt, vt = self.param_type(typ), self.types.get(id(value))
+            if vt is None or vt.rank != rt.rank or vt.kind not in self.FITS.get(rt.kind, ()) or vt.optional:
+                self.refuse(f"a result that is not a {typ}", node)
+        elif many:
+            self.fits(value, self.param_type(typ).kind, "a result", node)
 
     def fits(self, value, kind, what, node):
         """A single value of the kind `value` has can be stored in `what` (a field) of `kind`, as the interpreter does."""
@@ -5696,43 +5734,54 @@ class Compiler:
             rt = self.param_type(self.func.ret)
             if rt.kind in COLLECTIONS:
                 self.emit(f"rt_map_set(&ret, &{self.coll_value(s.value, rt)}, {self.line});")
-            elif rt.rank != 0:                                   # an array: a copy of the value, as the header's type (shape from the value)
-                v = self.value(s.value)
-                saved, self.line = self.line, "call_line"       # (an element that does not fit is the caller's error)
-                self.emit(f"rt_like_{rt.kind}(&ret, {v.atom}.shape, {v.atom}.rank, {self.line});")
-                self.copy_into("ret", rt.kind, v, self.line, f"function {self.func.name}")
-                self.line = saved
             else:
-                v = self.value(s.value)
-                saved, self.line = self.line, "call_line"       # (a result that does not fit is the caller's error)
-                atom = self.coerce(v, rt, f'function {self.func.name}')
-                self.line = saved
-                self.store("ret", atom, skind(rt))
+                self.give_back("ret", rt, self.value(s.value))
         for k, name in self.temps:                 # this statement's temporaries, which the jump would skip
             self.emit(f"rt_free_{k}(&{name});")
         self.emit("goto fn_end;")
 
+    def give_back(self, dst, rt, v):
+        """Store the value `v` as a result of type `rt` in `dst`, converted as the interpreter does (a result that does not fit
+        is the caller's error): an array is a copy as the header's type, its shape from the value."""
+        saved, self.line = self.line, "call_line"
+        if rt.rank != 0 and isrec(rt):                             # an array of records: each element a copy
+            self.emit(f"rt_alloc_ra_{rt.name}(&{dst}, 1, {v.atom}.n, 1, 1, {self.line});")
+            self.copy_records(dst, v.atom, rt.name)
+        elif rt.rank != 0:
+            self.emit(f"rt_like_{rt.kind}(&{dst}, {v.atom}.shape, {v.atom}.rank, {self.line});")
+            self.copy_into(dst, rt.kind, v, self.line, f"function {self.func.name}")
+        else:
+            self.store(dst, self.coerce(v, rt, f"function {self.func.name}"), skind(rt))
+        self.line = saved
+
     def st_returnmany(self, s):
         types = self.multi_types(self.func)
         vals = [self.value(v) for v in s.values]                  # all of them first, then each converted to its type
-        saved, self.line = self.line, "call_line"                 # (a result that does not fit is the caller's error)
         for i, (v, t) in enumerate(zip(vals, types)):
-            self.store(f"ret.m{i}", self.coerce(v, t, f"function {self.func.name}"), skind(t))
-        self.line = saved
+            self.give_back(f"ret.m{i}", t, v)
         for k, name in self.temps:
             self.emit(f"rt_free_{k}(&{name});")
         self.emit("goto fn_end;")
 
     def st_multiassign(self, s):
         call = s.value
-        f = self.fn(call.name)
-        if not self.arity_ok(f, len(call.args)):
+        f = self.unpacked_callee(call)
+        nodes = [call.base] + list(call.args) if f is not None else call.args
+        f = f or self.fn(call.name)
+        if not self.arity_ok(f, len(nodes)):
             raise NotCompiled(f"a call of '{f.name}' with missing arguments", s.line)
-        args = self.call_args(f, call.args)
+        args = self.call_args(f, nodes)
         self.emit(f'rt_call_in({s.line}, {self.callee_label(f)});')
         res = self.tmp(self.res_name(f), f"{self.callee_text(f)}({', '.join(args)})")
         self.emit("rt_call_out();")
         types = self.multi_types(f)
+        for i, t in enumerate(types):                             # (freed with the statement's other temporaries)
+            if t.rank != 0:
+                self.temps.append((akind(t), f"{res}.m{i}"))
+            elif t.kind == "string" and not t.optional:
+                self.temps.append(("str", f"{res}.m{i}"))
+            elif (isrec(t) or t.optional) and self.deep.get(skind(t)):
+                self.temps.append((f"rec_{skind(t)}", f"{res}.m{i}"))
         for a, pre, i in self.multi[id(s)]:
             pre.v = V(types[i], f"{res}.m{i}")
             self.st_assign(a)
@@ -5935,6 +5984,9 @@ class Compiler:
         self.lines, self.depth, self.line, self.arrays = [], 1, 0, []
         if many:
             self.emit(f"{ctype} ret = {{0}};")
+            for i, t in enumerate(many):
+                if isrec(t) and t.rank == 0 and not t.optional:
+                    self.emit(f"ret.m{i} = d_{t.name}();")
             self.emit("int call_line = rt_call_line;")
         elif rt:
             start = "{0}" if rt.optional or rt.kind in COLLECTIONS or rt.rank != 0 else f"d_{rt.name}()" if isrec(rt) else "{0}" if rt.kind == "string" else self.zero(rt.kind)
@@ -6086,9 +6138,10 @@ class Compiler:
             else:
                 out.extend(self.iface_block(n) if n in self.ifaces else self.record_block(n))
         done = set()
-        for f in all_functions(self):                          # what a function with several results gives back
+        ifuncs = [f for idef in self.ifaces.values() for f in idef.functions.values()]
+        for f in [*all_functions(self), *ifuncs]:              # what a function with several results gives back
             if isinstance(f.ret, ResultList):
-                members = " ".join(f"{CSCALAR[t.kind]} m{i};" for i, t in enumerate(self.multi_types(f)))
+                members = " ".join(f"{ctype(t)} m{i};" for i, t in enumerate(self.multi_types(f)))
                 if self.res_name(f) not in done:
                     done.add(self.res_name(f))
                     out.append(f"typedef struct {{ {members} }} {self.res_name(f)};")
@@ -6150,8 +6203,8 @@ class Compiler:
         for name, idef in self.ifaces.items():
             members = self.members[name]
             for fname, f in idef.functions.items():
-                rt = self.param_type(f.ret) if f.ret is not None else None
-                head = f"static {cscalar(rt) if rt else 'void'} {self.cnames[id(f)]}({self.c_params(f)})"
+                rt = f.ret is not None
+                head = f"static {self.ret_ctype(f)} {self.cnames[id(f)]}({self.c_params(f)})"
                 protos.append(head + ";")
                 self_p = f.params[0]
                 inout = self_p[2] != "in"
