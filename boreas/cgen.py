@@ -4055,7 +4055,7 @@ class Compiler:
             result = self.tmp_str(call) if rt.kind == "string" and not rt.optional else self.tmp(cscalar(rt), call)
         if rt.kind in COLLECTIONS:
             self.temps.append(("map", result))
-        elif (isrec(rt) or rt.optional) and self.deep[skind(rt)]:
+        elif rt.rank == 0 and (isrec(rt) or rt.optional) and self.deep[skind(rt)]:     # (an array of records is freed as an array)
             self.temps.append((f"rec_{skind(rt)}", result))
         self.emit("rt_call_out();")
         return V(rt, result)
