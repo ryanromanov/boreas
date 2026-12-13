@@ -1850,6 +1850,10 @@ class Interp:
         raise value
 
     def run_program(self):
+        from .typecheck import stop_on_type_error
+        checker = stop_on_type_error(self.unit, self)         # a type error stops the program before its first statement
+        if checker is not None:
+            self._types = checker.types
         self.scope = self.program_scope
         try:
             self.exec_block(self.unit.program.body, dict(self.scope.consts))

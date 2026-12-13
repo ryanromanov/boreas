@@ -16,6 +16,7 @@ from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do
 from .tree import STATEMENTS, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import LO32, HI32
+from .lexer import LangError
 from .interp import article_for
 
 TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
@@ -1281,6 +1282,20 @@ def infer(unit, interp):
 def type_errors(unit, interp):
     """The mistakes of type the checker is sure of, as (line, col, message, length), like `undeclared_names`."""
     return infer(unit, interp).errors
+
+
+def stop_on_type_error(unit, interp):
+    """Before a program runs or is compiled: the first mistake of type (by line, then column) stops it as a LangError,
+    so neither the interpreter nor the compiler runs any of a program the checker is sure is wrong. Returns the checker
+    (for the types it worked out), or None if the checker itself failed, which never stops a program."""
+    try:
+        checker = infer(unit, interp)
+    except Exception:
+        return None
+    if checker.errors:
+        line, _, message, _ = min(checker.errors, key=lambda err: (err[0] or 0, err[1] or 0))
+        raise LangError(f"line {line}: {message}")
+    return checker
 
 
 # -- checking the checker against the interpreter -----------------------------

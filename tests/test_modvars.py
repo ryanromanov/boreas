@@ -79,7 +79,7 @@ class ModuleVariableTests(unittest.TestCase):
     def test_constants_stay_constant(self):
         src = "module m\n  public const int :: k = 3\nend module\n"
         fails(self, "  use m: k\n  k = 4", "constant", src)
-        fails(self, "  use m: k\n  @k = 4", "must be used exactly", src)
+        fails(self, "  use m: k\n  @k = 4", "'k' is a constant and cannot be assigned", src)
 
     def test_round_trip(self):
         src = to_source(parse(RNG + "program t\n  use rng: seed\n  @seed = 1\nend program\n"))

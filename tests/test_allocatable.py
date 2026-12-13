@@ -191,7 +191,7 @@ class RuntimeErrorTests(unittest.TestCase):
             run(self.DECL + body, funcs)
 
     def test_every_use_of_an_unallocated_array(self):
-        funcs = ("subroutine bump(inout int :: v)\n  @v[1] = 1\nend subroutine\n"
+        funcs = ("subroutine bump(inout int[] :: v)\n  @v[1] = 1\nend subroutine\n"
                  "function first(int :: v) -> int\n  return v[1]\nend function")
         cases = [
             "println(a)", "println(a[1])", "println(a[1:2])", "a[1] = 1", "a[1:2] = 1", "a = 1",

@@ -258,7 +258,7 @@ end subroutine"""
             run(M + "call bad(m)", sub)
 
     def test_overlapping_sections_alias(self):
-        sub = "subroutine two(inout int :: a, inout int :: b)\nend subroutine"
+        sub = "subroutine two(inout int[] :: a, inout int[] :: b)\nend subroutine"
         with self.assertRaisesRegex(LangError, "alias"):
             run(M + "call two(@m[1, :], @m[:, 1])", sub)
 

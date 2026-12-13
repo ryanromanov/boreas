@@ -79,7 +79,7 @@ class EntryArgumentTests(unittest.TestCase):
         fails(self, '  call bump(@m["q"])', "has no key")
 
     def test_wrong_type(self):
-        fails(self, '  m["a"] = 1\n  call word(@m["a"])', "argument 's' is string but an entry of 'm' is int")
+        fails(self, '  m["a"] = 1\n  call word(@m["a"])', "argument 's' is string but 'm[\"a\"]' is int")
 
     def test_an_in_parameter_map_is_refused(self):
         defs = HELPERS + "subroutine peek(in map[string, int] :: q)\n  call bump(@q[\"a\"])\nend subroutine\n"

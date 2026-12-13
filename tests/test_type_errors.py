@@ -308,9 +308,8 @@ ALLOWED_WRITES = {
 
 class StaticWriteTests(unittest.TestCase):
     """Writing into a constant or an `in` parameter, passing one as out or inout, an argument that aliases an out or inout one,
-    asking an interface value for more than it lists, and a loop with the wrong number of variables are mistakes the
-    interpreter stops at when it reaches them. `boreas check` reports them first, in the interpreter's words (so does
-    `boreas build`, which refuses a program with a type error)."""
+    asking an interface value for more than it lists, and a loop with the wrong number of variables are type errors: the
+    interpreter and `boreas build` stop at the first before the program runs, and `boreas check` reports them all."""
     def program(self, body, defs=SHAPES):
         return defs + "program t\n  " + body + "\nend program\n"
 
@@ -501,3 +500,26 @@ class CollectionTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual([e[2] for e in check_errors(self.program(body))], [])
                 run_bor(self.program(body))
+
+
+class StopBeforeRunningTests(unittest.TestCase):
+    """A type error stops the program before its first statement: nothing is printed, and a mistake in a procedure that
+    is never called stops it too. The first error by line is the one shown."""
+    SOURCE = ('subroutine never()\n  int :: k\n  k = "x"\nend subroutine\n\n'
+              'program t\n  println("before")\n  int :: n = 2.5\n  println("after")\nend program\n')
+
+    def test_nothing_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "p.bor")
+            with open(path, "w") as f:
+                f.write(self.SOURCE)
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            done = subprocess.run([sys.executable, "-m", "boreas", path], capture_output=True, text=True,
+                                  env={**os.environ, "PYTHONPATH": root})
+        self.assertEqual((done.stdout, done.stderr, done.returncode), ("", "error: line 3: cannot assign string to int\n", 1))
+
+    def test_a_clean_program_runs(self):
+        out = []
+        from boreas.cli import run_source
+        self.assertEqual(run_source(self.SOURCE.replace('k = "x"', "k = 1").replace("2.5", "2"), out=out.append), 0)
+        self.assertEqual(out, ["before", "after"])
