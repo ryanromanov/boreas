@@ -38,6 +38,14 @@ class WordingTests(unittest.TestCase):
     def test_arrays_in_messages_say_their_shape(self):
         self.assertIn("got an array of shape (3)", message("  println(achar([1, 2, 3]))"))
 
+    def test_allocate_written_as_a_function_says_it_is_a_statement(self):
+        text = message("  allocatable int[] :: a\n  allocate(a(2))")
+        self.assertIn("'allocate' is a statement, not a function: write `allocate a[n]`", text)
+        self.assertNotIn("did you mean 'allocate'", text)
+        text = message("  allocatable int[] :: a\n  allocate a[2]\n  deallocate(a)")
+        self.assertIn("'deallocate' is a statement, not a function: write `deallocate a`", text)
+        self.assertIn("did you mean 'allocate'", message("  allocatable int[] :: a\n  alocate(a(2))"))
+
 
 class LineTests(unittest.TestCase):
     def test_runtime_errors_name_their_line(self):
