@@ -1,0 +1,30 @@
+! Module variables of every kind: arrays (fixed and allocatable), maps, sets and complex numbers.
+module store
+  public real[3] :: v = [1.0, 2.0, 3.0]
+  public allocatable int[] :: a
+  public map[string, int] :: counts
+  public set[int] :: seen
+  public complex :: z = cmplx(1.0, 2.0)
+
+  public subroutine note(string :: k)
+    if has(counts, k) then
+      @counts[k] = counts[k] + 1
+    else
+      @counts[k] = 1
+    end if
+  end subroutine
+end module
+
+program module_values
+  use store: v, a, counts, seen, z, note
+  @v[2] = 5.0
+  allocate @a[2]
+  @a[1] = 7
+  call note("x")
+  call note("y")
+  call note("x")
+  call add(@seen, 3)
+  call add(@seen, 1)
+  @z = z * z
+  println(sum(v), size(a), a[1], counts, seen, z)
+end program

@@ -1,0 +1,7 @@
+! Not compiled yet: an optional complex number (complex?).
+program p
+  complex? :: z
+  println(present(z))
+  z = cmplx(1.0, 2.0)
+  println(z ?? cmplx(0.0, 0.0))
+end program

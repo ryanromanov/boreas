@@ -1,0 +1,49 @@
+! Constants of every kind the compiler takes: records, arrays of records and of texts, interface values, a module's record.
+interface figure
+  function area(self) -> real
+end interface
+
+record circle is figure
+  real :: r
+  function area(self) -> real
+    return 3.0 * self.r ** 2
+  end function
+end record
+
+record point
+  real :: x
+  real :: y
+end record
+record crew
+  string :: name
+  point :: home
+end record
+function far(point :: p) -> logical
+  return p.x > 1.0
+end function
+subroutine show(point[] :: ps)
+  println(size(ps), ps[1])
+end subroutine
+module places
+  public record spot
+    real :: x
+  end record
+  public const spot :: center = spot(1.5)
+end module
+program constants
+  use places: center, spot
+  const crew :: c = crew("ann", point(2.0, 3.0))
+  const point[3] :: ps = [point(1.0, 1.0), point(2.0, 2.0), point(3.0, 3.0)]
+  const string[3] :: names = ["a", "bb", "ccc"]
+  point :: q
+  int :: i
+  const figure :: f = circle(2.0)
+  q = c.home
+  q.x = 9.0
+  println(c, q, far(c.home), far(ps[3]))
+  call show(ps)
+  do i = 1, size(ps)
+    println(ps[i].x + ps[i].y, names[i], len(names[i]))
+  end do
+  println(join(names, "-"), names == "bb", center, f.area())
+end program

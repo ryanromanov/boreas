@@ -163,6 +163,23 @@ class ProgramTests(unittest.TestCase):
             with self.subTest(os.path.basename(path)):
                 same_as_interpreter(self, open(path).read())
 
+    def test_the_examples_in_examples(self):
+        # the committed ones, named, so that other files in examples/ are left alone
+        for name in ("arrays", "collections", "collections_limits", "hello", "matrix", "modules", "multiple_results",
+                     "records", "scene", "shapes", "subroutines", "tour"):
+            with self.subTest(name):
+                same_as_interpreter(self, open(os.path.join(ROOT, "examples", name + ".bor")).read())
+
+    def test_what_is_not_compiled_yet_in_tests_parity(self):
+        # Each program in tests/parity is something the interpreter runs and the compiler still refuses: the list of what
+        # is left before the compiler can do all the interpreter does. When one compiles, move it to tests/compiled.
+        for path in sorted(glob.glob(os.path.join(ROOT, "tests", "parity", "*.bor"))):
+            with self.subTest(os.path.basename(path)):
+                self.assertEqual(boreas(path).returncode, 0, "the interpreter should run it")
+                built = boreas("emit-c", path)
+                self.assertIn("not supported by the compiler yet", built.stderr,
+                              "it compiles now: move it to tests/compiled")
+
     def test_the_same_in_release_mode(self):
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "compiled", "*.bor"))):
             with self.subTest(os.path.basename(path)):

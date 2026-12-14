@@ -1,0 +1,8 @@
+! Not compiled yet: == of two maps whose values are arrays.
+program p
+  map[string, int[]] :: a
+  map[string, int[]] :: b
+  a["x"] = [1, 2]
+  b["x"] = [1, 2]
+  println(a == b)
+end program

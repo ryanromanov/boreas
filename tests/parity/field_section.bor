@@ -1,0 +1,11 @@
+! Not compiled yet: a section of a record's array field (x.v[1:2]).
+record vec
+  real[3] :: v
+end record
+program p
+  vec :: x
+  x.v = [1.0, 2.0, 3.0]
+  println(x.v[1:2])
+  x.v[2:3] = 0.0
+  println(x.v)
+end program

@@ -1,0 +1,9 @@
+! Not compiled yet: an array of texts as a record field.
+record crew
+  string[2] :: names
+end record
+program p
+  crew :: c
+  c.names[1] = "ann"
+  println(c.names[1], size(c.names))
+end program
