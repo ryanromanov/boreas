@@ -1,8 +1,0 @@
-! Not compiled yet: a default for an array-of-texts field.
-record crew
-  string[3] :: names = ["a", "b", "c"]
-end record
-program p
-  crew :: c
-  println(c)
-end program

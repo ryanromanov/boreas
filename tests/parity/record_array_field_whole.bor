@@ -1,0 +1,12 @@
+! Not compiled yet: a whole array field of records or interface values assigned, or given to a constructor.
+record point
+  real :: x = 0.0
+end record
+record path
+  point[2] :: pts
+end record
+program p
+  path :: q
+  q.pts = [point(1.0), point(2.0)]
+  println(q, path([point(3.0), point(4.0)]))
+end program

@@ -271,6 +271,8 @@ class Compiler:
         self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
+        self.iface_literals = set()      # the array literals stored item by item into an array of interface values (for every body)
+        self.filled = {}                 # id(field) -> (record, field, the interpreter's value of its default), for fill_field
         self.null_calls = set()          # the built-in calls given optional values, worked out by null_call (for every body)
         self.null_msgs = {}             # node -> the interpreter's message when it is an absent optional value (for every body)
 
@@ -512,6 +514,16 @@ class Compiler:
                     continue
                 base = self.fbase(fd)
                 iface = base in self.all_ifaces
+                if fd.init is not None and (base in todo or iface or fd.dims is not None and base == "string") \
+                        and not (iface and self.fopt(fd)) and not fd.allocatable:
+                    if fd.dims is not None and not (len(fd.dims) == 1 and isinstance(fd.dims[0], Num) and type(fd.dims[0].value) is int
+                                                    and fd.dims[0].value >= 0):
+                        self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type}[])", line=fd.line)
+                    value = self.fold_default(fd, r)              # a record, interface value or text, or an array of them:
+                    if value is None:                             # worked out now, written into the record (fill)
+                        self.refuse(f"the default of field '{fd.name}'", line=fd.line)
+                    self.filled[id(fd)] = (name, fd, value)
+                    continue
                 if fd.allocatable or (base not in CKINDS and base != "string" and base not in todo and not iface):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.type == "complex" and fd.init is not None:
@@ -704,6 +716,84 @@ class Compiler:
                 return None
         return out
 
+    def fold_default(self, fd, rdef):
+        """The interpreter's value of the default of field `fd`, when it is made only of literals, constants, built-in functions
+        and records (so it is the same every time a record is made), else None."""
+        from .interp import PURE_BUILTINS
+        owner = self.interp.owner.get(id(rdef)) if rdef is not None else None
+        if owner is None:
+            return None
+        for n in walk(fd.init):
+            k = type(n)
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
+                    or (k is Apply and not n.bracket and not n.chain and n.name not in owner.funcs
+                        and (n.name in PURE_BUILTINS or n.name in owner.records)):
+                continue
+            return None
+        saved, self.interp.scope = self.interp.scope, owner
+        try:
+            return self.interp.eval(fd.init, dict(owner.consts))
+        except Exception:
+            return None
+        finally:
+            self.interp.scope = saved
+
+    def fill_field(self, rec, fd, value):
+        """The C statements that set field `fd` of the record `rec` (in its d_ function, not set before) to `value`, or None."""
+        from .interp import Array
+        path = f"{rec}.m_{fd.name}"
+        if fd.dims is None:
+            return self.fill(path, fd.type, value)
+        if not isinstance(value, Array):                       # one value for every element
+            value = Array((fd.dims[0].value,), [value] * fd.dims[0].value)
+        if len(value.shape) != 1 or value.shape[0] != fd.dims[0].value:
+            return None
+        out = []
+        for i, x in enumerate(value.data):
+            part = self.fill(f"{path}[{i}]", fd.type, x)
+            if part is None:
+                return None
+            out += part
+        return out
+
+    def fill(self, path, typ, x):
+        """The C statements that set `path` (not set before) of type `typ` (a field's type) to the interpreter's value `x`, or None
+        when it is not one the compiler writes out."""
+        from .interp import Record, NULL
+        if typ.endswith("?"):
+            if x is NULL or x is None:
+                return [f"memset(&{path}, 0, sizeof {path});"]
+            inner = self.fill(f"{path}.v", typ[:-1], x)
+            return None if inner is None else [f"{path}.has = true;"] + inner
+        if typ in ("int", "int32", "real", "real32", "logical"):
+            lit = self.c_literal(typ, x)
+            return None if lit is None else [f"{path} = {lit};"]
+        if typ == "string":
+            if not (isinstance(x, str) and all(0 < ord(ch) < 128 for ch in x)):
+                return None
+            return [f"{path} = rt_str_new({c_string(x)}, {len(x)}, 0);"]
+        if typ in self.ifaces:
+            if x is None or x is NULL:
+                return [f"memset(&{path}, 0, sizeof {path});"]
+            if not isinstance(x, Record) or x.rdef.name not in self.members[typ]:
+                return None
+            inner = self.fill(f"{path}.u.m_{x.rdef.name}", x.rdef.name, x)
+            return None if inner is None else [f"{path}.tag = {self.members[typ].index(x.rdef.name) + 1};"] + inner
+        if typ in self.records:
+            if not isinstance(x, Record) or x.rdef.name != typ:
+                return None
+            out = [f"memset(&{path}, 0, sizeof {path});"]
+            for fd in self.records[typ].fields:
+                slot = x.fields.get(fd.name)
+                if slot is None or not isinstance(fd.type, str) or fd.allocatable:
+                    return None
+                part = self.fill_field(path, fd, slot[1])
+                if part is None:
+                    return None
+                out += part
+            return out
+        return None
+
     def field_default(self, fd, todo, rdef=None):
         """The C text of the default of field `fd`: a literal of the field's own kind (or a whole number for a real), or a constant
         expression the interpreter works out here; for an array field a list of texts, one per element."""
@@ -761,6 +851,9 @@ class Compiler:
             self.refuse("a file without a program")
         self.check_records()
         self.check_interfaces()
+        for name, fd, value in self.filled.values():
+            if self.fill_field("r", fd, value) is None:
+                self.refuse(f"the default of field '{fd.name}'", line=fd.line)
         if self.checker.errors:
             line, _, message, _ = self.checker.errors[0]
             raise NotCompiled(f"the program has a type error ({message})", line)
@@ -1500,10 +1593,19 @@ class Compiler:
         """`value` must be a record of the type `name` (anything else is the interpreter's runtime error: refused). Stored in an
         array of records (rank 1) it may also be a single one, which fills the array."""
         t = self.types.get(id(value))
+        if name in self.ifaces and rank == 1 and isinstance(value, ArrayLit) and value.items \
+                and not any(isinstance(x, Gen) for x in value.items):      # ss = [circle(1.0), square(2.0)]: each one fits
+            for x in value.items:
+                self.same_record(x, name, node)
+            self.iface_literals.add(id(value))
+            return
+        if name in self.ifaces and rank == 1 and t is not None and t.kind == "interface" and t.name == name and t.rank == 1 \
+                and not t.optional:                                       # ss = tt: same shape, every element copied
+            return
         if name in self.ifaces:
             ok = t is not None and t.rank == 0 and ((t.kind == "record" and t.name in self.members[name]) or
                                                    (t.kind == "interface" and t.name == name))
-            if not ok or (rank == 1 and t.kind == "interface"):          # (an element's own value is what is stored, not a whole array)
+            if not ok:
                 self.refuse(f"a value that is not a {name} (or a record that fits it)", node)
             return
         if t is None or t.kind != "record" or t.name != name or t.rank not in ((0, 1) if rank == 1 else (0,)):
@@ -2616,6 +2718,8 @@ class Compiler:
         t = self.types.get(id(e))
         if t is not None and t.kind in COLLECTIONS and id(e) not in self.coll_ok_nodes:
             self.refuse("a map or set used in an expression", e)
+        if id(e) in self.iface_literals:                  # (records of several types, stored item by item: st_assign)
+            return
         if not self.kind_ok(t):
             self.refuse(f"an expression of type {t if t is not None else 'unknown'}", e)
 
@@ -5564,6 +5668,14 @@ class Compiler:
             if target.name in self.out_recs:
                 self.emit(f"*set_{target.name} = UINT64_C({(1 << len(self.records[self.out_recs[target.name]].fields)) - 1});")
             return
+        if id(s.value) in self.iface_literals:          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
+            it = Type("interface", 0, False, t.name)
+            items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in s.value.items]
+            n = len(items)                              # (owned copies first: an item may be an element of this array)
+            self.emit(f'if ({name}.n != {n}) rt_fail({line}, "array shape mismatch: (%lld) vs ({n})", (long long){name}.n);')
+            for i, c in enumerate(items):
+                self.emit(f"rt_free_rec_{t.name}(&{name}.data[{i}]); {name}.data[{i}] = {c};")
+            return
         v = self.value(s.value)
         if t.kind == "string" and v.t.rank == 0:                        # one text in every element of the array
             k = self.loop_var()
@@ -5590,6 +5702,10 @@ class Compiler:
             return
         if isrec(t):                                          # an array of records: same shape, every element copied
             self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
+            if t.kind == "interface":                         # (an element never given a value: the interpreter's error)
+                k = self.loop_var()
+                self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
+                          f'rt_fail({line}, "cannot assign ? to {t.name}");')
             self.copy_records(name, v.atom, t.name)
             return
         if target.name in self.allocs:
@@ -6351,6 +6467,9 @@ class Compiler:
             if fc is not None:
                 kk, vk = KEYKINDS[fc.args[0]], VALKINDS[fc.args[1]] if fc.kind == "map" else -1
                 body.append(f"memset(&{m}, 0, sizeof {m}); {m}.kk = {kk}; {m}.vk = {vk};")
+                continue
+            if id(fd) in self.filled:                            # a record, interface value or text default, or an array of them
+                body.extend(self.fill_field("r", fd, self.filled[id(fd)][2]))
                 continue
             if self.ftype(fd) in self.records or self.ftype(fd) in self.ifaces or self.fopt(fd) and fd.init is None:
                 value = f"d_{self.ftype(fd)}()"

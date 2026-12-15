@@ -1,0 +1,18 @@
+! Not compiled yet: a module variable that is an array of interface values.
+module m
+  public interface figure
+    function area(self) -> real
+  end interface
+  public record square is figure
+    real :: side
+    function area(self) -> real
+      return self.side * self.side
+    end function
+  end record
+  public figure[2] :: ms
+end module
+program p
+  use m: figure, square, ms
+  @ms = [square(1.0), square(2.0)]
+  println(ms[2].area())
+end program
