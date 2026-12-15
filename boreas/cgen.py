@@ -1950,17 +1950,17 @@ class Compiler:
                 return Type(base, 0, True)
             return Type("record", 0, True, base) if base in self.records else None
         if d.type in self.ifaces:
-            if d.dims is not None and len(d.dims) == 1 and not d.allocatable and not d.const:
+            if d.dims is not None and len(d.dims) == 1 and not d.allocatable:
                 return Type("interface", 1, False, d.type)
-            return None if d.dims is not None or d.allocatable or d.const else Type("interface", 0, False, d.type)
+            return None if d.dims is not None or d.allocatable else Type("interface", 0, False, d.type)
         if d.type in self.records:
-            if d.dims is not None and len(d.dims) == 1 and not d.allocatable and not d.const:      # a fixed-size array of records
+            if d.dims is not None and len(d.dims) == 1 and not d.allocatable:      # a fixed-size array of records
                 return Type("record", 1, False, d.type)
-            return None if d.dims is not None or d.allocatable or d.const else Type("record", 0, False, d.type)
+            return None if d.dims is not None or d.allocatable else Type("record", 0, False, d.type)
         if d.type == "file":
             return None if d.dims is not None or d.allocatable or d.const else Type("file")
         if d.type == "string":
-            if d.dims is not None and len(d.dims) == 1 and not d.const:       # a text array: fixed in size, or allocatable
+            if d.dims is not None and len(d.dims) == 1:                       # a text array: fixed in size, or allocatable
                 return Type("string", 1)
             return None if d.dims is not None or d.allocatable else Type("string")
         if d.type not in CKINDS:

@@ -46,15 +46,22 @@ def lexer_hint(src, pos):
 
 
 def suggest(name, candidates):
-    """` (did you mean 'println'?)` for a name close to one of the candidates, or ''."""
-    close = difflib.get_close_matches(name, sorted(set(candidates) | STATEMENT_WORDS), n=1, cutoff=0.8)
+    """` (did you mean 'println'?)` for a name close to one of the candidates, or '' (never the name itself)."""
+    close = difflib.get_close_matches(name, sorted((set(candidates) | STATEMENT_WORDS) - {name}), n=1, cutoff=0.8)
     return f" (did you mean '{close[0]}'?)" if close else ""
+
+
+# statements written as if they were functions: `allocate(a(2))`
+STATEMENT_CALLS = {"allocate": "'allocate' is a statement, not a function: write `allocate a[n]`",
+                   "deallocate": "'deallocate' is a statement, not a function: write `deallocate a`"}
 
 
 def name_hint(name, candidates=()):
     """What to add after "'x' is not declared" or "unknown function 'x'"."""
     if name in FOREIGN:
         return f"; {FOREIGN[name]}"
+    if name in STATEMENT_CALLS:
+        return f"; {STATEMENT_CALLS[name]}"
     return suggest(name, candidates)
 
 

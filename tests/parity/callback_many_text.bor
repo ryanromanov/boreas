@@ -1,0 +1,13 @@
+! Not compiled yet: a procedure parameter with several results that are not numbers or logicals.
+function both(int :: x) -> (string :: a, string :: b)
+  return "a", "b"
+end function
+subroutine use_it(function(int) -> (string, string) :: f)
+  string :: a
+  string :: b
+  (a, b) = f(1)
+  println(a, b)
+end subroutine
+program p
+  call use_it(both)
+end program

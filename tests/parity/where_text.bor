@@ -1,0 +1,9 @@
+! Not compiled yet: an assignment of texts inside where.
+program p
+  string[3] :: s = ["a", "b", "c"]
+  int[3] :: n = [1, 2, 3]
+  where n > 1 then
+    s = "z"
+  end where
+  println(s)
+end program
