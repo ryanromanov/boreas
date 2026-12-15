@@ -1,4 +1,3 @@
-! Not compiled yet: an optional value used as a plain one after present() says it is there.
 function pick(int[] :: a, int? :: k) -> int?
   if present(k) then
     return a[k]

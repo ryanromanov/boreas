@@ -1,0 +1,6 @@
+! Not compiled yet: text() of a complex number (plain or optional).
+program p
+  complex :: z = cmplx(1.0, 2.0)
+  complex? :: w = cmplx(0.5, -1.0)
+  println(text(z), text(w))
+end program

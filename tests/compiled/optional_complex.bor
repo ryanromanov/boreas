@@ -1,4 +1,3 @@
-! Not compiled yet: an optional complex number (complex?).
 program p
   complex? :: z
   println(present(z))

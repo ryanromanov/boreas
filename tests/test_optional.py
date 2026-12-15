@@ -72,6 +72,12 @@ class OptionalValueTests(unittest.TestCase):
             with self.subTest(name):
                 fails(self, f"  real? :: x\n  println({name}(x))", f"{name}() cannot be used with null")
 
+    def test_a_null_do_loop_bound_is_an_error(self):
+        for loop in ("do i = 1, k", "do i = k, 3", "do i = 1, 3, k"):
+            with self.subTest(loop):
+                fails(self, f"  int? :: k\n  int :: i\n  {loop}\n    println(i)\n  end do",
+                      "a do loop bound cannot be null; check with present() or use ??")
+
     def test_integer_widens_into_optional_real(self):
         self.assertEqual(out("  real? :: x\n  x = 3\n  println(x)"), ["3.0"])
 

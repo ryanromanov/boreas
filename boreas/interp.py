@@ -1938,6 +1938,8 @@ class Interp:
             ref = self.resolve(Var(s.var), env, s.line)
             lo, hi = self.eval(s.lo, env), self.eval(s.hi, env)
             step = self.eval(s.step, env) if s.step else 1
+            if lo is NULL or hi is NULL or step is NULL:
+                raise LangError(f"line {s.line}: a do loop bound cannot be null; check with present() or use ??")
             if step == 0:
                 raise LangError(f"line {s.line}: do step cannot be zero")
             i, exited = lo, False

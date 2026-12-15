@@ -73,7 +73,22 @@ CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
 
 
-CONVERTERS = ("real", "real32", "int", "int32", "int8", "int16", "int64")     # the conversions an optional value may be given to (it must be present)
+CONVERTERS = ("real", "real32", "int", "int32", "int8", "int16", "int64")
+# What the interpreter says when a built-in function's first argument is an absent optional value, by function.
+NULL_ARG = {**{n: f"{n}() cannot be used with null" for n in (
+                "abs", "acos", "acosh", "aint", "anint", "asin", "asinh", "atan", "atanh", "ceiling", "cos", "cosh", "erf", "erfc",
+                "exp", "floor", "gamma", "log", "log10", "log_gamma", "nint", "sin", "sinh", "sqrt", "tan", "tanh")},
+            **{n: f"{n}(): needs a real number, got null" for n in ("bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1", "isinf", "isnan")},
+            **{n: f"{n}(): needs whole numbers, got null" for n in ("bit_size", "bitnot", "leadz", "popcnt", "trailz")},
+            **{n: f"{n}(): needs a string, got null" for n in ("adjustl", "adjustr", "len", "len_trim", "lower", "trim", "upper", "index")},
+            "tf": "tf(): needs a logical, got null",
+            **{n: f"{n}(): needs a complex number, got null" for n in ("aimag", "conjg")},
+            **{n: f"{n}(): needs text or a number, got null" for n in ("left", "right")},
+            "fixed": "fixed(): needs a real or integer number, got null"}
+NULL_INDEX = "array index must be integer"
+NULL_CONDITION = "condition must be logical, got null"
+NULL_SELECT = "select case needs an integer, string or logical value, got null"
+NULL_LOOP = "a do loop bound cannot be null; check with present() or use ??"     # the conversions an optional value may be given to (it must be present)
 PLAIN_FIELD = ("int", "int32", "real", "real32", "logical", "string")
 
 
@@ -234,6 +249,7 @@ class Compiler:
         self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
+        self.null_msgs = {}             # node -> the interpreter's message when it is an absent optional value (for every body)
 
     # -- refusing what is not handled ---------------------------------------------------------------------------
     def refuse(self, what, node=None, line=None):
@@ -246,7 +262,7 @@ class Compiler:
         if t.kind in COLLECTIONS:                        # a map or set of the kinds the runtime has
             return t.rank == 0 and not t.optional and self.coll_ok(t)
         if t.optional:                                   # a single number, logical, text or record that may be absent
-            return t.rank == 0 and (t.kind in KINDS or t.kind == "string" or
+            return t.rank == 0 and (t.kind in KINDS or t.kind in ("string", "complex") or
                                     (t.kind == "record" and t.name in self.records and not self.has_iface.get(t.name)))
         if isrec(t):
             return t.rank in (0, 1) and (t.name in self.records or t.name in self.ifaces)
@@ -475,8 +491,8 @@ class Compiler:
                 iface = base in self.all_ifaces
                 if fd.allocatable or (base not in CKINDS and base != "string" and base not in todo and not iface):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
-                if fd.type == "complex" and fd.init is not None or base == "complex" and self.fopt(fd):
-                    self.refuse(f"the default or optional form of the complex field '{fd.name}'", line=fd.line)
+                if fd.type == "complex" and fd.init is not None:
+                    self.refuse(f"the default of the complex field '{fd.name}'", line=fd.line)
                 if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.dims is not None:                        # a fixed-size array of numbers, records or interface values
@@ -535,7 +551,7 @@ class Compiler:
         def note(typ):
             if isinstance(typ, str) and typ.endswith("?"):
                 base = typ[:-1]
-                if base in KINDS or base == "string" or base in self.records:
+                if base in KINDS or base in ("string", "complex") or base in self.records:
                     bases.add(base)
         for r in self.records.values():
             for fd in r.fields:
@@ -848,7 +864,7 @@ class Compiler:
         if t.known and t.kind == "string" and t.rank == 1 and not t.optional:         # an array of texts (only as an `in` parameter)
             return t
         if t.known and t.optional:
-            return t if t.kind in KINDS and t.rank == 0 else None
+            return t if (t.kind in KINDS or t.kind == "complex") and t.rank == 0 else None
         if not t.known or t.kind not in CKINDS or not 0 <= t.rank <= MAX_RANK:
             return None
         return t
@@ -1037,12 +1053,20 @@ class Compiler:
                 continue
             if kind is Do and s.var in fixed:
                 self.refuse(f"a loop over the constant or parameter '{s.var}'", s)
+            if kind is If:
+                for cond, _ in s.branches:
+                    self.may_be_null(cond, NULL_CONDITION)
+            if kind is DoWhile:
+                self.may_be_null(s.cond, NULL_CONDITION)
+            if kind is Do:                                     # (all three worked out first, then checked: see st_do)
+                self.opt_ok.update(id(p) for p in (s.lo, s.hi, s.step) if p is not None)
             if kind in (If, Do, DoWhile, Stop, Exit, Cycle, Comment, Break):
                 continue
             if kind is SelectType:
                 self.check_select_type(s)
                 continue
             if kind is Select:
+                self.may_be_null(s.subject, NULL_SELECT)
                 self.check_select(s.subject, [c.values for c in s.cases], s)
                 continue
             if kind in (Allocate, Deallocate):
@@ -1970,7 +1994,7 @@ class Compiler:
             base = d.type[:-1]
             if d.dims is not None or d.allocatable or d.const:
                 return None
-            if base in KINDS or base == "string":
+            if base in KINDS or base in ("string", "complex"):
                 return Type(base, 0, True)
             return Type("record", 0, True, base) if base in self.records else None
         if d.type in self.ifaces:
@@ -2362,12 +2386,14 @@ class Compiler:
             if self.kind_ok(t) and t.rank != 0 and self.whole_field_ok(e):
                 return                                  # a whole array field, read as an array in place
             if self.kind_ok(t) and self.field_section(e):
+                self.null_subscripts(e.args)            # (r.v[1:k?])
                 return                                  # a section of an array field: its bounds are checked as expressions
             if not self.kind_ok(t) or t.rank != 0:
                 if id(e) not in self.skip:
                     self.refuse(f"a field of type {t if t is not None else 'unknown'}", e)
                 return
             if e.args is not None:                      # one element of an array field: the subscript is a whole number
+                self.null_subscripts(e.args)            # (r.v[k?])
                 at = self.types.get(id(e.args[0]))
                 if at is None or at.rank != 0 or at.kind not in ("int", "int32"):
                     self.refuse("an array field subscript that is not a whole number", e)
@@ -2404,16 +2430,20 @@ class Compiler:
             if any(self.is_optional_value(x) for x in operands):             # which operators take an optional operand
                 kinds_ = {self.types[id(x)].kind for x in operands}
                 numeric = all(self.types[id(x)].kind in ("int", "int32", "real", "real32") for x in operands)
+                withcx = all(self.types[id(x)].kind in ("int", "int32", "real", "real32", "complex") for x in operands)
                 if kind is Unary:
                     ok = e.op in ("-", "not") and self.types[id(e.operand)].kind != "null"
                 elif e.op == "??":
                     ok = self.types[id(e.left)].optional and self.types[id(e.right)].kind != "null" and \
                         self.coalesce_ok(e)
                 elif e.op in ("==", "/="):
-                    ok = "null" in kinds_ or ((numeric or kinds_ <= {"string", "logical"}) and
+                    ok = "null" in kinds_ or ((withcx or kinds_ <= {"string", "logical"}) and
                                               all(self.types[id(x)].rank == 0 for x in operands))       # (an array next to an optional: not compiled)
                 else:
-                    ok = e.op in ("+", "-", "*", "/", "**", "<", "<=", ">", ">=") and numeric
+                    ok = (e.op in ("+", "-", "*", "/", "**", "<", "<=", ">", ">=") and numeric) \
+                        or (e.op in ("+", "-", "*", "/", "**") and withcx) \
+                        or (e.op in ("and", "or") and kinds_ == {"logical"}) or (e.op == "+" and kinds_ == {"string"})
+                    ok = ok and all(self.types[id(x)].rank == 0 for x in operands)
                 if not ok:
                     self.refuse(f"an optional operand of '{e.op}'", e)
                 self.opt_ok.update(id(x) for x in operands)
@@ -2449,10 +2479,27 @@ class Compiler:
             elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
                      or isinstance(x, Gen) for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
+        if kind is Apply and not e.bracket and e.name in NULL_ARG and self.fn(e.name) is None and e.name not in self.vtypes \
+                and e.args and not any(isinstance(a, NamedArg) for a in e.args) and all(self.simple(a) for a in e.args[1:]):
+            self.may_be_null(e.args[0], NULL_ARG[e.name])        # sqrt(x?), len(s?): present, or the interpreter's message
+        if kind is Apply and not e.bracket and e.name in ("min", "max") and self.fn(e.name) is None and e.name not in self.vtypes \
+                and len(e.args) >= 2 and not any(isinstance(a, NamedArg) for a in e.args):
+            for a in e.args:                                   # min(k?, 2): all worked out, then present, or the message
+                at = self.types.get(id(a))
+                if at is not None and at.optional and at.rank == 0 and at.kind in ("int", "int32", "real", "real32"):
+                    self.opt_ok.add(id(a))
+        if kind is Apply and not e.bracket and e.name == "text" and self.fn(e.name) is None and e.name not in self.vtypes \
+                and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
+            at = self.types.get(id(e.args[0]))
+            if at is not None and at.optional and at.rank == 0 and at.kind in (*KINDS, "string"):     # text(x?): "null" when absent
+                self.opt_ok.add(id(e.args[0]))
+        if kind is Apply and e.bracket and not e.chain and e.name in self.vtypes and self.vtypes[e.name] is not None \
+                and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS:
+            self.null_subscripts(e.args)
         if kind is Apply and e.name in CONVERTERS and not e.bracket and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
-            if at is not None and at.optional and at.rank == 0 and at.kind in KINDS:      # real(x?), int(x?): x must be present
+            if at is not None and at.optional and at.rank == 0 and (at.kind in KINDS or (at.kind == "complex" and e.name in ("real", "real32"))):      # real(x?), int(x?): x must be present
                 self.opt_ok.add(id(e.args[0]))
         if kind is Apply:
             if e.chain:
@@ -3034,7 +3081,14 @@ class Compiler:
         converts to real32 stays a whole number, because the interpreter works `int op real32` out in double precision
         and rounds once (16777217 + 0.5 is 16777218.0, not 16777216.0)."""
         v = self.raw(e)
+        if v.t.optional and id(e) in self.null_msgs:       # an optional value where a plain one is needed: present, or the message
+            msg = self.null_msgs[id(e)]                     # (a condition's names the statement, as an operator's does)
+            v = self.unwrap(v, msg, (self.where_top or self.line) if msg == NULL_CONDITION else None)
         self.last_raw[id(e)] = v                           # (before the checker's conversion: a complex power shows its operands as written)
+        return self.converted(e, v, exact)
+
+    def converted(self, e, v, exact=False):
+        """The value `v` of `e` after the conversion the checker recorded for `e` (none for an optional value)."""
         target = self.conv.get(id(e))
         if v.t.optional or v.t.kind == "null":
             return v
@@ -3920,6 +3974,31 @@ class Compiler:
             return self.narrow(v.atom, v.t.kind, target.kind, self.line, what)
         return v.atom
 
+    def may_be_null(self, node, message):
+        """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with the
+        interpreter's `message` when absent."""
+        t = self.types.get(id(node))
+        if t is not None and t.optional and t.rank == 0:
+            self.opt_ok.add(id(node))
+            self.null_msgs[id(node)] = message
+
+    def simple(self, e):
+        """Is `e` worked out without side effects or errors of its own (a name, a literal, or a field of a record that is there)?"""
+        if isinstance(e, FieldAccess) and e.args is None and not e.call and not e.chain:
+            bt = self.types.get(id(e.base))
+            return bt is not None and bt.kind == "record" and bt.rank == 0 and not bt.optional and self.simple(e.base)
+        return isinstance(e, (Var, Num, Str, Bool)) or (isinstance(e, Unary) and e.op == "-" and isinstance(e.operand, Num))
+
+    def null_subscripts(self, args):
+        """`a[k?]`, `a[1:k?]`: an optional subscript must be present (else the interpreter's message). Only when nothing after
+        it does anything of its own: the interpreter checks a section's bounds after working them all out, so a call there
+        (`a[k:f(3)]`) would come first."""
+        parts = [x for a in args for x in ((a.lo, a.hi, a.step) if isinstance(a, Slice) else (a,)) if x is not None]
+        optional = [i for i, x in enumerate(parts) if self.types.get(id(x)) is not None and self.types[id(x)].optional]
+        if optional and all(self.simple(x) for x in parts[optional[0] + 1:]):
+            for x in parts:
+                self.may_be_null(x, NULL_INDEX)
+
     def unwrap(self, v, message, line=None):
         """The value inside the optional value `v`, after stopping with `message` if there is none."""
         self.emit(f"if (!{v.atom}.has) rt_fail({line or self.line}, {c_string(message)});")
@@ -4005,6 +4084,14 @@ class Compiler:
         name, line = e.name, self.line
         fortran = len(e.args) == 4
         v = [self.value(a) for a in e.args[:3]]               # (a fourth argument is the style, a literal)
+        if name == "text" and v[0].t.optional:                 # absent: "null", as the interpreter shows it
+            plain = V(Type(v[0].t.kind), f"{v[0].atom}.v")
+            k, a = plain.t.kind, plain.atom
+            shown = {"int": f"rt_text_int({a}, {line})", "int32": f"rt_text_int({a}, {line})", "int8": f"rt_text_int({a}, {line})",
+                     "int16": f"rt_text_int({a}, {line})", "real": f"rt_text_real({a}, {line})",
+                     "real32": f"rt_text_real32({a}, {line})", "logical": f"rt_text_bool({a}, {line})",
+                     "string": f"rt_str_copy({a}, {line})"}[k]
+            return V(Type("string"), self.tmp_str(f'{v[0].atom}.has ? {shown} : rt_str_cstr("null", {line})'))
         if name == "text":
             t, is_text = self.as_text(v[0])
             return V(Type("string"), self.tmp_str(f"rt_str_copy({t}, {line})") if is_text else t)
@@ -4603,6 +4690,12 @@ class Compiler:
         if name in SPECIALS:
             return V(Type("real"), self.tmp("double", "NAN" if name == "nan" else "INFINITY"))
         vals = [self.value(a, exact=name in ("mod", "min", "max") or name in ELEMENTAL2 or name in BITFUNCS) for a in e.args]
+        if name in ("min", "max") and any(v.t.optional for v in vals):     # all worked out, then: present, or the message
+            kinds = [self.types[id(a)].kind for a in e.args]
+            shown = [f'({v.atom}.has ? "{k}" : "null")' if v.t.optional else f'"{k}"' for v, k in zip(vals, kinds)]
+            need = " && ".join(f"{v.atom}.has" for v in vals if v.t.optional)
+            self.emit(f'if (!({need})) rt_fail({line}, "{name}() cannot be used with {", ".join(["%s"] * len(vals))}", {", ".join(shown)});')
+            vals = [self.converted(a, V(Type(v.t.kind), f"{v.atom}.v"), exact=True) if v.t.optional else v for a, v in zip(e.args, vals)]
         vals = self.adapt_literal_args(e.args, vals, line)
         if name == "norm2":
             a, k, f = vals[0], self.loop_var(), self.tmp("rt_fsum", "{0}")
@@ -5471,7 +5564,8 @@ class Compiler:
         self.emit(f"rt_free_{t.kind}(&{name});")
 
     def st_if(self, s):
-        self.if_chain(s.branches, s.orelse)
+        lines = s.lines if s.lines and len(s.lines) == len(s.branches) else [s.line] * len(s.branches)
+        self.if_chain(s.branches, s.orelse, s.line, lines)
 
     def with_copy(self, node, name, body):
         """Write `body` with `name` standing for the copy `node` made (a select type case or an `is` test)."""
@@ -5486,9 +5580,12 @@ class Compiler:
             else:
                 self.vars[name] = saved
 
-    def if_chain(self, branches, orelse):
+    def if_chain(self, branches, orelse, top=None, lines=None):
         (cond, body), rest = branches[0], branches[1:]
+        if top is not None:                    # an error in an `else if` condition: an operator's names the `if`, anything else its own line
+            self.line, self.where_top = lines[0], (top if lines[0] != top else None)
         c = self.cond(cond)
+        self.where_top = None
         self.emit(f"if ({c}) {{")
         self.depth += 1
         if isinstance(cond, IsType) and cond.var:
@@ -5503,7 +5600,7 @@ class Compiler:
                 self.emit("{")
                 self.depth += 1
                 self.line = getattr(rest[0][0], "line", 0) or self.line
-                self.if_chain(rest, orelse)
+                self.if_chain(rest, orelse, top, lines[1:] if lines else None)
                 self.depth -= 1
                 self.emit("}")
             else:
@@ -5736,9 +5833,19 @@ class Compiler:
         for part in (s.lo, s.hi, s.step):
             if part is not None and self.types[id(part)].kind not in WHOLE:
                 raise NotCompiled("a do loop with bounds that are not whole numbers", line)
-        lo = self.scalar(s.lo, "int")
-        hi = self.scalar(s.hi, "int")
-        step = self.scalar(s.step, "int") if s.step is not None else "INT64_C(1)"
+        parts = [self.value(p) if p is not None else None for p in (s.lo, s.hi, s.step)]
+        absent = [f"!{v.atom}.has" for v in parts if v is not None and v.t.optional]
+        if absent:                                       # all three worked out, then checked, as the interpreter does
+            self.emit(f"if ({' || '.join(absent)}) rt_fail({line}, {c_string(NULL_LOOP)});")
+        atoms = []
+        for v in parts:
+            if v is None:
+                atoms.append("INT64_C(1)")
+            elif v.t.optional:
+                atoms.append(f"(int64_t){v.atom}.v")
+            else:
+                atoms.append(self.narrow(v.atom, v.t.kind, "int", line, "") if v.t.kind != "int" else v.atom)
+        lo, hi, step = atoms
         label, ident = self.new_loop(s)
         self.emit(f"int64_t lo{ident} = {lo}, hi{ident} = {hi}, st{ident} = {step};")
         self.emit(f"rt_check_step(st{ident}, {line});")

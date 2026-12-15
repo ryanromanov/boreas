@@ -1,0 +1,8 @@
+! Not compiled yet: a default for an optional field.
+record counter
+  int? :: limit = 10
+end record
+program p
+  counter :: c
+  println(c, c.limit ?? 0)
+end program
