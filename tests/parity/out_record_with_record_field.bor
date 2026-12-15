@@ -1,0 +1,17 @@
+! Not compiled yet: an out parameter of a record whose field is a record (not an optional one).
+record point
+  real :: x = 0.0
+end record
+record path
+  point :: start
+  int :: n = 0
+end record
+subroutine make(out path :: q)
+  @q.n = 2
+  @q.start = point(1.0)
+end subroutine
+program p
+  path :: q
+  call make(@q)
+  println(q)
+end program

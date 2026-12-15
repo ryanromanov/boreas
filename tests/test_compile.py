@@ -1155,7 +1155,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(MODULE_DEFS + "program t\n  use other: counter\n  counter = 5\nend program\n", "wrong `@` mark")
         self.refused("module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n", "module constant or variable 'v'")
         self.refused("module m\n  public int :: k = 1\nend module\nprogram t\n  use m: k\n  int :: k\n  println(1)\nend program\n", "a name imported here")
-        self.refused("record p\n  string[2] :: s = [\"a\", \"b\"]\nend record\nprogram t\n  p :: x\n  println(x)\nend program\n", "field 's' of record 'p'")
+        self.refused("record p\n  string[2] :: s = [\"\u00e9\", \"b\"]\nend record\nprogram t\n  p :: x\n  println(x)\nend program\n", "the default of field 's'")
         self.refused("record p\n  string :: s = \"h\u00e9\"\nend record\nprogram t\nend program\n", "the default of field 's'")
         self.refused("record p\n  string :: s\nend record\nprogram t\n  p :: q\n  q.s = 5\nend program\n", "cannot assign int to string")
         self.refused(prog('  int :: n = 1\n  println(present(try_open("x", "read")), n)'), "the function 'try_open'")
@@ -2215,6 +2215,41 @@ WHERE_TEXT_CASES = {
     'loop': '  int :: i\n  do i = 1, 500\n    where n > 2 then\n      s = u + "x"\n    elsewhere\n      s = s + ""\n    end where\n  end do\n  println(s)',
     'self swap': '  where n > 0 then\n    s = s[4:1:-1]\n  end where\n  println(s)',
 }
+
+
+FIELD_DEFAULT_DEFS = 'module shapes\n  public const real :: big = 4.0\n  public interface figure\n    function area(self) -> real\n  end interface\n  public record circle is figure\n    real :: r = 1\n    string :: label = "c"\n    function area(self) -> real\n      return self.r\n    end function\n  end record\n  public record square is figure\n    real :: side\n    int? :: count = 3\n    function area(self) -> real\n      return self.side * self.side\n    end function\n  end record\n  public record point\n  real :: x = 1.0\n  real :: y\n  string? :: name = null\n  end record\n  public record path\n  point[2] :: pts = [point(x = 1.0), point(y = 2)]\n  string[3] :: names = ["a", "b" + "c", repeat("d", 2)]\n  point :: start = point(big, -1.0, "s")\n  point? :: finish = point(name = "f")\n  point? :: none = null\n  int :: n = 7\n  end record\n  public record scene\n  figure[2] :: items = [circle(), square(2.0)]\n  figure :: one = square(big)\n  path :: route\n  end record\nend module\n'
+FIELD_DEFAULT_CASES = {'print': 'path :: q\n  scene :: s\n  println(q)\n  println(s)', 'copy': 'path :: a\n  path :: b\n  b = a\n  b.names[1] = "z"\n  b.pts[1].x = 9.0\n  println(a)\n  println(b)', 'array': 'path[3] :: qs\n  qs[2].n = 0\n  println(qs[3].pts[2], qs[1].names)', 'iface': 'scene :: s\n  println(s.items[1].area(), s.items[2].area(), s.one.area(), s.route.start)', 'iface replace': 'scene :: s\n  s.items[1] = square(3.0)\n  println(s.items[1].area())', 'loop': 'path :: q\n  int :: i\n  do i = 1, 3\n    q = path()\n    q.names[2] = "x"\n  end do\n  println(q)', 'select': 'scene :: s\n  select type s.items[2] as sq\n    case square\n      println(sq.count ?? 0)\n    case default\n      println("other")\n  end select', 'constructor': 'path :: q\n  q = path(n = 1)\n  println(q)'}
+OUT_DEFAULT_DEFS = 'interface figure\n  function area(self) -> real\nend interface\nrecord square is figure\n  real :: side\n  function area(self) -> real\n    return self.side * self.side\n  end function\nend record\nrecord point\n  real :: x = 1.0\nend record\nrecord box\n  point? :: finish = point(5.0)\n  figure :: one = square(3.0)\n  int? :: limit = 10\n  string? :: tag = "t"\n  int :: n = 0\nend record\nsubroutine make(out box :: b)\n  @b.n = 2\nend subroutine\nsubroutine make2(out box :: b)\n  @b.n = 3\n  @b.limit = null\n  @b.finish = null\nend subroutine\n'
+IFACE_ARRAY_HEAD = 'interface figure\n  function area(self) -> real\nend interface\nrecord circle is figure\n  real :: r\n  string :: label = "c"\n  function area(self) -> real\n    return 3.0 * self.r ** 2\n  end function\nend record\nrecord square is figure\n  real :: side\n  function area(self) -> real\n    return self.side * self.side\n  end function\nend record\nfunction noisy(real :: v) -> real\n  println("noisy", v)\n  return v\nend function\nprogram p\n  figure[2] :: ss\n  figure[2] :: tt\n  figure :: one\n  circle :: c\n  one = square(9.0)\n  c = circle(4.0)\n'
+IFACE_ARRAY_CASES = {'self swap': 'ss = [circle(1.0), circle(2.0)]\n  ss = [ss[2], ss[1]]\n  println(ss)', 'unassigned item': 'ss = [tt[2], c]\n  println(ss)', 'two circles': 'ss = [circle(1.0), circle(3.0)]\n  println(ss[2].area(), ss)', 'mixed': 'ss = [circle(1.0), square(2.0)]\n  println(ss)', 'vars': 'ss = [one, c]\n  println(ss)', 'too many': 'ss = [circle(1.0), circle(3.0), circle(2.0)]', 'too few': 'ss = [circle(1.0)]', 'order': 'ss = [circle(noisy(1.0)), square(noisy(2.0)), circle(noisy(3.0))]', 'copy': 'tt[1] = circle(2.0)\n  tt[2] = square(4.0)\n  ss = tt\n  tt[1] = c\n  println(ss, tt)', 'copy unassigned': 'tt[1] = circle(2.0)\n  ss = tt\n  println(ss[1].area())\n  println(ss[2].area())', 'replace': 'ss = [circle(1.0), circle(3.0)]\n  ss = [square(1.0), c]\n  ss = [ss[2], ss[1]]\n  println(ss)', 'loop': 'integer :: i\n  do i = 1, 3\n    ss = [circle(real(i)), square(2.0)]\n  end do\n  println(ss)', 'copy bad shape unassigned': 'figure[3] :: uu\n  uu[1] = c\n  ss = uu', 'fill': 'ss = circle(5.0)\n  println(ss)', 'fill var': 'ss = one\n  one = c\n  println(ss, one)', 'fill unassigned': 'figure :: z\n  ss = z\n  println(ss)', 'fill self': 'ss = circle(1.0)\n  ss[2] = square(2.0)\n  ss = ss[2]\n  println(ss)'}
+
+
+class FieldDefaultTests(unittest.TestCase):
+    def test_defaults_of_record_interface_and_text_fields(self):
+        # Worked out once by the interpreter and written into the record's C default, field by field.
+        for name, body in FIELD_DEFAULT_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, FIELD_DEFAULT_DEFS + "program p\n  use shapes: figure, circle, square, point, path, scene\n  "
+                                    + body + "\nend program\n")
+        for fields in ('string[2] :: names = "a"', "pt[2] :: ps = pt(3)", "pt? :: at = pt(1)", "pt :: at = pt(x = 2)"):
+            with self.subTest(fields):
+                same_as_interpreter(self, f"record pt\n  int :: x = 0\nend record\nrecord crew\n  {fields}\nend record\n"
+                                    "program p\n  crew :: c\n  println(c)\nend program\n")
+
+    def test_an_out_record_keeps_the_defaults_of_its_optional_and_interface_fields(self):
+        for body in ("  b.limit = 1\n  b.tag = null\n  call make(@b)\n  println(b)", "  call make2(@b)\n  println(b, b.one.area())"):
+            with self.subTest(body):
+                same_as_interpreter(self, OUT_DEFAULT_DEFS + "program p\n  box :: b\n" + body + "\nend program\n")
+
+    def test_literals_and_copies_stored_into_an_array_of_interface_values(self):
+        for name, body in IFACE_ARRAY_CASES.items():
+            with self.subTest(name):
+                src = IFACE_ARRAY_HEAD + "  " + body + "\nend program\n"
+                if name == "loop":
+                    src = src.replace("  integer :: i\n", "").replace("program p\n", "program p\n  int :: i\n")
+                same_as_interpreter(self, src)
+        same_as_interpreter(self, IFACE_ARRAY_HEAD.replace("program p\n", "subroutine put(inout figure[] :: xs)\n  @xs = [circle(1.0), "
+                                                           "square(2.0)]\nend subroutine\nprogram p\n") + "  call put(@ss)\n  println(ss)\nend program\n")
 
 
 class RecordArrayFieldTests(unittest.TestCase):

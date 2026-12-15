@@ -1,0 +1,53 @@
+! Defaults of fields that are records, interface values, optional records and arrays of texts, records and interface
+! values; array literals and copies stored into arrays of interface values.
+interface figure
+  function area(self) -> real
+end interface
+record circle is figure
+  real :: r = 1
+  string :: label = "c"
+  function area(self) -> real
+    return 3.0 * self.r ** 2
+  end function
+end record
+record square is figure
+  real :: side
+  int? :: count = 3
+  function area(self) -> real
+    return self.side * self.side
+  end function
+end record
+record point
+  real :: x = 1.0
+  real :: y
+  string? :: name = null
+end record
+record path
+  point[2] :: pts = [point(x = 1.0), point(y = 2)]
+  string[3] :: names = ["a", "b" + "c", repeat("d", 2)]
+  point :: start = point(4.0, -1.0, "s")
+  point? :: finish = point(name = "f")
+  point? :: none = null
+  string[2] :: blanks = "-"
+end record
+record scene
+  figure[2] :: items = [circle(), square(2.0)]
+  figure :: one = square(3.0)
+  path :: route
+end record
+program p
+  scene :: s
+  path :: q
+  figure[2] :: ss
+  figure[2] :: tt
+  println(s)
+  q.names[1] = "z"
+  println(q, path())
+  println(s.items[1].area(), s.items[2].area(), s.one.area())
+  ss = [circle(2.0), square(5.0)]
+  tt = ss
+  ss = [tt[2], circle(1.0)]
+  println(ss, tt)
+  tt = s.one
+  println(tt)
+end program
