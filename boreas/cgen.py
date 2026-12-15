@@ -481,8 +481,8 @@ class Compiler:
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.dims is not None:                        # a fixed-size array of numbers, records or interface values
                     d = fd.dims[0] if len(fd.dims) == 1 else None
-                    if not (isinstance(d, Num) and type(d.value) is int and d.value >= 0) or fd.type == "string" or \
-                            (fd.init is not None and (iface or fd.type in todo)):
+                    if not (isinstance(d, Num) and type(d.value) is int and d.value >= 0) or \
+                            (fd.init is not None and (iface or fd.type in todo or fd.type == "string")):
                         self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type}[])", line=fd.line)
                 if iface and fd.init is not None:
                     self.refuse(f"the default of field '{fd.name}'", line=fd.line)
@@ -1219,7 +1219,7 @@ class Compiler:
         subscript or a math function on its own line, so only expressions made of those (and variables and literals) are compiled."""
         for n in walk(e):
             k = type(n)
-            if k in (Var, Num, Bool, Unary, Binary, Slice):
+            if k in (Var, Num, Bool, Str, Unary, Binary, Slice):
                 continue
             if k is Apply and n.bracket and not n.chain and n.name in self.vtypes and self.vtypes[n.name] is not None \
                     and self.vtypes[n.name].rank > 0 and self.vtypes[n.name].kind in self.FITS:
@@ -1248,11 +1248,11 @@ class Compiler:
             if not isinstance(st, Assign):
                 self.refuse(f"a {type(st).__name__} statement inside where", st)
             tt, vt = self.types.get(id(st.target)), self.types.get(id(st.value))
-            if tt is None or vt is None or tt.rank < 1 or tt.optional or vt.optional or tt.kind not in self.FITS or tt.kind == "string" \
+            if tt is None or vt is None or tt.rank < 1 or tt.optional or vt.optional or tt.kind not in self.FITS \
                     or vt.rank not in (0, tt.rank) or (vt.kind not in self.WHERE_WIDEN.get(tt.kind, (tt.kind,)) and not (
                         tt.kind == "int32" and vt.kind == "int" and isinstance(st.value, Num) and isinstance(st.value.value, int)
                         and abs(st.value.value) < 2 ** 31)):
-                self.refuse("an assignment inside where that is not numbers or logicals of an array", st)
+                self.refuse("an assignment inside where that is not numbers, logicals or texts of an array", st)
             self.where_expr_ok(st.target, st)
             self.where_expr_ok(st.value, st)
             pre = Pre()
@@ -1283,13 +1283,17 @@ class Compiler:
             if self.types.get(id(root)) is None or not self.kind_ok(self.types[id(root)]):
                 self.refuse("a field of a type that is not handled", s)
             ft = self.types[id(root)]
+            if ft.rank != 0 and self.field_section(root):                   # x.v[2:3] = ...: numbers or logicals, one or several
+                if not self.fits_array_field(ft.kind, self.types.get(id(s.value))):
+                    self.refuse("a value of another kind stored in a section of an array field", s)
+                if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
+                    self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
+                return
             if ft.rank != 0:
                 if not self.whole_field_ok(root):
                     self.refuse("an assignment to a whole array field", s)
-                vt = self.types.get(id(s.value))
-                if vt is None or vt.optional or vt.rank not in (0, 1) or vt.kind not in KINDS \
-                        or (vt.kind == "logical") != (ft.kind == "logical") or not self.kind_ok(vt):
-                    self.refuse("a value that is not numbers or logicals stored in an array field", s)
+                if not self.fits_array_field(ft.kind, self.types.get(id(s.value))):
+                    self.refuse("a value of another kind stored in an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
                     self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
                 return
@@ -1487,7 +1491,7 @@ class Compiler:
     def field_source(self, e, node):
         """What a chain of fields `a.b.c` read starts at: a variable (its name), or a call that gives a record."""
         while isinstance(e, FieldAccess) and not self.is_method_call(e):
-            if e.chain or (e.args is not None and not self.field_element(e)):
+            if e.chain or (e.args is not None and not self.field_element(e) and not self.field_section(e)):
                 self.refuse("a field with subscripts", node)
             e = e.base
         if isinstance(e, Var):
@@ -1510,13 +1514,29 @@ class Compiler:
         numbers or logicals with its size written in the record?"""
         t = self.types.get(id(e))
         return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank == 1
-                and not t.optional and t.kind in KINDS and self.field_array(e)
+                and not t.optional and t.kind in (*KINDS, "string") and self.field_array(e)
                 and not (self.types.get(id(e.base)) is not None and self.types[id(e.base)].optional))
 
     def field_element(self, e):
         """Is `e` one element `a.f[i]` of an array field (a single subscript that is not a range)?"""
         return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and len(e.args) == 1
                 and not isinstance(e.args[0], Slice) and self.field_array(e))
+
+    def fits_array_field(self, kind, vt, ranks=(0, 1)):
+        """Can the value of type `vt` be stored in an array field of `kind` (numbers, logicals or texts), as the interpreter does?"""
+        if vt is None or vt.optional or vt.rank not in ranks or not self.kind_ok(vt):
+            return False
+        if kind == "string" or vt.kind == "string":
+            return kind == vt.kind
+        return vt.kind in KINDS and (vt.kind == "logical") == (kind == "logical")
+
+    def field_section(self, e):
+        """Is `e` a section `a.f[lo:hi:step]` of an array field of numbers or logicals of a record?"""
+        t = self.types.get(id(e))
+        bt = self.types.get(id(e.base)) if isinstance(e, FieldAccess) else None
+        return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and not e.call
+                and len(e.args) == 1 and isinstance(e.args[0], Slice) and self.field_array(e) and not bt.optional
+                and t is not None and t.rank == 1 and not t.optional and t.kind in (*KINDS, "string"))
 
     def field_array(self, e):
         """Is the field `e` names an array field of a record (its size is written in the record)?"""
@@ -1526,7 +1546,7 @@ class Compiler:
     def field_root(self, e, node):
         """The variable a chain of fields `a.b.c` starts at (anything but a plain variable is refused)."""
         while isinstance(e, FieldAccess):
-            if e.call or e.chain or (e.args is not None and not self.field_element(e)):
+            if e.call or e.chain or (e.args is not None and not self.field_element(e) and not self.field_section(e)):
                 self.refuse("a field with subscripts or a record's function", node)
             e = e.base
         if self.record_element(e):
@@ -1788,7 +1808,7 @@ class Compiler:
                 self.refuse(f"a computed value passed as {intent}", s)
             if isinstance(a, FieldAccess) and self.map_sub_type(a) is not None and intent in ("out", "inout"):
                 self.field_root(a.base, s)                   # an entry of a map that is a field: only its record must be a plain variable
-            elif intent == "out" and isinstance(a, FieldAccess):
+            elif intent == "out" and isinstance(a, FieldAccess) and not self.field_section(a):     # (a section goes in as a copy)
                 self.refuse("a field passed as out", s)
             elif intent == "inout" and isinstance(a, FieldAccess):
                 self.field_root(a, s)
@@ -1811,6 +1831,10 @@ class Compiler:
                     (isinstance(a, Apply) and a.bracket and a.name in self.vtypes and self.vtypes[a.name].kind in COLLECTIONS)
                     or self.map_sub_type(a) is not None) and not (intent == "inout" and self.is_coll_var(a)):
                 self.check_entry_arg(a, typ, intent, s)
+            if intent in ("out", "inout") and self.field_section(a):          # @x.v[1:2]: a copy, written back after the call
+                at_ = self.types[id(a)]
+                if pk.kind != at_.kind or pk.rank != 1 or pk.optional or self.dotted(a) is None:
+                    self.refuse(f"a section of the field '{self.dotted(a) or a.field}' passed as {intent}", s)
             if intent in ("out", "inout") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) \
                     and not self.section_arg_ok(a, pk):
                 self.refuse(f"a section of '{a.name}' passed as {intent}", s)
@@ -2337,6 +2361,8 @@ class Compiler:
             t = self.types.get(id(e))
             if self.kind_ok(t) and t.rank != 0 and self.whole_field_ok(e):
                 return                                  # a whole array field, read as an array in place
+            if self.kind_ok(t) and self.field_section(e):
+                return                                  # a section of an array field: its bounds are checked as expressions
             if not self.kind_ok(t) or t.rank != 0:
                 if id(e) not in self.skip:
                     self.refuse(f"a field of type {t if t is not None else 'unknown'}", e)
@@ -2579,9 +2605,8 @@ class Compiler:
             if by_name[fname].dims is not None:
                 ftp = self.field_type(by_name[fname])
                 vt = self.types.get(id(value))
-                if len(by_name[fname].dims) != 1 or ftp.kind not in KINDS or ftp.optional or vt is None or vt.optional \
-                        or vt.rank != 1 or vt.kind not in KINDS or (vt.kind == "logical") != (ftp.kind == "logical") \
-                        or not self.kind_ok(vt):
+                if len(by_name[fname].dims) != 1 or ftp.kind not in (*KINDS, "string") or ftp.optional \
+                        or not self.fits_array_field(ftp.kind, vt, ranks=(1,)):
                     self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
                 continue
             if self.fopt(by_name[fname]) or self.is_optional_value(value):
@@ -2790,7 +2815,7 @@ class Compiler:
             if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not isinstance(e.args[1], Num)):
                 self.refuse("size() of anything but an array and a literal dimension", e)
             a = e.args[0]
-            if isinstance(a, FieldAccess):                 # the array field of a record: its size is written in the record
+            if isinstance(a, FieldAccess) and not self.field_section(a):     # the array field of a record: its size is in the record
                 if a.args is not None or self.field_source(a, e) is None or not self.field_array(a):
                     self.refuse("size() of anything but a whole array field", e)
                 self.skip.add(id(a))
@@ -3100,6 +3125,8 @@ class Compiler:
             return self.map_read(e)
         if t is FieldAccess and self.types[id(e)].kind in COLLECTIONS:         # r.m: the map itself, in place
             return V(self.types[id(e)], self.field_lvalue(e))
+        if t is FieldAccess and self.field_section(e):              # x.v[1:2]: a copy of the section
+            return self.section(self.field_section_view(e))
         if t is FieldAccess and self.types[id(e)].rank == 1:         # a whole array field: a view of it, in place
             return V(self.types[id(e)], self.field_view(e))
         if t is FieldAccess:
@@ -3603,6 +3630,8 @@ class Compiler:
                 continue
             if info is not None and info[1] == "section":                 # m[k][lo:hi]: a section of the array under the key
                 a = self.entry_view(a)
+            if intent in ("inout", "out") and self.field_section(a):     # x.v[lo:hi]: a section of the record's array field
+                a = self.field_section_view(a)
             if intent in ("inout", "out") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args):    # a section: a copy, written back
                 plan = self.section_plan(a)
                 v = self.section_from(a, plan)
@@ -3763,7 +3792,10 @@ class Compiler:
 
     def store_whole(self, view, ft, v, line):
         """The value `v` (one value for every element, or an array of the same shape) stored in the array `view`."""
-        if v.t.rank == 0:
+        if v.t.rank == 0 and ft.kind == "string":                       # each element gets its own copy of the text
+            k = self.loop_var()
+            self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) rt_str_set(&{view}.data[{k}], {v.atom}, {line});")
+        elif v.t.rank == 0:
             atom = self.narrow(v.atom, v.t.kind, ft.kind, line, f"line {line}")
             k = self.loop_var()
             self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) {view}.data[{k}] = {atom};")
@@ -3787,6 +3819,20 @@ class Compiler:
         name = f"t{self.n}"
         self.emit(f"rt_{akind(ft)}_arr {name} = {{ {place}, {{ {n} }}, 1, {n} }};")
         return name
+
+    def field_section_view(self, e):
+        """`x.v[2:3]`: the array field as a variable of its own that the section code can work on, as `entry_view` does for a
+        map's entry. The interpreter's messages name the field (`x.v`)."""
+        whole = FieldAccess(e.base, e.field, None, e.line)
+        self.types[id(whole)] = Type(self.types[id(e)].kind, 1)
+        view = self.field_view(whole)
+        self.types.pop(id(whole), None)                  # (`whole` is gone after this: its id may be another node's later)
+        self.n += 1
+        name = f"$field{self.n}"
+        self.vars[name] = (Type(self.types[id(e)].kind, 1), view)
+        node = Apply(name, e.args, e.line, 0, True)
+        node.msg_name = self.dotted(e)
+        return node
 
     def field_lvalue(self, e):
         """The C lvalue of `a.b.c` (a chain of fields of a variable)."""
@@ -5201,6 +5247,13 @@ class Compiler:
                       f"rt_fail({line}, \"the value has shape %s, but the mask has shape %s\", a_, b_); }}")
         new = self.array_like(tv, tk)
         k = self.loop_var()
+        if tk == "string":                                             # each element a copy of the text it gets
+            picked = self.elem(vv, k) if vv.t.rank > 0 else vv.atom
+            self.emit(f"for (int64_t {k} = 0; {k} < {new}.n; {k}++) rt_str_set(&{new}.data[{k}], {chosen}.data[{k}] ? {picked} : "
+                      f"{self.elem(tv, k)}, {line});")
+            pre.v = V(Type(tk, tv.t.rank), new)
+            self.st_assign(assign)
+            return
         picked = self.cast(self.elem(vv, k), vv.t.kind, tk) if vv.t.rank > 0 else self.cast(vv.atom, vv.t.kind, tk)
         self.emit(f"for (int64_t {k} = 0; {k} < {new}.n; {k}++) {new}.data[{k}] = {chosen}.data[{k}] ? {picked} : {self.elem(tv, k)};")
         pre.v = V(Type(tk, tv.t.rank), new)
@@ -5239,6 +5292,10 @@ class Compiler:
         if isinstance(target, FieldAccess) and self.types[id(target)].kind in COLLECTIONS:   # r.m = other
             t, m, _ = self.coll_ref(target)
             self.emit(f"rt_map_set(&{m}, &{self.coll_value(s.value, t)}, {line});")
+            return
+        if isinstance(target, FieldAccess) and self.field_section(target):            # x.v[2:3] = [8.0, 9.0]
+            node = self.field_section_view(target)
+            self.assign_section(SimpleNamespace(target=node, value=s.value), Type(self.vars[node.name][0].kind, 1))
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1:      # a whole array field
             ft = self.types[id(target)]
@@ -6043,6 +6100,10 @@ class Compiler:
                 if self.fcoll(fd) is not None:
                     free.append(f"rt_map_free(&r->{m});")
                     copy.append(f"memset(&r.{m}, 0, sizeof r.{m}); rt_map_copy(&r.{m}, &a.{m}, 0);")
+                elif ft == "string" and fd.dims:                    # a fixed array of texts: each one its own
+                    n = fd.dims[0].value
+                    free.append(f"for (int i = 0; i < {n}; i++) rt_free_str(&r->{m}[i]);")
+                    copy.append(f"for (int i = 0; i < {n}; i++) r.{m}[i] = rt_str_new(rt_cs(a.{m}[i]), a.{m}[i].n, 0);")
                 elif ft == "string":
                     free.append(f"rt_free_str(&r->{m});")
                     copy.append(f"r.{m} = rt_str_new(rt_cs(a.{m}), a.{m}.n, 0);")

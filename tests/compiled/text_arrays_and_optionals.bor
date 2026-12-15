@@ -1,0 +1,20 @@
+function pick(string[] :: a, int? :: k) -> string?
+  if present(k) then
+    return a[k ?? 1]
+  end if
+  return null
+end function
+subroutine tag(inout string[] :: a, string? :: suffix)
+  @a[1] = a[1] + (suffix ?? "?")
+end subroutine
+program p
+  string[3] :: names = ["ann", "bo", "cy"]
+  allocatable string[] :: more
+  string? :: s
+  println(pick(names, 2) ?? "none", pick(names) ?? "none")
+  call tag(@names, "!")
+  call tag(@names)
+  s = pick(names, 1)
+  more = split("a b", " ")
+  println(names, s, more, s == "ann!?")
+end program

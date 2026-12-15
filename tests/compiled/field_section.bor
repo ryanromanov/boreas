@@ -1,4 +1,3 @@
-! Not compiled yet: a section of a record's array field (x.v[1:2]).
 record vec
   real[3] :: v
 end record
