@@ -1,7 +1,0 @@
-! Not compiled yet: an optional value as the key of a map.
-program p
-  string? :: t = "q"
-  map[string, int] :: m
-  m["q"] = 5
-  println(m[t])
-end program

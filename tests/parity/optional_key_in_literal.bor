@@ -1,0 +1,9 @@
+! Not compiled yet: an optional value as a key of a map literal or a member of a set literal.
+program p
+  string? :: t = "q"
+  map[string, int] :: m
+  set[string] :: s
+  m = {t: 1}
+  s = {t}
+  println(m, s)
+end program

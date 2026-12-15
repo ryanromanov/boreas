@@ -1,0 +1,5 @@
+! Not compiled yet: an optional value given to split().
+program p
+  string? :: t = " "
+  println(size(split("a b", t)))
+end program

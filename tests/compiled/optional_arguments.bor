@@ -1,0 +1,26 @@
+! Optional values as map keys, in text slices, as any argument of a built-in function, in achar() and iachar(),
+! and as defaults of optional fields.
+record counter
+  int? :: limit = 10
+  string? :: tag = "hi"
+  real? :: none = null
+end record
+program p
+  string? :: t = "q"
+  int? :: k = 2
+  real? :: x = 1.0
+  int? :: c = 65
+  string? :: s = "A"
+  map[string, int] :: m
+  string :: w = "hello"
+  counter :: box
+  m["q"] = 5
+  m[t] = m[t] + 1
+  println(m[t], has(m, t))
+  println(w[k:k + 1], w[k], w[:k])
+  w[k:k] = "E"
+  println(w)
+  println(left("abc", k), mod(k, 3), atan2(x, 1.0), sign(3, k), repeat("ab", k), fixed(2.5, k))
+  println(achar(c), iachar(s))
+  println(box, box.limit ?? 0, box.tag ?? "-", present(box.none))
+end program

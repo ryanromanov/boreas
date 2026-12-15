@@ -1,6 +1,0 @@
-! Not compiled yet: an optional value in a slice of text.
-program p
-  int? :: k = 2
-  string :: w = "hello"
-  println(w[k:k + 1])
-end program

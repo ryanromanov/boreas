@@ -78,6 +78,12 @@ class OptionalValueTests(unittest.TestCase):
                 fails(self, f"  int? :: k\n  int :: i\n  {loop}\n    println(i)\n  end do",
                       "a do loop bound cannot be null; check with present() or use ??")
 
+    def test_mod_of_null_names_the_types_not_a_division_by_zero(self):
+        for call, shown in (("mod(k, 3)", "null, int"), ("mod(7, k)", "int, null"), ("modulo(x, 2.0)", "null, real")):
+            with self.subTest(call):
+                fails(self, f"  int? :: k\n  real? :: x\n  println({call})", f"{call[:call.index('(')]}() cannot be used with {shown}")
+        fails(self, "  println(mod(7, 0))", "mod(7, 0): division by zero")
+
     def test_integer_widens_into_optional_real(self):
         self.assertEqual(out("  real? :: x\n  x = 3\n  println(x)"), ["3.0"])
 

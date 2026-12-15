@@ -1139,8 +1139,8 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  f :: x\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\nend program\n", "can be itself")
-        self.refused(prog('  string? :: t = "q"\n  map[string, int] :: m\n  m["q"] = 5\n  println(m[t])'), "a key that is not text")
-        self.refused(prog("  int? :: k = 2\n  println(mod(k, 3))"), "where a plain value is needed")
+        self.refused(prog('  string? :: t = "q"\n  map[string, int] :: m\n  m = {t: 5}\n  println(m)'), "a key that is not text")
+        self.refused(prog("  int? :: k = 2\n  println([k, 1])"), "where a plain value is needed")
         self.refused(OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\nend program\n", "through a record that may be absent")
         for body, text in FUNC_REFUSED:
             self.refused(prog(body), text)
@@ -2302,6 +2302,33 @@ def optional_place_head(present):
 ELSE_IF_CONDITIONS = ("a[i] > 0", "10 / z > 0", "sqrt(-1.0 * i) > 0.0", "f(i) > 0", "b", "-i > 0 and a[1] > 0")
 
 
+OPTIONAL_ARG_VALUES = {"i": ("int?", "2"), "r": ("real?", "1.5"), "s": ("string?", '"ab"'), "b": ("logical?", "true"),
+                       "p": ("string?", '"*"'), "j": ("int32?", "3")}
+OPTIONAL_ARG_CALLS = [("atan2", "rr"), ("mod", "ii"), ("modulo", "rr"), ("sign", "ji"), ("left", "sip"), ("right", "ii"), ("fixed", "rii"),
+                      ("btest", "ii"), ("ibits", "iii"), ("index", "ssb"), ("repeat", "si"), ("replace", "sss"), ("bessel_jn", "ir"),
+                      ("cmplx", "rr")]
+OPTIONAL_ARG_ORDER = ["mod(k, noisy(3))", "mod(noisy(3), k)", 'left(word("ab"), k)', "left(t, noisy(3))", "atan2(x, 1)",
+                      "fixed(x * 2.0, k)", "mod(mod(k, 5), 3)", 'repeat(t + "x", k)', "achar(k + 63)", "achar(k)", "iachar(t)",
+                      "cmplx(x)", "bessel_j0(x)"]
+OPTIONAL_KEY_DEFS = ('function noisy(int :: v) -> int\n  println("noisy", v)\n  return v\nend function\n'
+                     'function word(string :: w) -> string\n  println("word", w)\n  return w\nend function\n'
+                     "subroutine bump(inout int :: v)\n  @v = v + 1\nend subroutine\n"
+                     "record box\n  map[string, int] :: m\n  set[string] :: s\nend record\n")
+OPTIONAL_KEY_CASES = ["println(m[t])", "println(mi[k])", "m[t] = noisy(9)\n  println(m)", 'mi[k] = word("x")\n  println(mi)',
+                      "println(has(m, t), has(mi, k))", "println(bx.m[t])", "bx.m[t] = noisy(3)\n  println(bx.m)",
+                      "println(m[t] + noisy(1))", 'm[t] = m2["q"]\n  println(m)', 'm[word("a")] = noisy(1)\n  println(m)',
+                      'bx.m[word("a")] = noisy(1)\n  println(bx.m)', 'm["a"] = 1\n  m[word("a")] = m["a"] + noisy(2)\n  println(m)',
+                      "println(get(m, t), has(s, t), has(bx.s, t))", "call add(@s, t)\n  println(s)", "call remove(@m, t)\n  println(m)",
+                      "call add(@bx.s, t)\n  println(bx)", "call bump(@m[t])\n  println(m)", "call bump(@bx.m[t])\n  println(bx)",
+                      "println(g[t][noisy(1)], g[t][1:2])", "g[t][noisy(2)] = noisy(8)\n  println(g)"]
+OPTIONAL_SLICE_CASES = ["println(w[k:k + 1])", "println(w[k:], w[1:k], w[k])", "println(w[noisy(1):k])", "println(w[k:noisy(3)])",
+                        "println(w[k:9])", 'w[k] = "J"\n  println(w)', 'w[k:3] = word("EL")\n  println(w)', "println(g[k:k])",
+                        "println(w[j:j])", 'w[noisy(2):noisy(3)] = word("EL")\n  println(w)']
+OPTIONAL_FIELD_DEFAULTS = ('record counter\n  int? :: limit = 10\n  real? :: rate = -2.5\n  string? :: tag = "hi"\n  logical? :: on = true\n'
+                           "  int32? :: small = 7\n  int? :: none = null\n  string? :: nothing = null\n  real? :: half = 1 / 2.0\n"
+                           "  int :: n = 0\nend record\n")
+
+
 class OptionalPlaceTests(unittest.TestCase):
     def test_an_optional_value_where_a_plain_one_is_needed(self):
         for name, body in OPTIONAL_PLACE_CASES.items():
@@ -2322,6 +2349,50 @@ class OptionalPlaceTests(unittest.TestCase):
         for name, body in OPTIONAL_COMPLEX_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, OPTIONAL_COMPLEX_DEFS + OPTIONAL_COMPLEX_HEAD + body + "\nend program\n")
+
+    def test_an_optional_value_as_any_argument_of_a_built_in_function(self):
+        # Every argument is worked out first, then the interpreter's checks in its order (left() checks the width first).
+        for name, sig in OPTIONAL_ARG_CALLS:
+            n = len(sig)
+            for nulls in [()] + [(i,) for i in range(n)] + [tuple(range(n))]:
+                decls = "".join(f"  {OPTIONAL_ARG_VALUES[c][0]} :: a{i} = {'null' if i in nulls else OPTIONAL_ARG_VALUES[c][1]}\n"
+                                for i, c in enumerate(sig))
+                with self.subTest(name, sig=sig, nulls=nulls):
+                    same_as_interpreter(self, f"program t\n{decls}  println({name}({', '.join(f'a{i}' for i in range(n))}))\nend program\n")
+        for call in OPTIONAL_ARG_ORDER:
+            for present in (True, False):
+                with self.subTest(call, present=present):
+                    k, x, t = ("2", "1.5", '"ab"') if present else ("null", "null", "null")
+                    same_as_interpreter(self, OPTIONAL_KEY_DEFS + f"program t\n  int? :: k = {k}\n  real? :: x = {x}\n  string? :: t = {t}\n"
+                                        f"  println({call})\nend program\n")
+
+    def test_an_optional_key_of_a_map(self):
+        for body in OPTIONAL_KEY_CASES:
+            for present in (True, False):
+                with self.subTest(body, present=present):
+                    t, k = ('"q"', "2") if present else ("null", "null")
+                    same_as_interpreter(self, OPTIONAL_KEY_DEFS + f"program t\n  string? :: t = {t}\n  int? :: k = {k}\n"
+                                        "  map[string, int] :: m\n  map[string, int] :: m2\n  map[int, string] :: mi\n  box :: bx\n"
+                                        "  set[string] :: s\n  map[string, int[]] :: g\n"
+                                        f'  m["q"] = 5\n  mi[2] = "two"\n  bx.m["q"] = 1\n  g["q"] = [1, 2]\n  {body}\nend program\n')
+
+    def test_an_optional_end_of_a_slice_of_text(self):
+        for body in OPTIONAL_SLICE_CASES:
+            for present in (True, False):
+                with self.subTest(body, present=present):
+                    k, j = ("2", "3") if present else ("null", "null")
+                    same_as_interpreter(self, OPTIONAL_KEY_DEFS + 'module mg\n  public string :: g = "world"\nend module\n'
+                                        f"program t\n  use mg: g\n  int? :: k = {k}\n  int32? :: j = {j}\n"
+                                        f'  string :: w = "hello"\n  {body}\nend program\n')
+
+    def test_defaults_of_optional_fields(self):
+        for body in ("println(c)", 'println(c.limit ?? 0, c.tag ?? "-", c.none ?? -1, present(c.nothing), c.half ?? 0.0)',
+                     "c = counter(3)\n  println(c)\n  c = counter(limit=null, n=4)\n  println(c)",
+                     "c.limit = null\n  c.none = 5\n  println(c)", 'd = c\n  d.tag = "no"\n  println(c.tag ?? "", d.tag ?? "")'):
+            with self.subTest(body):
+                same_as_interpreter(self, OPTIONAL_FIELD_DEFAULTS + f"program t\n  counter :: c\n  counter :: d\n  {body}\nend program\n")
+        arrays = OPTIONAL_FIELD_DEFAULTS + "program t\n  counter[2] :: cs\n  cs[2].limit = 1\n  println(cs[1].limit ?? 0, cs[2].limit ?? 0)\nend program\n"
+        same_as_interpreter(self, arrays)                   # (an optional record's default: tests/parity)
 
     def test_the_line_of_an_error_in_an_else_if_condition(self):
         for cond in ELSE_IF_CONDITIONS:
