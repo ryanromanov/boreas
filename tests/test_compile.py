@@ -1139,9 +1139,8 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  f :: x\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\nend program\n", "can be itself")
-        self.refused(prog("  int? :: n = 1\n  int[3] :: a\n  println(a[n])"), "where a plain value is needed")
-        self.refused(prog("  string? :: s = \"a\"\n  println(len(s))"), "where a plain value is needed")
-        self.refused(prog("  logical? :: b = true\n  if b then\n    println(1)\n  end if"), "where a plain value is needed")
+        self.refused(prog('  string? :: t = "q"\n  map[string, int] :: m\n  m["q"] = 5\n  println(m[t])'), "a key that is not text")
+        self.refused(prog("  int? :: k = 2\n  println(mod(k, 3))"), "where a plain value is needed")
         self.refused(OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\nend program\n", "through a record that may be absent")
         for body, text in FUNC_REFUSED:
             self.refused(prog(body), text)
@@ -1151,7 +1150,6 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  println(floor(z))'), "floor() of a complex number")
         self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  println(maxval([z, z]))'), "maxval() of a complex number")
         self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  allocatable complex[] :: v\n  allocate v[2]\n  println(sum(v))'), "may be empty")
-        self.refused(prog('  complex? :: z\n  println(present(z))'), "complex?")
         self.refused(prog('  println(argument(0))'), "argument() of anything but a literal position")
         self.refused(prog('  real :: x = 1.5\n  println(bessel_jn(x, 1.0))'), "a whole-number order")
         self.refused(MODULE_DEFS + "program t\n  use other: counter\n  counter = 5\nend program\n", "wrong `@` mark")
@@ -2241,6 +2239,96 @@ class RecordArrayFieldTests(unittest.TestCase):
         for name, body in WHERE_TEXT_CASES.items():
             with self.subTest(name):
                 same_as_interpreter(self, WHERE_TEXT_HEAD + body + "\nend program\n")
+
+
+# an optional value where a plain one is needed: present, or the interpreter's message (each case run both ways)
+OPTIONAL_PLACE_DEFS = 'function noisy(int :: v) -> int\n  println("noisy", v)\n  return v\nend function\nfunction pick(int[] :: a, int? :: k) -> int\n  if present(k) then\n    return a[k]\n  end if\n  return -1\nend function\n'
+OPTIONAL_PLACE_CASES = {
+    'element': '  println(a[k])',
+    'element store': '  a[k] = 99\n  println(a)',
+    'section': '  println(a[1:k], a[k:], a[::k])',
+    'section store': '  a[k:3] = 0\n  println(a)',
+    'subscript order': '  println(a[noisy(1)], a[k])',
+    'function': '  println(pick(a, k), pick(a))',
+    'section bound order': '  println(a[noisy(1):k])',
+    'two subscripts': '  int[2, 2] :: m\n  println(m[noisy(1), k], m[k, 1])',
+    'maths': '  println(sqrt(x), abs(k), floor(x), nint(x), exp(x), sin(x))',
+    'text functions': '  println(len(s), upper(s), trim(s), lower(s), index(s, "b"))',
+    'left right fixed': '  println(left(s, 6), right(k, 4), fixed(x, 2))',
+    'tf': '  println(tf(b))',
+    'bits': '  println(popcnt(k), leadz(k))',
+    'if': '  if b then\n    println("yes")\n  else\n    println("no")\n  end if',
+    'else if': '  if false then\n    println(0)\n  else if b then\n    println("yes")\n  end if',
+    'do while': '  j = 0\n  do while b\n    j = j + 1\n    if j > 2 then\n      b = false\n    end if\n  end do\n  println(j)',
+    'do bounds': '  do j = 1, k\n    println(j)\n  end do\n  do j = k, 1, -1\n    println(j)\n  end do',
+    'do bound order': '  do j = noisy(1), k\n    println(j)\n  end do',
+    'select': '  select case k\n    case 2\n      println("two")\n    case default\n      println("other")\n  end select',
+    'and or': '  println(b and true, b or false, true and b)',
+    'text plus': '  println(s + "!", "<" + s)',
+    'text of': '  println(text(k), text(x), text(s), text(b))',
+    'min max': '  println(min(k, 3), max(x, 1, k))',
+    'else if lines': '  if false then\n    println(0)\n  else if a[k] > 10 then\n    println("yes")\n  end if',
+    'loop reads': '  real :: total = 0.0\n  do j = 1, 1000\n    total = total + sqrt(x) + a[k]\n  end do\n  println(total)',
+}
+
+
+# complex? values
+OPTIONAL_COMPLEX_DEFS = 'function half(complex? :: z) -> complex?\n  if present(z) then\n    return z / 2\n  end if\n  return null\nend function\nsubroutine show(complex? :: z)\n  println("show", z, present(z))\nend subroutine\nrecord wave\n  complex? :: amp\nend record\n'
+OPTIONAL_COMPLEX_HEAD = 'program t\n  complex? :: z\n  complex? :: w = cmplx(1.0, -2.0)\n  complex :: p = cmplx(3.0, 4.0)\n'
+OPTIONAL_COMPLEX_CASES = {
+    'declare and print': '  println(z, w, present(z), present(w))',
+    'assign': '  z = p\n  println(z)\n  z = null\n  println(z)\n  z = 2\n  println(z)\n  z = 1.5\n  println(z)',
+    'coalesce': '  println(z ?? p, w ?? p)',
+    'compare': '  println(z == null, w == null, w == cmplx(1.0, -2.0), w /= p, z == p)',
+    'arguments': '  call show(w)\n  call show(z)\n  call show()\n  println(half(w), half(z), half(p))',
+    'arithmetic': '  println(w + 1, w * p, -w, w ** 2)',
+    'arithmetic absent': '  println("before")\n  println(z + 1)',
+    'functions': '  println(abs(w), real(w), aimag(w), conjg(w))',
+    'abs absent': '  println("before")\n  println(abs(z))',
+    'store into plain': '  p = w\n  println(p)',
+    'store absent into plain': '  println("before")\n  p = z',
+    'field': '  wave :: q\n  println(q)\n  q.amp = w\n  println(q, q.amp ?? p)',
+    'loop': '  int :: i\n  do i = 1, 100\n    z = cmplx(1.0 * i, 0.0)\n    w = z ?? w\n  end do\n  println(z, w)',
+}
+
+
+def optional_place_head(present):
+    vals = 'k = 2\n  x = 2.25\n  s = "Abc "\n  b = true\n  c = 65\n' if present else ''
+    return ("program t\n  int[4] :: a = [10, 20, 30, 40]\n  int? :: k\n  int? :: c\n  real? :: x\n  string? :: s\n  logical? :: b\n  int :: j\n"
+            + "  " + vals + '  println("start")\n')
+
+
+# an error in an `else if` condition: an operator's names the `if`, a subscript's or a function's its own line
+ELSE_IF_CONDITIONS = ("a[i] > 0", "10 / z > 0", "sqrt(-1.0 * i) > 0.0", "f(i) > 0", "b", "-i > 0 and a[1] > 0")
+
+
+class OptionalPlaceTests(unittest.TestCase):
+    def test_an_optional_value_where_a_plain_one_is_needed(self):
+        for name, body in OPTIONAL_PLACE_CASES.items():
+            for present in (True, False):
+                with self.subTest(name, present=present):
+                    same_as_interpreter(self, OPTIONAL_PLACE_DEFS + optional_place_head(present) + body + "\nend program\n")
+
+    def test_optional_fields_and_subscripts_of_fields(self):
+        defs = "record rr\n  int[3] :: v\n  int? :: n\n  real? :: x\n  string? :: s\nend record\n"
+        for body in ("println(r.v[k])", "r.v[k] = 4\n  println(r.v[k:3], r)", "println(a[r.n], a[k] + a[r.n])",
+                     "println(len(r.s), sqrt(r.x))"):
+            for given in ("  k = 2\n  r.n = 3\n  r.x = 4.0\n  r.s = \"ab\"\n", ""):
+                with self.subTest(body, given=bool(given)):
+                    same_as_interpreter(self, defs + "program t\n  int[4] :: a = [10, 20, 30, 40]\n  int? :: k\n  rr :: r\n"
+                                        + given + "  " + body + "\nend program\n")
+
+    def test_complex_optional_values(self):
+        for name, body in OPTIONAL_COMPLEX_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, OPTIONAL_COMPLEX_DEFS + OPTIONAL_COMPLEX_HEAD + body + "\nend program\n")
+
+    def test_the_line_of_an_error_in_an_else_if_condition(self):
+        for cond in ELSE_IF_CONDITIONS:
+            with self.subTest(cond):
+                same_as_interpreter(self, "function f(int :: v) -> int\n  return 10 / (v - v)\nend function\nprogram t\n"
+                                    "  int[2] :: a = [1, 2]\n  int :: i = 9\n  int :: z = 0\n  logical? :: b\n  if false then\n"
+                                    f"    println(0)\n  else if {cond} then\n    println(1)\n  end if\nend program\n")
 
 
 if __name__ == "__main__":

@@ -91,7 +91,9 @@ class InterfaceDef:
 @dataclass
 class Assign: target: object; value: object; line: int; update: bool = False
 @dataclass
-class If: branches: list; orelse: list; line: int = 0   # branches: [(cond, body)]
+class If:
+    branches: list; orelse: list; line: int = 0   # branches: [(cond, body)]
+    lines: list = field(default=None, compare=False, repr=False)      # the line of each branch's condition (`else if` has its own)
 @dataclass
 class Where: cond: object; body: list; orelse: list; line: int   # where cond then ... elsewhere ... end where
 @dataclass
@@ -1431,15 +1433,17 @@ class Parser:
     def if_stmt(self):
         line = self.tok.line
         self.expect("if")
-        branches, orelse = [], []
+        branches, orelse, lines = [], [], [line]
         cond = self.condition()
         self.expect("then")
         self.newline()
         branches.append((cond, self.block("if")))
         # block() stops at `else` (unconsumed) or after consuming `end`
         while self.at("else"):
+            else_line = self.tok.line
             self.expect("else")
             if self.accept("if"):
+                lines.append(else_line)
                 cond = self.condition()
                 self.expect("then")
                 self.newline()
@@ -1449,7 +1453,7 @@ class Parser:
                 orelse = self.block("if")
         self.expect("if")
         self.newline()
-        return If(branches, orelse, line)
+        return If(branches, orelse, line, lines)
 
     def do_stmt(self):
         label = None

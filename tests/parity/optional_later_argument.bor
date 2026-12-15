@@ -1,0 +1,6 @@
+! Not compiled yet: an optional value as a later argument of a built-in function, or of mod and atan2.
+program p
+  int? :: k = 2
+  real? :: x = 1.0
+  println(left("abc", k), mod(k, 3), atan2(x, 1.0))
+end program

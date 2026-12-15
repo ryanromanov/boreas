@@ -1,0 +1,6 @@
+! Not compiled yet: achar() and iachar() of an optional value.
+program p
+  int? :: c = 65
+  string? :: s = "A"
+  println(achar(c), iachar(s))
+end program
