@@ -1,0 +1,6 @@
+! Not compiled yet: an optional value inside an array literal.
+program p
+  int? :: k = 2
+  real? :: x = 1.0
+  println([k, 1], norm2([x, 1.0]))
+end program

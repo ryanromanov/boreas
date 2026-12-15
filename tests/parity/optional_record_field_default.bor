@@ -1,0 +1,11 @@
+! Not compiled yet: a default for an optional field that holds a record.
+record spot
+  int :: x = 0
+end record
+record box
+  spot? :: at = spot(1)
+end record
+program p
+  box :: b
+  println(b)
+end program

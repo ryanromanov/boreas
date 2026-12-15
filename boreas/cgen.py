@@ -77,14 +77,36 @@ CONVERTERS = ("real", "real32", "int", "int32", "int8", "int16", "int64")
 # What the interpreter says when a built-in function's first argument is an absent optional value, by function.
 NULL_ARG = {**{n: f"{n}() cannot be used with null" for n in (
                 "abs", "acos", "acosh", "aint", "anint", "asin", "asinh", "atan", "atanh", "ceiling", "cos", "cosh", "erf", "erfc",
-                "exp", "floor", "gamma", "log", "log10", "log_gamma", "nint", "sin", "sinh", "sqrt", "tan", "tanh")},
+                "exp", "floor", "gamma", "log", "log10", "log_gamma", "nint", "sin", "sinh", "sqrt", "tan", "tanh", "cmplx")},
             **{n: f"{n}(): needs a real number, got null" for n in ("bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1", "isinf", "isnan")},
             **{n: f"{n}(): needs whole numbers, got null" for n in ("bit_size", "bitnot", "leadz", "popcnt", "trailz")},
             **{n: f"{n}(): needs a string, got null" for n in ("adjustl", "adjustr", "len", "len_trim", "lower", "trim", "upper", "index")},
             "tf": "tf(): needs a logical, got null",
             **{n: f"{n}(): needs a complex number, got null" for n in ("aimag", "conjg")},
             **{n: f"{n}(): needs text or a number, got null" for n in ("left", "right")},
-            "fixed": "fixed(): needs a real or integer number, got null"}
+            "fixed": "fixed(): needs a real or integer number, got null",
+            "achar": "achar(): needs a character code from 0 to 1114111, got null",
+            "iachar": "iachar(): needs a one-character string, got null"}
+# A built-in function of several arguments, any of which may be an absent optional value: the checks the interpreter makes
+# once they are all worked out, in its order, as (position, message); "types" names every argument's type, or null.
+WIDTH, NUMBER = "the width must be a whole number of 0 or more, got null", "needs a real or integer number, got null"
+NULL_CALL = {**{n: "types" for n in ("atan2", "hypot", "sign", "dim", "cmplx", "mod", "modulo")},
+             **{n: [(i, f"{n}(): needs whole numbers, got null") for i in range(3)]
+                for n in ("iand", "ior", "ieor", "ishft", "shiftl", "shiftr", "shifta", "ibset", "ibclr", "ibits")},
+             "btest": [(0, "btest(): needs whole numbers, got null"), (1, "btest(): the bit position must be a whole number from 0 to 63")],
+             "repeat": [(0, "repeat(): needs a string, got null"), (1, "repeat(): the count must be a whole number of 0 or more, got null")],
+             **{n: [(i, f"{n}(): needs a string, got null") for i in range(3)]
+                for n in ("contains", "starts_with", "ends_with", "replace")},
+             **{n: [(0, f"{n}(): needs a string, got null"), (1, f"{n}(): needs a string, got null"),
+                    (2, f"{n}(): back must be true or false, got null")] for n in ("index", "scan", "verify")},
+             **{n: [(1, f"{n}(): {WIDTH}"), (2, f"{n}(): the padding must be a one-character string"),
+                    (0, f"{n}(): needs text or a number, got null")] for n in ("left", "right")},
+             "fixed": [(0, f"fixed(): {NUMBER}"), (1, "fixed(): the number of decimals must be a whole number of 0 or more, got null"),
+                       (2, f"fixed(): {WIDTH}")],
+             **{n: [(0, f"{n}(): {NUMBER}"), (1, f"{n}(): the number of digits must be a whole number of 0 or more, got null"),
+                    (2, f"{n}(): {WIDTH}")] for n in ("scientific", "general")},
+             **{n: [(0, f"{n}(): takes a whole-number order and a real number"), (1, f"{n}(): needs a real number, got null")]
+                for n in ("bessel_jn", "bessel_yn")}}
 NULL_INDEX = "array index must be integer"
 NULL_CONDITION = "condition must be logical, got null"
 NULL_SELECT = "select case needs an integer, string or logical value, got null"
@@ -249,6 +271,7 @@ class Compiler:
         self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
+        self.null_calls = set()          # the built-in calls given optional values, worked out by null_call (for every body)
         self.null_msgs = {}             # node -> the interpreter's message when it is an absent optional value (for every body)
 
     # -- refusing what is not handled ---------------------------------------------------------------------------
@@ -493,7 +516,7 @@ class Compiler:
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.type == "complex" and fd.init is not None:
                     self.refuse(f"the default of the complex field '{fd.name}'", line=fd.line)
-                if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None):
+                if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None and self.fbase(fd) not in PLAIN_FIELD):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.dims is not None:                        # a fixed-size array of numbers, records or interface values
                     d = fd.dims[0] if len(fd.dims) == 1 else None
@@ -684,6 +707,11 @@ class Compiler:
     def field_default(self, fd, todo, rdef=None):
         """The C text of the default of field `fd`: a literal of the field's own kind (or a whole number for a real), or a constant
         expression the interpreter works out here; for an array field a list of texts, one per element."""
+        if self.fopt(fd):                                   # `int? :: limit = 10`: there, with the default (or absent: `= null`)
+            if isinstance(fd.init, Null):
+                return f"d_{self.ftype(fd)}()"
+            inner = self.field_default(SimpleNamespace(name=fd.name, type=self.fbase(fd), init=fd.init, dims=None, line=fd.line), todo, rdef)
+            return f"((r_{self.ftype(fd)}){{true, {inner}}})"
         if not isinstance(fd.init, ArrayLit):
             try:
                 return self.literal_default(fd)
@@ -1296,7 +1324,7 @@ class Compiler:
             if self.map_sub_type(root) is not None:             # r.m[key] = value
                 self.coll_ok_nodes.add(id(root))
                 mt = self.map_sub_type(root)
-                self.key_ok(mt, root.args[0], s)
+                self.key_ok(mt, root.args[0], s, self.named(mt, root))
                 self.value_ok(mt, s.value, s)
             else:
                 self.coll_ok_nodes.add(id(root))
@@ -1377,7 +1405,7 @@ class Compiler:
                 self.coll_ok_nodes.add(id(root))
                 if tt.kind != "map" or len(root.args) != 1 or isinstance(root.args[0], (Slice, NamedArg)):
                     self.refuse("an assignment to part of a set or a map in any way but m[key] = value", s)
-                self.key_ok(tt, root.args[0], s)
+                self.key_ok(tt, root.args[0], s, self.named(tt, root))
                 self.value_ok(tt, s.value, s)
             else:
                 self.coll_ok_nodes.add(id(root))
@@ -1905,7 +1933,7 @@ class Compiler:
         base = want[:-2] if how != "value" else want
         if pt is None or pt.kind != base or pt.rank != (1 if how in ("array", "section") else 0) or pt.optional:
             self.refuse(f"an entry of a map passed as {intent} to a parameter of another type", s)
-        self.key_ok(vt, a.args[0], s)
+        self.key_ok(vt, a.args[0], s, self.named(vt, a))
         if how == "element":
             it = self.types.get(id(a.chain[0]))
             if it is None or it.rank != 0 or it.optional or it.kind not in ("int", "int32"):
@@ -2113,10 +2141,16 @@ class Compiler:
                 return t if t is not None and t.kind == "map" else None
         return None
 
-    def key_ok(self, ct, node, where):
-        """The key `node` is of the kind the collection `ct` takes (anything else is a run-time error in the interpreter)."""
+    def key_ok(self, ct, node, where, who=None):
+        """The key `node` is of the kind the collection `ct` takes (anything else is a run-time error in the interpreter). An
+        optional key of that kind is unwrapped where the interpreter's message for an absent one is known: `who` is how it
+        names the collection ("the map 'm'", "a set", ...)."""
         kt = self.types.get(id(node))
         want = ct.args[0]
+        if who is not None and kt is not None and kt.rank == 0 and kt.optional \
+                and (kt.kind in ("int", "int32") if want == "int" else kt.kind == "string"):
+            self.may_be_null(node, f"{who} has {want} {'members' if ct.kind == 'set' else 'keys'}, got null")
+            return
         if kt is None or kt.rank != 0 or kt.optional or not (kt.kind in ("int", "int32") if want == "int" else kt.kind == "string"):
             self.refuse(f"a key that is not {'text' if want == 'string' else 'a whole number'}", where)
 
@@ -2186,7 +2220,7 @@ class Compiler:
             it = self.types.get(id(x)) if x is not None else None
             if x is not None and (it is None or it.rank != 0 or it.kind not in ("int", "int32")):
                 self.refuse("an array subscript that is not a whole number", e)
-        self.key_ok(em, e.args[0], e)
+        self.key_ok(em, e.args[0], e, self.named(em, e))
 
     def chain_error(self, e):
         """For `x[...][...]` that the interpreter stops at: (what it works out first, the message), else None. A map whose values
@@ -2243,7 +2277,7 @@ class Compiler:
         if s.name == "add" and ct.kind != "set":
             self.refuse("add of a map (a map gets entries with m[key] = value)", s)
         self.coll_ok_nodes.add(id(first))
-        self.key_ok(ct, s.args[1], s)
+        self.key_ok(ct, s.args[1], s, self.named(ct, first))
 
     def check_doeach(self, s):
         """`do key, value in m`, `do x in set` and `do x in array`: the loop variables are declared with exactly the kinds they take."""
@@ -2313,7 +2347,7 @@ class Compiler:
         if name in ("get", "values") and ct.args[1] in NESTED:
             self.refuse(f"{name}() of a map whose values are sets or arrays", e)
         if name in ("has", "get"):
-            self.key_ok(ct, e.args[1], e)
+            self.key_ok(ct, e.args[1], e, f"a {ct.kind}" if name == "has" else "the map")
 
     def check_expr(self, e, strings):
         kind = type(e)
@@ -2368,7 +2402,7 @@ class Compiler:
                 self.refuse(f"a result of type {t if t is not None else 'unknown'}", e)
             return
         if kind is FieldAccess and self.map_sub_type(e) is not None:             # r.m[key]
-            self.key_ok(self.map_sub_type(e), e.args[0], e)
+            self.key_ok(self.map_sub_type(e), e.args[0], e, self.named(self.map_sub_type(e), e))
             return
         if kind is FieldAccess and t0 is not None and t0.kind in COLLECTIONS:     # r.m (used where its place is handled)
             if not self.is_coll_var(e):
@@ -2479,7 +2513,14 @@ class Compiler:
             elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
                      or isinstance(x, Gen) for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
-        if kind is Apply and not e.bracket and e.name in NULL_ARG and self.fn(e.name) is None and e.name not in self.vtypes \
+        if kind is Apply and not e.bracket and e.name in NULL_CALL and self.fn(e.name) is None and e.name not in self.vtypes \
+                and len(e.args) > 1 and not any(isinstance(a, NamedArg) for a in e.args):
+            ts = [self.types.get(id(a)) for a in e.args]        # mod(k?, 3), left(s, k?): all worked out, then the interpreter's checks
+            if all(t is not None and t.rank == 0 for t in ts):
+                self.opt_ok.update(id(a) for a, t in zip(e.args, ts) if t.optional)
+                if any(t.optional for t in ts):
+                    self.null_calls.add(id(e))
+        elif kind is Apply and not e.bracket and e.name in NULL_ARG and self.fn(e.name) is None and e.name not in self.vtypes \
                 and e.args and not any(isinstance(a, NamedArg) for a in e.args) and all(self.simple(a) for a in e.args[1:]):
             self.may_be_null(e.args[0], NULL_ARG[e.name])        # sqrt(x?), len(s?): present, or the interpreter's message
         if kind is Apply and not e.bracket and e.name in ("min", "max") and self.fn(e.name) is None and e.name not in self.vtypes \
@@ -2496,6 +2537,14 @@ class Compiler:
         if kind is Apply and e.bracket and not e.chain and e.name in self.vtypes and self.vtypes[e.name] is not None \
                 and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS:
             self.null_subscripts(e.args)
+        if kind is Apply and e.bracket and not e.chain and len(e.args) == 1 and self.text_name(e.name):
+            if not isinstance(e.args[0], Slice):                # w[k?]: present, or the interpreter's message
+                self.may_be_null(e.args[0], f"the index of '{e.name}' must be an integer")
+            elif e.args[0].step is None:                       # w[k?:k? + 1]: both ends worked out, then checked (string_part)
+                for x in (e.args[0].lo, e.args[0].hi):
+                    t = self.types.get(id(x)) if x is not None else None
+                    if t is not None and t.optional and t.rank == 0 and t.kind in WHOLE:
+                        self.opt_ok.add(id(x))
         if kind is Apply and e.name in CONVERTERS and not e.bracket and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
@@ -2512,7 +2561,7 @@ class Compiler:
             if e.bracket and vt is not None and vt.kind in COLLECTIONS:        # age["ann"]
                 if vt.kind != "map" or len(e.args) != 1 or isinstance(e.args[0], (Slice, NamedArg)):
                     self.refuse("a set, or a map with more than one key, subscripted", e)
-                self.key_ok(vt, e.args[0], e)
+                self.key_ok(vt, e.args[0], e, self.named(vt, e))
             elif e.bracket:
                 rt = self.types.get(id(e))
                 if isrec(rt) and not self.record_element(e):
@@ -2701,7 +2750,8 @@ class Compiler:
     def check_cmplx(self, e):
         """cmplx(re, im) or cmplx(re) or cmplx(z): single numbers (a complex only alone)."""
         ts = [self.types[id(a)] for a in e.args]
-        if not 1 <= len(ts) <= 2 or any(t.rank != 0 or t.optional for t in ts) or any(isinstance(a, NamedArg) for a in e.args):
+        if not 1 <= len(ts) <= 2 or any(t.rank != 0 or (t.optional and id(a) not in self.opt_ok) for a, t in zip(e.args, ts)) \
+                or any(isinstance(a, NamedArg) for a in e.args):
             self.refuse("cmplx() of anything but one or two single numbers", e)
         if len(ts) == 2 and not all(t.kind in ("int", "int32", "real", "real32") for t in ts):
             self.refuse("cmplx() of two values that are not real numbers", e)
@@ -2751,7 +2801,7 @@ class Compiler:
     def check_system_function(self, e):
         """bessel_*, exists, argument and argument_count: exactly the arguments each takes (anything else is an error of the interpreter's)."""
         name, ts = e.name, [self.types[id(a)] for a in e.args]
-        if any(t.rank != 0 or t.optional for t in ts):
+        if any(t.rank != 0 or (t.optional and id(a) not in self.opt_ok) for a, t in zip(e.args, ts)):   # (bessel_jn(n, x?): checked)
             self.refuse(f"{name}() of an array or an optional value", e)
         whole = lambda t: t.kind in ("int", "int32")
         if name in BESSEL:
@@ -2798,8 +2848,8 @@ class Compiler:
             plain = lambda t: t.kind == "string" and t.rank == 0 and not t.optional
             if name == "random":
                 ok = not ts
-            elif name == "achar":
-                ok = len(ts) == 1 and whole(ts[0])
+            elif name == "achar":                             # (an optional one: present, or the interpreter's message)
+                ok = len(ts) == 1 and (whole(ts[0]) or ts[0].kind in ("int", "int32") and ts[0].rank == 0)
             elif name == "join":
                 ok = len(ts) == 2 and ts[0].kind == "string" and ts[0].rank == 1 and not ts[0].optional and plain(ts[1])
             else:                                          # field(text, piece, extra)
@@ -3974,6 +4024,61 @@ class Compiler:
             return self.narrow(v.atom, v.t.kind, target.kind, self.line, what)
         return v.atom
 
+    def named(self, ct, e):
+        """"the map 'bx.m'": the collection `ct` of `e` (`m`, `m[key]`, `bx.m[key]`) as the interpreter's messages name it (None
+        when it is not made of names and fields)."""
+        shown = self.shown_name(e)
+        return None if shown is None else f"the {ct.kind} '{shown}'"
+
+    def shown_name(self, e):
+        """`bx.m` for the map field of `bx.m[key]`, as the interpreter names it (None when it is not names and fields)."""
+        if isinstance(e, (Var, Apply)):
+            return e.name
+        if isinstance(e, FieldAccess) and not e.call and not e.chain:
+            base = self.shown_name(e.base)
+            return None if base is None else f"{base}.{e.field}"
+        return None
+
+    def text_name(self, name):
+        """Is `name` a single text (declared here, a parameter, or a module's)?"""
+        if name in self.vtypes:
+            t = self.vtypes[name]
+            return t is not None and t.kind == "string" and t.rank == 0
+        slot = self.scope.consts.get(name) if self.scope is not None and name not in self.locals_of_body else None
+        return slot is not None and slot[0] == "string" and not slot[2]
+
+    def null_call(self, e):
+        """`mod(k?, 3)`, `left(s, k?)`: every argument worked out in order, then the interpreter's checks in its order (an
+        absent value stops with its message), then the call with the values inside. A name or a literal is left to the call."""
+        name, line = e.name, self.line
+        keep = [self.simple(a) and not self.types[id(a)].optional for a in e.args]
+        vals = [None if k else self.raw(a) for a, k in zip(e.args, keep)]
+        spec = NULL_CALL[name]
+        if spec == "types":
+            kinds = [self.types[id(a)].kind for a in e.args]
+            shown = [f'({v.atom}.has ? "{k}" : "null")' if v is not None and v.t.optional else f'"{k}"' for v, k in zip(vals, kinds)]
+            need = " && ".join(f"{v.atom}.has" for v in vals if v is not None and v.t.optional)
+            self.emit(f'if (!({need})) rt_fail({line}, "{name}() cannot be used with {", ".join(["%s"] * len(vals))}", {", ".join(shown)});')
+        else:
+            for i, message in spec:
+                if i < len(vals) and vals[i] is not None and vals[i].t.optional:
+                    self.emit(f"if (!{vals[i].atom}.has) rt_fail({line}, {c_string(message)});")
+        args = []
+        for a, v in zip(e.args, vals):
+            if v is None:
+                args.append(a)
+                continue
+            pre = Pre()
+            pre.v = V(Type(v.t.kind, 0, False, v.t.name), f"{v.atom}.v") if v.t.optional else v
+            self.types[id(pre)] = pre.v.t
+            self.conv.pop(id(pre), None)                       # (a Pre of an earlier call may have had this id)
+            if id(a) in self.conv:
+                self.conv[id(pre)] = self.conv[id(a)]
+            args.append(pre)
+        plain = Apply(name, args, e.line, e.col, False)
+        self.types[id(plain)] = self.types[id(e)]
+        return self.builtin(plain)
+
     def may_be_null(self, node, message):
         """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with the
         interpreter's `message` when absent."""
@@ -3989,7 +4094,7 @@ class Compiler:
             return bt is not None and bt.kind == "record" and bt.rank == 0 and not bt.optional and self.simple(e.base)
         return isinstance(e, (Var, Num, Str, Bool)) or (isinstance(e, Unary) and e.op == "-" and isinstance(e.operand, Num))
 
-    def null_subscripts(self, args):
+    def null_subscripts(self, args, message=NULL_INDEX):
         """`a[k?]`, `a[1:k?]`: an optional subscript must be present (else the interpreter's message). Only when nothing after
         it does anything of its own: the interpreter checks a section's bounds after working them all out, so a call there
         (`a[k:f(3)]`) would come first."""
@@ -3997,7 +4102,7 @@ class Compiler:
         optional = [i for i, x in enumerate(parts) if self.types.get(id(x)) is not None and self.types[id(x)].optional]
         if optional and all(self.simple(x) for x in parts[optional[0] + 1:]):
             for x in parts:
-                self.may_be_null(x, NULL_INDEX)
+                self.may_be_null(x, message)
 
     def unwrap(self, v, message, line=None):
         """The value inside the optional value `v`, after stopping with `message` if there is none."""
@@ -4066,9 +4171,21 @@ class Compiler:
         if not isinstance(a, Slice):
             i = self.scalar(a, "int")
             return V(Type("string"), self.tmp_str(f"rt_str_char({base}, {i}, {line})"))
-        lo = self.tmp("int64_t", self.scalar(a.lo, "int") if a.lo is not None else "INT64_C(1)")
-        hi = self.tmp("int64_t", self.scalar(a.hi, "int") if a.hi is not None else f"{base}.n")
+        lo, hi = self.text_ends(e.name, a, base)
         return V(Type("string"), self.tmp_str(f'rt_str_part({base}, {lo}, {hi}, "{e.name}", {line})'))
+
+    def text_ends(self, name, a, base):
+        """The two ends of `name[lo:hi]` (the text at `base`), each one there or the whole text's. An optional end: both are
+        worked out, then the interpreter's check."""
+        line = self.line
+        ends = [self.value(x) if x is not None else None for x in (a.lo, a.hi)]
+        absent = [v for v in ends if v is not None and v.t.optional]
+        if absent:
+            need = " && ".join(f"{v.atom}.has" for v in absent)
+            self.emit(f'if (!({need})) rt_fail({line}, {c_string(f"substring bounds of {name!r} must be integers")});')
+            ends = [self.converted(x, V(Type(v.t.kind), f"{v.atom}.v")) if v is not None and v.t.optional else v for x, v in zip((a.lo, a.hi), ends)]
+        return tuple(self.tmp("int64_t", default if v is None else v.atom if v.t.kind == "int" else self.narrow(v.atom, v.t.kind, "int", line, ""))
+                     for v, default in zip(ends, ("INT64_C(1)", f"{base}.n")))
 
     def as_text(self, v):
         """(the text a single value shows as, whether the value was text)."""
@@ -4609,6 +4726,8 @@ class Compiler:
 
     def builtin(self, e):
         line, name = self.line, e.name
+        if id(e) in self.null_calls:
+            return self.null_call(e)
         if name in CONVERTERS and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or the interpreter's error
             pre = Pre()
             pre.v = self.unwrap(self.value(e.args[0]), f"{name}() cannot be used with null")
@@ -5366,8 +5485,7 @@ class Compiler:
                 self.emit(f'rt_fail({line}, "a substring has no step; write {target.name}[lo:hi]");')
                 return
             if isinstance(a, Slice):
-                lo = self.tmp("int64_t", self.scalar(a.lo, "int") if a.lo is not None else "INT64_C(1)")
-                hi = self.tmp("int64_t", self.scalar(a.hi, "int") if a.hi is not None else f"{base}.n")
+                lo, hi = self.text_ends(target.name, a, base)
                 self.emit(f'rt_str_place({base}, {lo}, {hi}, "{target.name}", {line});')
             else:
                 lo = hi = self.tmp("int64_t", self.scalar(a, "int"))
@@ -5378,8 +5496,8 @@ class Compiler:
             return
         if isinstance(target, FieldAccess) and self.map_sub_type(target) is not None:      # r.m[key] = value
             t, m, _ = self.map_of(target)
+            key = self.key_cell(self.value(target.args[0]), t)          # (the key first, as the interpreter works it out)
             val = self.store_cell(s.value, t)
-            key = self.key_cell(self.value(target.args[0]), t)
             self.emit(f"rt_map_put(&{m}, {key}, {val}, {line});")
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].kind in COLLECTIONS:   # r.m = other
@@ -5420,8 +5538,8 @@ class Compiler:
         if t.kind in COLLECTIONS:
             m = self.vars[target.name][1]
             if isinstance(target, Apply):                                   # age["ann"] = 31
+                key = self.key_cell(self.value(target.args[0]), t)          # (the key first, as the interpreter works it out)
                 val = self.store_cell(s.value, t)
-                key = self.key_cell(self.value(target.args[0]), t)
                 self.emit(f"rt_map_put(&{m}, {key}, {val}, {line});")
             else:                                                           # b = a, or b = {...}
                 self.emit(f"rt_map_set(&{m}, &{self.coll_value(s.value, t)}, {line});")
@@ -6234,7 +6352,7 @@ class Compiler:
                 kk, vk = KEYKINDS[fc.args[0]], VALKINDS[fc.args[1]] if fc.kind == "map" else -1
                 body.append(f"memset(&{m}, 0, sizeof {m}); {m}.kk = {kk}; {m}.vk = {vk};")
                 continue
-            if self.ftype(fd) in self.records or self.ftype(fd) in self.ifaces or self.fopt(fd):
+            if self.ftype(fd) in self.records or self.ftype(fd) in self.ifaces or self.fopt(fd) and fd.init is None:
                 value = f"d_{self.ftype(fd)}()"
             elif fd.init is not None:
                 value = self.field_default(fd, self.records, r)

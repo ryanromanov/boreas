@@ -1104,7 +1104,7 @@ def translate_error(name, args, err):
     """The message for a built-in that raised `err`: Python's own wording becomes Boreas's."""
     text = str(err)
     shown = ", ".join(describe(a) for a in args)
-    if name in ("mod", "modulo") or isinstance(err, ZeroDivisionError) or "modulo by zero" in text or "division by zero" in text:
+    if name in ("mod", "modulo") and not isinstance(err, TypeError) or isinstance(err, ZeroDivisionError) or "modulo by zero" in text or "division by zero" in text:
         return f"{name}({shown}): division by zero"
     if "math domain error" in text:
         return f"{name}({shown}) has no real answer (a file that says `use ieee` gets NaN instead)"
