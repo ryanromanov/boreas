@@ -1,0 +1,11 @@
+! Not compiled yet: an optional value used as a plain one after present() says it is there.
+function pick(int[] :: a, int? :: k) -> int?
+  if present(k) then
+    return a[k]
+  end if
+  return null
+end function
+program p
+  int[3] :: v = [4, 5, 6]
+  println(pick(v, 2) ?? 0)
+end program

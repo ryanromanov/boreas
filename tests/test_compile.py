@@ -1138,8 +1138,6 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: n = 3\n  if n is circle as c then\n    println(1)\n  end if", SELECT_DEFS), "an `is ... as` on a value that is not a record")
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
-        self.refused(FIELD_DEFS + "program t\n  scene :: sc\n  println(sc.v[1:2])\nend program\n", "a field with subscripts")
-        self.refused(FIELD_DEFS + "program t\n  scene :: sc\n  sc.v[1:2] = 1.0\nend program\n", "a field with subscripts or a record's function")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  f :: x\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\nend program\n", "can be itself")
         self.refused(prog("  int? :: n = 1\n  int[3] :: a\n  println(a[n])"), "where a plain value is needed")
         self.refused(prog("  string? :: s = \"a\"\n  println(len(s))"), "where a plain value is needed")
@@ -1159,10 +1157,9 @@ class RefusalTests(unittest.TestCase):
         self.refused(MODULE_DEFS + "program t\n  use other: counter\n  counter = 5\nend program\n", "wrong `@` mark")
         self.refused("module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n", "module constant or variable 'v'")
         self.refused("module m\n  public int :: k = 1\nend module\nprogram t\n  use m: k\n  int :: k\n  println(1)\nend program\n", "a name imported here")
-        self.refused("record p\n  string[2] :: s\nend record\nprogram t\nend program\n", "field 's' of record 'p'")
+        self.refused("record p\n  string[2] :: s = [\"a\", \"b\"]\nend record\nprogram t\n  p :: x\n  println(x)\nend program\n", "field 's' of record 'p'")
         self.refused("record p\n  string :: s = \"h\u00e9\"\nend record\nprogram t\nend program\n", "the default of field 's'")
         self.refused("record p\n  string :: s\nend record\nprogram t\n  p :: q\n  q.s = 5\nend program\n", "cannot assign int to string")
-        self.refused("record p\n  string[2] :: x\nend record\nprogram t\nend program\n", "field 'x' of record 'p'")
         self.refused(prog('  int :: n = 1\n  println(present(try_open("x", "read")), n)'), "the function 'try_open'")
         self.refused(prog("  const int :: i = 1\n  do i = 1, 2\n  end do"), "'i' is a constant and cannot be assigned")
         self.refused("function f(int :: n) -> int\n  n = 2\n  return n\nend function\nprogram t\n  println(f(1))\nend program\n", "'n' is an 'in' parameter and cannot be assigned")
@@ -1213,15 +1210,10 @@ class ArrayFieldTests(unittest.TestCase):
                 with self.subTest(name):
                     same_as_interpreter(self, prog("  " + body, defs))
 
-    def test_a_section_of_an_array_field_is_still_refused(self):
-        for body in ("r :: x\n  println(x.w[2:3])", "r :: x\n  x.w[1:2] = [8, 9]"):
-            with tempfile.TemporaryDirectory() as tmp:
-                path = os.path.join(tmp, "p.bor")
-                with open(path, "w") as f:
-                    f.write(prog("  " + body, ARRAY_FIELD_GROUPS[0][0]))
-                built = boreas("emit-c", path)
-                self.assertNotEqual(built.returncode, 0)
-                self.assertIn("a field with subscripts", built.stderr)
+    def test_a_section_of_an_array_field(self):
+        for body in ("r :: x\n  println(x.w[2:3])", "r :: x\n  x.w[1:2] = [8, 9]\n  println(x)"):
+            with self.subTest(body):
+                same_as_interpreter(self, prog("  " + body, ARRAY_FIELD_GROUPS[0][0]))
 
 
 ENTRY_SECTION_DEFS = 'subroutine bump(inout int :: n)\n  @n = n + 1\nend subroutine\nsubroutine two(inout int :: a, inout int :: b)\n  @a = a + 1\n  @b = b + 10\nend subroutine\n'
@@ -2152,6 +2144,103 @@ class CFlagsTests(unittest.TestCase):
         for name, src in self.MISTAKES.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 self.assertIsNotNone(build(src, os.path.join(tmp, "prog")))
+
+
+# sections of a record's array field: read, assigned, passed, and the interpreter's messages
+FIELD_SECTION_DEFS = 'record vec\n  real[4] :: v\n  int[3] :: n\n  logical[2] :: b\nend record\nrecord holder\n  vec :: inner\nend record\nsubroutine show(real[] :: a)\n  println(size(a), a)\nend subroutine\nfunction total(vec :: x) -> real\n  return sum(x.v[2:3])\nend function\nsubroutine fill(inout vec :: x)\n  @x.v[1:2] = -1.0\nend subroutine\nsubroutine zero(inout real[] :: a)\n  @a = 0.0\nend subroutine\nsubroutine put(out real[] :: a)\n  @a = [7.0, 8.0]\nend subroutine\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = 1.0\n  @b = 2.0\nend subroutine\nfunction firsts(vec :: x) -> real[]\n  return x.v[1:2] + x.v[3:4]\nend function\n'
+FIELD_SECTION_HEAD = 'program t\n  vec :: x\n  holder :: h\n  vec[2] :: xs\n  int :: k = 2\n  x.v = [1.0, 2.0, 3.0, 4.0]\n  x.n = [5, 6, 7]\n'
+FIELD_SECTION_CASES = {
+    'read': '  println(x.v[2:3], x.v[::2], x.v[4:1:-1], x.v[k:], x.v[:k])',
+    'exprs': '  println(sum(x.v[1:3]), x.v[1:2] * 2.0, x.n[2:3] + 1, maxval(x.n[1:2]), size(x.v[2:4]))',
+    'assign': '  x.v[2:3] = [8.0, 9.0]\n  x.n[1:3:2] = 0\n  x.b[1:1] = true\n  println(x.v, x.n, x.b)',
+    'nested': '  h.inner.v[3:4] = [5.0, 6.0]\n  println(h.inner.v[2:4], h)',
+    'element': '  xs[2].v[1:2] = [3.0, 4.0]\n  println(xs[2].v[1:3], xs[1].v[2:2])',
+    'call in': '  call show(x.v[2:4])\n  println(total(x))',
+    'inout record': '  call fill(@x)\n  println(x.v)',
+    'inout section': '  call zero(@x.v[1:2])\n  println(x.v)',
+    'out of range': '  println("before")\n  println(x.v[3:5])',
+    'zero step': '  println("before")\n  println(x.v[1:4:0])',
+    'backwards open': '  println("before")\n  println(x.v[:2:-1])',
+    'below one': '  println("before")\n  x.v[0:2] = 1.0',
+    'wrong size': '  println("before")\n  x.v[1:3] = [1.0, 2.0]',
+    'ints into reals': '  x.v[1:2] = [7, 8]\n  println(x.v)',
+    'reals into ints': '  println("before")\n  x.n[1:2] = [1.5, 2.5]\n  println(x.n)',
+    'self overlap': '  x.v[2:4] = x.v[1:3]\n  println(x.v)',
+    'loop': '  int :: i\n  real :: s = 0.0\n  do i = 1, 3\n    s = s + sum(x.v[i:i + 1])\n  end do\n  println(s)',
+    'out section': '  call put(@x.v[3:4])\n  println(x.v)',
+    'size of a section': '  println(size(x.v[2:4]), size(x.v[::3]), size(x.n[k:k]))',
+    'inout int section into real': '  call zero(@x.n[1:2])\n  println(x.n)',
+    'a field of an in parameter': '  println(firsts(x))',
+}
+
+
+# an array of texts as a record field
+TEXT_FIELD_DEFS = 'record crew\n  string :: ship\n  string[3] :: names\n  int :: count\nend record\nrecord fleet\n  crew :: first\n  crew[2] :: others\nend record\nsubroutine shout(string[] :: a)\n  println(size(a), join(a, "!"))\nend subroutine\nsubroutine rename(inout crew :: c)\n  @c.names[2] = "renamed"\nend subroutine\nsubroutine blank(inout string[] :: a)\n  @a = "-"\nend subroutine\nfunction make(string :: s) -> crew\n  crew :: c\n  c.ship = s\n  c.names[1] = s + "1"\n  return c\nend function\n'
+TEXT_FIELD_HEAD = 'program t\n  crew :: c\n  crew :: d\n  fleet :: f\n  int :: i\n  c.ship = "bark"\n  c.names[1] = "ann"\n  c.names[3] = "cy"\n'
+TEXT_FIELD_CASES = {
+    'print': '  println(c)\n  println(c.names, c.names[1], len(c.names[3]))',
+    'copy is a copy': '  d = c\n  d.names[1] = "zed"\n  println(c.names, d.names)',
+    'constructor': '  d = crew("sloop", ["a", "b", "c"], 2)\n  println(d)',
+    'constructor wrong size': '  println("before")\n  d = crew("sloop", ["a", "b"], 2)\n  println(d)',
+    'whole assign': '  c.names = ["x", "y", "z"]\n  println(c)\n  c.names = "q"\n  println(c.names)',
+    'whole assign wrong size': '  println("before")\n  c.names = ["x", "y"]',
+    'join size': '  println(join(c.names, ","), size(c.names))',
+    'section': '  println(c.names[1:2], c.names[::2])\n  c.names[2:3] = ["p", "q"]\n  println(c.names)',
+    'in param': '  call shout(c.names)',
+    'inout record': '  call rename(@c)\n  println(c.names)',
+    'inout field': '  call blank(@c.names)\n  println(c.names)',
+    'inout section': '  call blank(@c.names[1:2])\n  println(c.names)',
+    'nested': '  f.first = c\n  f.others[2].names[3] = "deep"\n  println(f)\n  f.first.names[2] = "mid"\n  println(f.first.names, c.names)',
+    'returned': '  d = make("brig")\n  println(d, make("cog").names[1])',
+    'loop': '  do i = 1, size(c.names)\n    println(i, c.names[i] + "!")\n  end do',
+    'compare': '  println(c.names == "ann", c.names /= "")',
+    'out of range': '  println("before")\n  println(c.names[4])',
+    'out of range store': '  println("before")\n  c.names[0] = "z"',
+    'array of records': '  crew[2] :: cs\n  cs[1] = c\n  cs[2].names[2] = "two"\n  println(cs)\n  cs[1].names[1] = "one"\n  println(cs[1].names, c.names)',
+    'reassign in loop': '  do i = 1, 1000\n    c.names[2] = text(i)\n    d = c\n  end do\n  println(c.names, d.names)',
+    'findloc': '  println(findloc(c.names, "cy"), maxloc(c.names))',
+}
+
+
+# texts inside where
+WHERE_TEXT_HEAD = 'program t\n  string[4] :: s = ["a", "bb", "c", "dd"]\n  string[4] :: u = ["w", "x", "y", "z"]\n  int[4] :: n = [1, 2, 3, 4]\n  allocatable string[] :: al\n'
+WHERE_TEXT_CASES = {
+    'array value': '  where n > 2 then\n    s = u\n  end where\n  println(s)',
+    'elsewhere': '  where n > 2 then\n    s = "big"\n  elsewhere\n    s = u\n  end where\n  println(s)',
+    'concat': '  where n /= 2 then\n    s = s + "!"\n  end where\n  println(s)',
+    'text mask': '  where s == "c" then\n    u = s + u\n  end where\n  println(u)',
+    'len mask': '  where n > 1 then\n    where n < 4 then\n      s = "mid"\n    elsewhere\n      s = "top"\n    end where\n  end where\n  println(s)',
+    'section': '  where n[2:3] > 0 then\n    s[1:2] = u[3:4]\n  end where\n  println(s)',
+    'allocatable': '  al = ["p", "q", "r", "s"]\n  where n > 3 then\n    al = "end"\n  end where\n  println(al)',
+    'shape mismatch': '  println("before")\n  where n > 1 then\n    s[1:2] = "no"\n  end where',
+    'value shape mismatch': '  println("before")\n  where n > 1 then\n    s = u[1:3]\n  end where',
+    'loop': '  int :: i\n  do i = 1, 500\n    where n > 2 then\n      s = u + "x"\n    elsewhere\n      s = s + ""\n    end where\n  end do\n  println(s)',
+    'self swap': '  where n > 0 then\n    s = s[4:1:-1]\n  end where\n  println(s)',
+}
+
+
+class RecordArrayFieldTests(unittest.TestCase):
+    def test_sections_of_an_array_field(self):
+        for name, body in FIELD_SECTION_CASES.items():
+            with self.subTest(name):
+                src = FIELD_SECTION_DEFS + FIELD_SECTION_HEAD + body + "\nend program\n"
+                if name in ("reals into ints", "inout int section into real"):      # stopped before running in both
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = os.path.join(tmp, "p.bor")
+                        open(path, "w").write(src)
+                        self.assertTrue(rejected_alike(self, path, boreas("emit-c", path)))
+                else:
+                    same_as_interpreter(self, src)
+
+    def test_an_array_of_texts_as_a_field(self):
+        for name, body in TEXT_FIELD_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, TEXT_FIELD_DEFS + TEXT_FIELD_HEAD + body + "\nend program\n")
+
+    def test_texts_inside_where(self):
+        for name, body in WHERE_TEXT_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, WHERE_TEXT_HEAD + body + "\nend program\n")
 
 
 if __name__ == "__main__":

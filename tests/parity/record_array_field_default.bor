@@ -1,0 +1,11 @@
+! Not compiled yet: a default for an array-of-records field.
+record point
+  real :: x = 1.0
+end record
+record path
+  point[2] :: pts = [point(1.0), point(2.0)]
+end record
+program p
+  path :: q
+  println(q)
+end program

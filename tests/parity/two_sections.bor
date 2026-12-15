@@ -1,0 +1,13 @@
+! Not compiled yet: two sections of one record passed as inout in the same call.
+record vec
+  real[4] :: v
+end record
+subroutine two(inout real[] :: a, inout real[] :: b)
+  @a = 1.0
+  @b = 2.0
+end subroutine
+program p
+  vec :: x
+  call two(@x.v[1:2], @x.v[3:4])
+  println(x.v)
+end program
