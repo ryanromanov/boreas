@@ -1,4 +1,4 @@
-! Not compiled yet: a procedure parameter with several results that are not numbers or logicals.
+! A procedure parameter whose several results are texts.
 function both(int :: x) -> (string :: a, string :: b)
   return "a", "b"
 end function

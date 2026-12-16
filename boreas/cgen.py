@@ -889,7 +889,7 @@ class Compiler:
 
     def proc_type(self, ptype):
         """The Type of a procedure parameter: the number of its signature; None when a type in it is not handled (a procedure
-        taking a procedure, a result that is not a number, array, map, set, record or several numbers)."""
+        taking a procedure, a result that is not a number, array, map, set or record, or several results that a function could not give)."""
         pf = ProcFn("", ptype)
         for typ, _, intent in pf.params:
             t = self.param_type(typ)
@@ -897,8 +897,8 @@ class Compiler:
                 return None
         if pf.ret is not None:
             if isinstance(pf.ret, ResultList):
-                if any((self.param_type(x) or Type("proc")).kind not in KINDS or self.param_type(x).rank != 0 or self.param_type(x).optional
-                       for x in pf.ret.types if isinstance(x, str)) or not all(isinstance(x, str) for x in pf.ret.types):
+                if not all(isinstance(x, str) and self.param_type(x) is not None and self.result_member_ok(self.param_type(x))
+                           for x in pf.ret.types):
                     return None
             else:
                 rt = self.param_type(pf.ret)
@@ -6817,7 +6817,7 @@ class Compiler:
             pf = ProcFn("", ptype)
             if isinstance(pf.ret, ResultList) and self.res_name(pf) not in done:
                 done.add(self.res_name(pf))
-                out.append("typedef struct { " + " ".join(f"{CSCALAR[t.kind]} m{i};" for i, t in enumerate(self.multi_types(pf))) + f" }} {self.res_name(pf)};")
+                out.append("typedef struct { " + " ".join(f"{ctype(t)} m{i};" for i, t in enumerate(self.multi_types(pf))) + f" }} {self.res_name(pf)};")
             out.append(f"typedef struct {{ {self.ret_ctype(pf)} (*fn)({self.c_params(pf)}); const char *name; }} pt{k};")
         return out
 
