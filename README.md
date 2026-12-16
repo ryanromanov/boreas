@@ -960,7 +960,9 @@ and `reshape` (with the shape written out), `transpose`, `flatten`, `shape`, `me
 `minloc` (of vectors and matrices), `findloc`, `pack`, `spread`, `lbound`, `ubound` and `norm2` (added exactly, as the interpreter does); the bit functions (`iand`, `ishft`, `btest`, `popcnt`, ... on `int` and `int32`), `to_integer`, `to_real` and `to_logical`, `nan`, `infinity`, `isnan` and `isinf`; and records whose fields are numbers, logicals, text or other records (defaults, constructors with
 positional or named values, `p.x = ...`, `a.b.c`, printing, as `in` or `inout` parameters and as function results, as `out`
 parameters of a subroutine (assigned field by field, `@p.x = ...`, or whole; a field that is a record is assigned through
-its own fields, `@p.home.city = ...`, or whole, and not read whole until the call ends; an array field needs a default), and a
+its own fields, `@p.home.city = ...`, or whole, and read whole only after statements of the body itself (not inside an `if`
+or a loop) have assigned all of its fields; the fields of a record field with a default can be read and assigned, `p.fin.y`;
+an array field needs a default), and a
 record's own functions: `x.area()`, `call @x.grow(2)`; a call on a record or interface variable that the interpreter stops at, such as one with no such function, of a subroutine or with the wrong number of arguments, stops there with its message). Text (ASCII only): `string` variables, parameters and results, `+`, the
 comparisons, `s[i]`, `s[lo:hi]` (also assigned: `s[i] = "x"`, `s[lo:hi] = t`), `len`, `len_trim`, `trim`, `upper`, `lower`, `repeat`, `index`, `contains`, `starts_with`,
 `ends_with`, `scan`, `verify`, `replace`, `adjustl`, `adjustr`, `iachar`, and the formatting functions `text`, `tf`, `right`, `left`, `fixed`, `scientific` and `general` (with the
