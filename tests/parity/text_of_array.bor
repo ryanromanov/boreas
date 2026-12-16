@@ -1,5 +1,0 @@
-! Not compiled yet: text() of an array.
-program p
-  int[2] :: a = [2, 1]
-  println(text(a), text([1.5, 2.0]))
-end program

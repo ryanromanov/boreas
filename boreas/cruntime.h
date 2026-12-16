@@ -2153,6 +2153,69 @@ static rt_str rt_text_real(double v, int line) { char b[48]; return rt_str_cstr(
 static rt_str rt_text_real32(float v, int line) { char b[48]; return rt_str_cstr(rt_real32_text(v, b), line); }
 static rt_str rt_text_bool(bool v, int line) { return rt_str_cstr(v ? "true" : "false", line); }
 static rt_str rt_str_copy(rt_str s, int line) { return rt_str_new(rt_cs(s), s.n, line); }
+static rt_str rt_text_complex(rt_cx z, int line) {
+    char a[48], b[48], o[104];
+    snprintf(o, sizeof o, "(%s, %s)", rt_py_float(z.re, a), rt_py_float(z.im, b));
+    return rt_str_cstr(o, line);
+}
+/* text(a) of an array: what println writes ([1, 2], [[1, 2], [3, 4]], ...), built up in a growing buffer */
+typedef struct { char *p; size_t n, cap; } rt_sb;
+static void rt_sb_add(rt_sb *b, const char *s, size_t n, int line) {
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 64;
+        while (cap < b->n + n + 1) cap *= 2;
+        char *p = (char *)realloc(b->p, cap);
+        if (!p) rt_fail(line, "out of memory");
+        b->p = p; b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n); b->n += n; b->p[b->n] = 0;
+}
+static void rt_sb_puts(rt_sb *b, const char *s, int line) { rt_sb_add(b, s, strlen(s), line); }
+static void rt_sbw_int(rt_sb *b, int64_t v, int line) { char t[32]; snprintf(t, sizeof t, "%lld", (long long)v); rt_sb_puts(b, t, line); }
+static void rt_sbw_real(rt_sb *b, double v, int line) { char t[48]; rt_sb_puts(b, rt_real_text(v, t), line); }
+static void rt_sbw_real32(rt_sb *b, float v, int line) { char t[48]; rt_sb_puts(b, rt_real32_text(v, t), line); }
+static void rt_sbw_bool(rt_sb *b, bool v, int line) { rt_sb_puts(b, v ? "true" : "false", line); }
+static void rt_sbw_complex(rt_sb *b, rt_cx z, int line) {
+    char x[48], y[48], o[104];
+    snprintf(o, sizeof o, "(%s, %s)", rt_py_float(z.re, x), rt_py_float(z.im, y));
+    rt_sb_puts(b, o, line);
+}
+static void rt_sbw_string(rt_sb *b, rt_str s, int line) { rt_sb_add(b, rt_cs(s), (size_t)s.n, line); }
+#define RT_DEFINE_TEXT(NAME, ARR, WRITE)                                                                           \
+    static rt_str rt_text_##NAME##_arr(const ARR *a, int line) {                                                   \
+        rt_sb b = {0};                                                                                             \
+        int64_t s0 = a->shape[0], s1 = a->rank > 1 ? a->shape[1] : 1, s2 = a->rank > 2 ? a->shape[2] : 1;          \
+        rt_sb_puts(&b, "[", line);                                                                                 \
+        for (int64_t i = 0; i < s0; i++) {                                                                         \
+            if (i) rt_sb_puts(&b, ", ", line);                                                                     \
+            if (a->rank == 1) { WRITE(&b, a->data[i], line); continue; }                                           \
+            rt_sb_puts(&b, "[", line);                                                                             \
+            for (int64_t j = 0; j < s1; j++) {                                                                     \
+                if (j) rt_sb_puts(&b, ", ", line);                                                                 \
+                if (a->rank == 2) { WRITE(&b, a->data[i + j * s0], line); continue; }                              \
+                rt_sb_puts(&b, "[", line);                                                                         \
+                for (int64_t k = 0; k < s2; k++) {                                                                 \
+                    if (k) rt_sb_puts(&b, ", ", line);                                                             \
+                    WRITE(&b, a->data[i + j * s0 + k * s0 * s1], line);                                            \
+                }                                                                                                  \
+                rt_sb_puts(&b, "]", line);                                                                         \
+            }                                                                                                      \
+            rt_sb_puts(&b, "]", line);                                                                             \
+        }                                                                                                          \
+        rt_sb_puts(&b, "]", line);                                                                                 \
+        rt_str r = rt_str_new(b.p, (int64_t)b.n, line);                                                            \
+        free(b.p);                                                                                                 \
+        return r;                                                                                                  \
+    }
+RT_DEFINE_TEXT(int, rt_int_arr, rt_sbw_int)
+RT_DEFINE_TEXT(int32, rt_int32_arr, rt_sbw_int)
+RT_DEFINE_TEXT(int8, rt_int8_arr, rt_sbw_int)
+RT_DEFINE_TEXT(int16, rt_int16_arr, rt_sbw_int)
+RT_DEFINE_TEXT(real, rt_real_arr, rt_sbw_real)
+RT_DEFINE_TEXT(real32, rt_real32_arr, rt_sbw_real32)
+RT_DEFINE_TEXT(logical, rt_logical_arr, rt_sbw_bool)
+RT_DEFINE_TEXT(complex, rt_complex_arr, rt_sbw_complex)
+RT_DEFINE_TEXT(string, rt_string_arr, rt_sbw_string)
 static void rt_need_count(const char *fn, const char *what, int64_t n, int line) {
     if (n < 0) rt_fail(line, "%s(): %s must be a whole number of 0 or more, got %lld", fn, what, (long long)n);
     if (n > RT_MAX_COUNT) rt_fail(line, "%s(): %s cannot be more than %d", fn, what, RT_MAX_COUNT);
