@@ -2527,5 +2527,17 @@ class FieldSectionsTests(unittest.TestCase):
                 same_as_interpreter(self, source)
 
 
+MAP_ARRAYS_EQ_PROGRAMS = {'equal': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["x"] = [1, 2]\n  println(a == b, a /= b)\nend program\n', 'shape': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["x"] = [1, 2, 3]\n  println(a == b, a /= b)\nend program\n', 'elems': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["x"] = [1, 3]\n  println(a == b)\nend program\n', 'keys': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["y"] = [1, 2]\n  println(a == b)\n  b["x"] = [1, 2]\n  println(a == b)\nend program\n', 'order': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1]\n  a["y"] = [2, 3]\n  b["y"] = [2, 3]\n  b["x"] = [1]\n  println(a == b, a == a)\nend program\n', 'empty': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  println(a == b)\n  a["x"] = [1]\n  call remove(@a, "x")\n  println(a == b)\nend program\n', 'empty_arrays': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [(i do i = 1, 0)]\n  b["x"] = [(i do i = 1, 0)]\n  println(a == b, size(a["x"]))\nend program\n', 'copy_then_change': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b = a\n  println(a == b)\n  b["x"][2] = 9\n  println(a == b, a["x"], b["x"])\nend program\n', 'loop': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  do i = 1, 50\n    a[text(i)] = [i, i * i]\n    b[text(i)] = [i, i * i]\n  end do\n  println(a == b)\n  b["7"] = [7, 50]\n  println(a == b)\nend program\n', 'int_keys': 'program p\n  map[int, int[]] :: a\n  map[int, int[]] :: b\n  a[1] = [5]\n  b[1] = [5]\n  println(a == b)\n  b[2] = [5]\n  println(a == b)\nend program\n', 'function': 'function mk(int :: n) -> map[string, int[]]\n  map[string, int[]] :: m\n  m["x"] = [1, n]\n  return m\nend function\nprogram p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  println(a == mk(2), mk(2) == mk(3))\nend program\n', 'param': 'function same(map[string, int[]] :: p, map[string, int[]] :: q) -> logical\n  return p == q\nend function\nprogram p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [4]\n  b["x"] = [4]\n  println(same(a, b))\nend program\n', 'in_if': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1]\n  if (a == b) then\n    println("same")\n  else\n    println("differ")\n  end if\nend program\n', 'large': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [-9223372036854775807, 0]\n  b["x"] = [-9223372036854775807, 0]\n  println(a == b)\nend program\n'}
+
+
+class MapOfArraysEqualTests(unittest.TestCase):
+    def test_equality_of_maps_whose_values_are_arrays_of_whole_numbers(self):
+        # the same keys in any order, each with an array of the same shape and elements; maps of arrays of reals stay refused
+        # (the interpreter's list equality lets a NaN equal itself only as the same object).
+        for name, source in MAP_ARRAYS_EQ_PROGRAMS.items():
+            with self.subTest(name):
+                same_as_interpreter(self, source)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-! Not compiled yet: == of two maps whose values are arrays.
+! == of two maps whose values are arrays of whole numbers.
 program p
   map[string, int[]] :: a
   map[string, int[]] :: b

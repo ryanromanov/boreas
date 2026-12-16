@@ -2584,6 +2584,12 @@ static bool rt_map_equal(const rt_map *a, const rt_map *b) {          /* the sam
         if (a->vk == 3 && a->e[i].val.b != o->val.b) return false;
         if (a->vk == 2 && !rt_key_eq(1, a->e[i].val, o->val)) return false;
         if (a->vk == 4 && !rt_map_equal((const rt_map *)a->e[i].val.p, (const rt_map *)o->val.p)) return false;
+        if (a->vk == 5) {                                               /* arrays of whole numbers: the same shape and elements */
+            const rt_int_arr *x = (const rt_int_arr *)a->e[i].val.p, *y = (const rt_int_arr *)o->val.p;
+            if (x->rank != y->rank) return false;
+            for (int d = 0; d < x->rank; d++) if (x->shape[d] != y->shape[d]) return false;
+            if (x->n && memcmp(x->data, y->data, (size_t)x->n * sizeof(int64_t)) != 0) return false;
+        }
     }
     return true;
 }
