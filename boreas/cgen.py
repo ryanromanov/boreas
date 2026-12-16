@@ -80,7 +80,7 @@ NULL_ARG = {**{n: f"{n}() cannot be used with null" for n in (
                 "exp", "floor", "gamma", "log", "log10", "log_gamma", "nint", "sin", "sinh", "sqrt", "tan", "tanh", "cmplx")},
             **{n: f"{n}(): needs a real number, got null" for n in ("bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1", "isinf", "isnan")},
             **{n: f"{n}(): needs whole numbers, got null" for n in ("bit_size", "bitnot", "leadz", "popcnt", "trailz")},
-            **{n: f"{n}(): needs a string, got null" for n in ("adjustl", "adjustr", "len", "len_trim", "lower", "trim", "upper", "index")},
+            **{n: f"{n}(): needs a string, got null" for n in ("adjustl", "adjustr", "len", "len_trim", "lower", "trim", "upper", "index", "fields")},
             "tf": "tf(): needs a logical, got null",
             **{n: f"{n}(): needs a complex number, got null" for n in ("aimag", "conjg")},
             **{n: f"{n}(): needs text or a number, got null" for n in ("left", "right")},
@@ -94,6 +94,8 @@ NULL_CALL = {**{n: "types" for n in ("atan2", "hypot", "sign", "dim", "cmplx", "
              **{n: [(i, f"{n}(): needs whole numbers, got null") for i in range(3)]
                 for n in ("iand", "ior", "ieor", "ishft", "shiftl", "shiftr", "shifta", "ibset", "ibclr", "ibits")},
              "btest": [(0, "btest(): needs whole numbers, got null"), (1, "btest(): the bit position must be a whole number from 0 to 63")],
+             "split": [(0, "split(): needs a string, got null"), (1, "split(): needs a separator string that is not empty")],
+             "fields": [(0, "fields(): needs a string, got null"), (1, "fields(): needs the extra separators as a string, got null")],
              "repeat": [(0, "repeat(): needs a string, got null"), (1, "repeat(): the count must be a whole number of 0 or more, got null")],
              **{n: [(i, f"{n}(): needs a string, got null") for i in range(3)]
                 for n in ("contains", "starts_with", "ends_with", "replace")},
@@ -273,6 +275,8 @@ class Compiler:
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
         self.iface_literals = set()      # the array literals stored item by item into an array of interface values (for every body)
         self.filled = {}                 # id(field) -> (record, field, the interpreter's value of its default), for fill_field
+        self.opt_lits = {}               # id of an array literal with optional items -> the kind its store names, or "print"
+        self.lit_has = {}                # id of such a literal, once worked out -> the C flags of its optional items
         self.null_calls = set()          # the built-in calls given optional values, worked out by null_call (for every body)
         self.null_msgs = {}             # node -> the interpreter's message when it is an absent optional value (for every body)
 
@@ -1196,6 +1200,8 @@ class Compiler:
                     if s.init is not None:
                         self.check_coll_value(s.init, t, s)
                     continue
+                if s.init is not None and t.rank == 1 and not t.optional and not isrec(t):
+                    self.opt_literal(s.init, t.kind)              # int[2] :: a = [k, 1]
                 if s.init is not None:
                     self.opt_ok.add(id(s.init))
                 if t.optional and s.init is not None:
@@ -1224,6 +1230,8 @@ class Compiler:
                 if s.to is not None:
                     self.check_file_arg(s.to, "write", s)
                 self.opt_ok.update(id(a) for a in s.args)
+                for a in s.args:
+                    self.opt_literal(a, "print")                  # println([k, 1]): an absent item shows as null
                 self.coll_ok_nodes.update(id(a) for a in s.args if self.types.get(id(a)) is not None and self.types[id(a)].kind in COLLECTIONS)
             elif kind is DoEach:
                 self.check_doeach(s)
@@ -1545,6 +1553,8 @@ class Compiler:
             self.fits(s.value, self.nested_type(self.entry_map(root, True).args[1]).kind, "the array element", s)
             return
         tt = self.vars_type(root.name, body, f)
+        if isinstance(root, Var) and tt is not None and tt.rank == 1 and not tt.optional and not isrec(tt):
+            self.opt_literal(s.value, tt.kind)                    # a = [k, 1]
         if tt is not None and tt.kind in COLLECTIONS:
             if isinstance(root, Apply):                  # age["ann"] = 31
                 self.coll_ok_nodes.add(id(root))
@@ -2338,7 +2348,11 @@ class Compiler:
             self.coll_ok_nodes.add(id(e))
             if (e.kind == "map" and target.kind == "set") or (e.kind == "set" and target.kind == "map"):
                 self.refuse(f"a {e.kind} literal where a {target.kind} is needed", where)
-            for k in e.keys:
+            for k in e.keys:                                 # an optional key: present, or the interpreter's message
+                kt, want = self.types.get(id(k)), target.args[0]
+                if kt is not None and kt.rank == 0 and kt.optional and (kt.kind in ("int", "int32") if want == "int" else kt.kind == "string"):
+                    self.opt_ok.add(id(k))                   # (checked once every key is worked out: see coll_value)
+                    continue
                 self.key_ok(target, k, where)
             if target.kind == "map":
                 for x in e.values:
@@ -2930,7 +2944,8 @@ class Compiler:
         """`["a", name, first + "!"]`: at least one item, every one a single text that is certainly there."""
         t = self.types.get(id(e))
         return bool(e.items) and t is not None and t.kind == "string" and t.rank == 1 and all(
-            (x := self.types.get(id(item))) is not None and x.kind == "string" and x.rank == 0 and not x.optional for item in e.items)
+            (x := self.types.get(id(item))) is not None and x.kind == "string" and x.rank == 0 and (not x.optional or id(e) in self.opt_lits)
+            for item in e.items)                         # (an optional one only where it is stored or printed: see opt_literal)
 
     def check_dynamic_literal(self, e):
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
@@ -3037,7 +3052,8 @@ class Compiler:
         if name in TEXTARR:
             kinds = [self.types[id(a)] for a in e.args]
             if len(kinds) not in ((2,) if name == "split" else (1, 2)) \
-                    or any(t.kind != "string" or t.rank != 0 or t.optional or isinstance(a, NamedArg) for t, a in zip(kinds, e.args)):
+                    or any(t.kind != "string" or t.rank != 0 or (t.optional and id(a) not in self.opt_ok) or isinstance(a, NamedArg)
+                           for t, a in zip(kinds, e.args)):        # (an optional text: present, or the interpreter's message)
                 self.refuse(f"{name}() of anything but what it takes", e)
             return
         if name in STRFUNCS:
@@ -3701,7 +3717,7 @@ class Compiler:
             res = self.tmp_array(kind, 1)
             self.emit(f"rt_alloc_string(&{res}, 1, {len(e.items)}, 1, 1, {self.line});")
             for n, x in enumerate(e.items):               # each copied at once: a later item may change what it came from
-                self.emit(f"rt_str_set(&{res}.data[{n}], {self.scalar(x, kind)}, {self.line});")
+                self.emit(f"rt_str_set(&{res}.data[{n}], {self.lit_item(e, x, kind)}, {self.line});")
             return V(Type(kind, 1), res)
         if isinstance(e, ArrayLit):
             items, rows, cols = e.items, len(e.items), 1
@@ -3710,11 +3726,30 @@ class Compiler:
         res = self.tmp_array(kind, rank)
         shape = f"{rows}, {cols}, 1" if rank == 2 else f"{rows}, 1, 1"
         self.emit(f"rt_alloc_{kind}(&{res}, {rank}, {shape}, {self.line});")
-        values = [self.scalar(x, kind) for x in items]             # in order, then stored
+        values = [self.lit_item(e, x, kind) for x in items]       # in order, then stored
         for n, atom in enumerate(values):
             pos = n if rank == 1 else (n // cols) + (n % cols) * rows
             self.emit(f"{res}.data[{pos}] = {atom};")
         return V(Type(kind, rank), res)
+
+    def lit_item(self, e, x, kind):
+        """An item of the array literal `e` as a value of `kind`. An optional one (in a literal that is stored or printed) is
+        held with its flag (in `lit_has`), and is the zero value when absent."""
+        xt = self.types[id(x)]
+        if id(e) not in self.opt_lits or not xt.optional:
+            return self.scalar(x, kind)
+        v = self.raw(x)
+        held = self.tmp(cscalar(v.t), v.atom)
+        self.lit_has.setdefault(id(e), []).append(f"{held}.has")
+        zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
+        return f"({held}.has ? {self.cast(held + '.v', xt.kind, kind) if kind != 'string' else held + '.v'} : {zero})"
+
+    def lit_null_check(self, e, line):
+        """After a literal with optional items is checked against the shape of where it goes: an absent item stops the store."""
+        flags = self.lit_has.pop(id(e), None)
+        if flags:
+            kind = self.opt_lits[id(e)]
+            self.emit(f'if (!({" && ".join(flags)})) rt_fail({line}, "cannot assign null to {kind} (declare it \'{kind}?\' to allow null)");')
 
     def dynamic_literal(self, e, kind):
         """An array literal with generators or arrays in it: every value is pushed on a list in order, then the array is made."""
@@ -4250,6 +4285,25 @@ class Compiler:
         plain = Apply(name, args, e.line, e.col, False)
         self.types[id(plain)] = self.types[id(e)]
         return self.builtin(plain)
+
+    def opt_literal(self, e, use):
+        """`[k, 1]` with `k` optional, stored in a plain array (`use` is the target's kind: an absent item stops the store with
+        the interpreter's message, after the shape is checked) or printed (`use` "print": an absent item shows as null).
+        Anywhere else such a literal keeps its nulls in the interpreter, so it is not compiled."""
+        t = self.types.get(id(e))
+        if not (isinstance(e, ArrayLit) and e.items and t is not None and t.rank == 1 and not t.optional
+                and t.kind in ("int", "int32", "real", "real32", "logical", "string")):
+            return
+        its = [self.types.get(id(x)) for x in e.items]
+        if any(isinstance(x, Gen) or xt is None or xt.rank != 0 for x, xt in zip(e.items, its)) or not any(xt.optional for xt in its):
+            return
+        if any((xt.kind == "string") != (t.kind == "string") or xt.kind == "complex" for xt in its):
+            return
+        if use != "print" and ((t.kind in WHOLE and use in WHOLE and WHOLE.index(use) < WHOLE.index(t.kind))
+                               or (t.kind == "real" and use == "real32")):
+            return          # (an item that does not fit would be the interpreter's error before a later absent one)
+        self.opt_lits[id(e)] = use
+        self.opt_ok.update(id(x) for x, xt in zip(e.items, its) if xt.optional)
 
     def may_be_null(self, node, message):
         """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with the
@@ -5394,11 +5448,28 @@ class Compiler:
         self.temps.append(("map", name))
         self.emit(f"{name}.kk = {kk}; {name}.vk = {vk};")
         line = e.line or self.line
-        for i, k in enumerate(e.keys):
-            kc = self.key_cell(self.value(k), target)
-            vc = self.val_cell(self.value(e.values[i]), target) if target.kind == "map" else "rt_ki(0)"
-            self.emit(f'if (rt_map_get(&{name}, {kc})) rt_fail({line}, "%s appears twice in this literal", rt_key_show({kk}, {kc}));')
-            self.emit(f"rt_map_put(&{name}, {kc}, {vc}, {line});")
+        keys = []                                   # as the interpreter has it: every key, then the absent ones, then the
+        for k in e.keys:                            # repeated ones, then the values in order
+            v = self.raw(k) if self.types[id(k)].optional else self.value(k)
+            keys.append(V(v.t, self.tmp(cscalar(v.t), v.atom)) if not self.simple(k) or v.t.optional else v)
+        what = "member" if e.kind == "set" else "key"
+        for v in keys:
+            if v.t.optional:
+                self.emit(f'if (!{v.atom}.has) rt_fail({line}, "a {what} must be a single integer or string, not a null");')
+        cells = [self.key_cell(V(Type(v.t.kind, 0), f"{v.atom}.v") if v.t.optional else v, target) for v in keys]
+        seen = name
+        if target.kind == "map" and len(cells) > 1:      # the keys alone first (as a set), to find one written twice
+            seen = self.tmp("rt_map", "{0}")
+            self.temps.append(("map", seen))
+            self.emit(f"{seen}.kk = {kk}; {seen}.vk = -1;")
+        for i, kc in enumerate(cells):
+            if i:
+                self.emit(f'if (rt_map_get(&{seen}, {kc})) rt_fail({line}, "%s appears twice in this literal", rt_key_show({kk}, {kc}));')
+            if seen != name or target.kind == "set":
+                self.emit(f"rt_map_put(&{seen}, {kc}, rt_ki(0), {line});")
+        if target.kind == "map":
+            for kc, x in zip(cells, e.values):
+                self.emit(f"rt_map_put(&{name}, {kc}, {self.val_cell(self.value(x), target)}, {line});")
         return name
 
     def coll_ref(self, e):
@@ -5603,6 +5674,7 @@ class Compiler:
                     self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) {name}.data[{k}] = {atom};")
             else:
                 self.emit(f'rt_init_shape_error({v.atom}.shape, {v.atom}.rank, {name}.shape, {name}.rank, "{s.name}", {line});')
+                self.lit_null_check(s.init, line)
                 self.copy_into(name, t.kind, v, line, f"line {line}")
 
     def st_where(self, s):
@@ -5755,6 +5827,16 @@ class Compiler:
             self.store(lv, self.typed(s.value, t.element(), f'line {line}'), skind(t))
             return
         name = self.vars[target.name][1]
+        if id(s.value) in self.opt_lits:                        # a = [k, 1]: the shape, then any absent item, then the store
+            v = self.value(s.value)
+            if target.name not in self.allocs:
+                self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
+            self.lit_null_check(s.value, line)
+            pre = Pre()
+            pre.v = v
+            self.types[id(pre)] = v.t
+            self.conv.pop(id(pre), None)
+            s = SimpleNamespace(target=target, value=pre, update=s.update, line=s.line)
         if t.kind == "string" and t.rank == 0 and not t.optional:
             self.emit(f"rt_str_set(&{name}, {self.typed(s.value, t, f'line {line}')}, {line});")
             if target.name in self.outs:
@@ -6278,6 +6360,15 @@ class Compiler:
     def st_print(self, s):
         parts = []
         for a in s.args:
+            if self.opt_lits.get(id(a)) == "print":            # [k, 1]: every item worked out (held), then written one by one
+                kind = self.types[id(a)].kind
+                items = []
+                for x in a.items:
+                    xt = self.types[id(x)]
+                    v = self.raw(x) if xt.optional else V(Type(kind), self.scalar(x, kind))
+                    items.append((xt, self.tmp(cscalar(v.t), v.atom) if xt.optional or kind != "string" else v.atom))
+                parts.append(("optlit", kind, items))
+                continue
             v = self.value(a)
             if v.t.optional:
                 parts.append(("rec:" + skind(v.t), 0, v.atom))                    # w_opt__int ... print the value, or null
@@ -6299,6 +6390,17 @@ class Compiler:
                 self.emit("rt_write_sep();")
             if kind == "null":
                 self.emit('rt_write_str("null");')
+            elif kind == "optlit":
+                self.emit("fputc('[', rt_out);")
+                for n, (xt, held) in enumerate(atom):
+                    if n:
+                        self.emit('fputs(", ", rt_out);')
+                    if xt.optional:
+                        val = f"{held}.v" if rank == "string" else self.cast(f"{held}.v", xt.kind, rank)
+                        self.emit(f'if ({held}.has) {WRITERS[rank]}({val}); else rt_write_str("null");')
+                    else:
+                        self.emit(f"{WRITERS[rank]}({held});")
+                self.emit("fputc(']', rt_out);")
             elif rank == 0:
                 self.emit(f"{'w_' + kind[4:] if kind.startswith('rec:') else WRITERS[kind]}({atom});")
             elif kind.startswith("rec:"):

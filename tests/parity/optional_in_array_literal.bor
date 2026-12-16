@@ -1,6 +1,10 @@
-! Not compiled yet: an optional value inside an array literal.
+! Not compiled yet: an array literal with an optional item used anywhere but stored in an array or printed (an absent
+! item stays in the array as null there, as here when it is passed on).
+function count(int[] :: a) -> int
+  return size(a)
+end function
 program p
-  int? :: k = 2
+  int? :: k
   real? :: x = 1.0
-  println([k, 1], norm2([x, 1.0]))
+  println(count([k, 1]), norm2([x, 1.0]))
 end program

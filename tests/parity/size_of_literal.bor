@@ -1,0 +1,4 @@
+! Not compiled yet: size() of a map or set literal (a variable works).
+program p
+  println(size({"q", "q2"}), size({"a": 1}))
+end program

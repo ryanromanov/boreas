@@ -1,0 +1,25 @@
+! Optional values in literals: map keys and set members, items of an array literal that is stored or printed, and
+! the arguments of split() and fields().
+program p
+  string? :: t = "q"
+  string? :: sep = ","
+  string? :: none
+  int? :: k = 2
+  int? :: gone
+  real? :: x = 1.5
+  map[string, int] :: m
+  set[string] :: s
+  int[3] :: a
+  real[2] :: r
+  string[2] :: w
+  m = {t: 1, "b": 2}
+  s = {t}
+  println(m, s)
+  a = [k, 1, k]
+  r = [x, 2.0]
+  w = [t, "z"]
+  println(a, r, w)
+  println([gone, 1], [none, "y"], [k, 2.5])
+  println(split("a,b", sep), fields(" c  d "), size(split(t, sep)))
+  a = [k, gone, 3]
+end program
