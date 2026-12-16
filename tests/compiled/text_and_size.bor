@@ -1,0 +1,15 @@
+! text() of complex numbers (plain or optional) and of arrays, written as println writes them; size() of a map or
+! set literal.
+program p
+  complex :: z = cmplx(1.0, 2.0)
+  complex? :: w = cmplx(0.5, -1.0)
+  complex? :: none
+  int[2, 3] :: m = 1
+  string[2] :: names = ["a", "b c"]
+  real32[2] :: r = [0.1, 2.5]
+  int :: i
+  println(text(z), text(w), text(none))
+  println(text(m), text(names), text(r), text([true, false]), text([z, conjg(z)]))
+  println(len(text([i * i do i = 1, 4])), text(m[1, :]) + "!")
+  println(size({"q", "q2"}), size({"a": 1, "b": 2.5}), size({1, 2, 3}))
+end program

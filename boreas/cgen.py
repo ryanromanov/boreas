@@ -32,7 +32,7 @@ WHOLE = ("int8", "int16", "int32", "int")             # every whole-number kind,
 CKINDS = KINDS + ("complex",)                          # the kinds of a declared value; complex opts in where it is handled
 CMATH = ["sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"]    # in the order of rt_cm_names
 COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product", "dot_product", "matmul", "transpose", "reshape", "size",
-              "shape", "flatten"}                      # the built-in functions that take a complex value
+              "shape", "flatten", "text"}                      # the built-in functions that take a complex value
 CSCALAR = {"int": "int64_t", "int32": "int32_t", "int8": "int8_t", "int16": "int16_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
 CONVERSIONS = {"to_integer": "int", "to_real": "real", "to_logical": "logical"}      # text to an optional number or logical
 MORETEXT = {"join", "field", "achar", "random"}           # text pieces, joined text, a character, a random number
@@ -2509,9 +2509,38 @@ class Compiler:
             if any(changed):
                 self.refuse(f"a change inside a set or array of '{src.name}' in a loop over it", n)
 
+    def lit_coll_type(self, e):
+        """The map or set type a literal `{...}` on its own is built as (its keys of one kind, a map's values of one kind
+        or whole numbers and reals), or None."""
+        from .types import parse
+        def key(x):
+            t = self.types.get(id(x))
+            return None if t is None or t.rank != 0 else "int" if t.kind in ("int", "int32") else "string" if t.kind == "string" else None
+        keys = {key(k) for k in e.keys}
+        if not e.keys or len(keys) != 1 or None in keys:
+            return None
+        if e.kind == "set":
+            return parse(SetType(keys.pop()))
+        vals = set()
+        for x in e.values:
+            t = self.types.get(id(x))
+            if t is None or t.rank != 0 or t.optional or t.kind not in ("int", "int32", "real", "logical", "string"):
+                return None
+            vals.add("int" if t.kind == "int32" else t.kind)
+        val = vals.pop() if len(vals) == 1 else "real" if vals == {"int", "real"} else None
+        return None if val is None else parse(MapType(keys.pop(), val))
+
     def check_coll_builtin(self, e):
         name = e.name
         need = {"has": 2, "get": 2, "keys": 1, "values": 1, "size": 1}[name]
+        if name == "size" and len(e.args) == 1 and isinstance(e.args[0], CollLit):
+            lt = self.lit_coll_type(e.args[0])
+            if lt is None:
+                self.refuse("size() of a literal whose keys or values are of mixed kinds", e)
+            self.types[id(e.args[0])] = lt
+            self.types[id(e)] = Type("int")                       # (the checker leaves a literal's size untyped)
+            self.check_coll_value(e.args[0], lt, e)               # size({"a", "b"}): the literal is built, then counted
+            return
         if len(e.args) != need or not (self.is_coll_var(e.args[0]) or self.is_coll_result(e.args[0])):
             self.refuse(f"{name}() of anything but a map or set variable", e)
         ct = self.coll_type(e.args[0])
@@ -2706,7 +2735,7 @@ class Compiler:
         if kind is Apply and not e.bracket and e.name == "text" and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
-            if at is not None and at.optional and at.rank == 0 and at.kind in (*KINDS, "string"):     # text(x?): "null" when absent
+            if at is not None and at.optional and at.rank == 0 and at.kind in (*KINDS, "string", "complex"):     # text(x?): "null" when absent
                 self.opt_ok.add(id(e.args[0]))
         if kind is Apply and e.bracket and not e.chain and e.name in self.vtypes and self.vtypes[e.name] is not None \
                 and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS:
@@ -2777,7 +2806,7 @@ class Compiler:
                     if e.name in ("max", "min", "merge") and self.text_pick(e):
                         continue
                     if at is not None and at.kind == "string" and at.rank > 0:
-                        if e.name not in ("size", "allocated", "join", "maxloc", "minloc", "findloc", "cshift"):
+                        if e.name not in ("size", "allocated", "join", "maxloc", "minloc", "findloc", "cshift", "text"):
                             self.refuse(f"an array of texts as an argument of '{e.name}'", e)
                         continue
                     if e.name == "findloc" and at is not None and at.kind == "string" and at.rank == 0 and not at.optional:
@@ -2920,6 +2949,10 @@ class Compiler:
         kinds = [self.types[id(a)].kind if self.types.get(id(a)) is not None and self.types[id(a)].rank == 0 else None for a in args]
         ints, numbers = ("int", "int32"), ("int", "int32", "real", "real32")
         shown = ("int", "int32", "real", "real32", "logical", "string")
+        if name == "text" and len(args) == 1 and not isinstance(args[0], NamedArg) and self.types.get(id(args[0])) is not None:
+            at = self.types[id(args[0])]                     # text(z), text(a): written as println writes them
+            if (at.rank == 0 and at.kind == "complex" or 1 <= at.rank <= 3 and at.kind in (*KINDS, "string", "complex")):
+                return
         shapes = {"text": [shown], "tf": [("logical",)], "right": [shown, ints, ("string",)], "left": [shown, ints, ("string",)],
                   "fixed": [numbers, ints, ints], "scientific": [numbers, ints, ints, ("string",)],
                   "general": [numbers, ints, ints, ("string",)]}[name]
@@ -3006,7 +3039,7 @@ class Compiler:
             if len(e.args) != 1 or not isinstance(e.args[0], Var) or e.args[0].name not in self.allocs:
                 self.refuse("allocated() of anything but the name of an allocatable array", e)
             return
-        if name in COLLFUNCS or (name == "size" and e.args and ((self.types.get(id(e.args[0])) is not None
+        if name in COLLFUNCS or (name == "size" and e.args and (isinstance(e.args[0], CollLit) or (self.types.get(id(e.args[0])) is not None
                                  and self.types[id(e.args[0])].kind in COLLECTIONS) or self.is_coll_var(e.args[0]) or self.is_coll_result(e.args[0]))):
             self.check_coll_builtin(e)
             return
@@ -4433,8 +4466,19 @@ class Compiler:
             shown = {"int": f"rt_text_int({a}, {line})", "int32": f"rt_text_int({a}, {line})", "int8": f"rt_text_int({a}, {line})",
                      "int16": f"rt_text_int({a}, {line})", "real": f"rt_text_real({a}, {line})",
                      "real32": f"rt_text_real32({a}, {line})", "logical": f"rt_text_bool({a}, {line})",
-                     "string": f"rt_str_copy({a}, {line})"}[k]
+                     "string": f"rt_str_copy({a}, {line})", "complex": f"rt_text_complex({a}, {line})"}[k]
             return V(Type("string"), self.tmp_str(f'{v[0].atom}.has ? {shown} : rt_str_cstr("null", {line})'))
+        if name == "text" and v[0].t.kind == "complex" and v[0].t.rank == 0:
+            return V(Type("string"), self.tmp_str(f"rt_text_complex({v[0].atom}, {line})"))
+        if name == "text" and v[0].t.rank > 0:                  # an array: what println writes, kept as text
+            a, kind = v[0], v[0].t.kind
+            arr = a.atom
+            if a.src is not None and a.src != kind:             # stored as another kind: converted first
+                arr = self.tmp_array(kind, a.t.rank)
+                self.emit(f"rt_like_{kind}(&{arr}, {a.atom}.shape, {a.atom}.rank, {line});")
+                k = self.loop_var()
+                self.emit(f"for (int64_t {k} = 0; {k} < {arr}.n; {k}++) {arr}.data[{k}] = {self.elem(a, k)};")
+            return V(Type("string"), self.tmp_str(f"rt_text_{kind}_arr(&{arr}, {line})"))
         if name == "text":
             t, is_text = self.as_text(v[0])
             return V(Type("string"), self.tmp_str(f"rt_str_copy({t}, {line})") if is_text else t)
@@ -5543,6 +5587,8 @@ class Compiler:
     def coll_builtin(self, e):
         """has, get, size, keys and values of a map or set variable."""
         name, line = e.name, self.line
+        if name == "size" and isinstance(e.args[0], CollLit):
+            return V(Type("int"), self.tmp("int64_t", f"{self.coll_value(e.args[0], self.types[id(e.args[0])])}.size"))
         t, m, _ = self.coll_ref(e.args[0])
         if name == "size":
             return V(Type("int"), self.tmp("int64_t", f"{m}.size"))
