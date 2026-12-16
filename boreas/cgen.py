@@ -2163,8 +2163,20 @@ class Compiler:
     def sections_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` sections of it passed as inout or out? Whether two of them share an
         element is settled when the call runs, from the subscripts."""
-        return all(isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) and intent in ("inout", "out")
-                   for a, (_, _, intent) in zip(args, params) if self.root_name(a) == root)
+        return all((isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) or self.plain_field_section(a))
+                   and intent in ("inout", "out") for a, (_, _, intent) in zip(args, params) if self.root_name(a) == root)
+
+    def plain_field_section(self, a):
+        """`x.v[lo:hi]` or `x.p.v[lo:hi]`: a section of an array field reached through fields alone (no element of an array of
+        records), so that two of them are the same array exactly when they name the same field."""
+        if not self.field_section(a):
+            return False
+        e = a.base
+        while isinstance(e, FieldAccess):
+            if e.args is not None or e.chain or self.is_method_call(e):
+                return False
+            e = e.base
+        return isinstance(e, Var)
 
     def places_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` single out or inout places inside it: elements of an array, fields, elements of an
@@ -4141,10 +4153,11 @@ class Compiler:
                     checks.append((n, f'if ({same}) rt_fail({self.line}, "\'{shown}\' {alias % f.params[n][2]}"{extra});'))
         for n, a, plan in sections:                                   # two sections of one array that share an element
             for m_, b, plan2 in sections:
-                if m_ != n and a.name == b.name:
+                shown = getattr(a, "field_of", a.name)                # x.v for a section of a field (its view has a name of its own)
+                if m_ != n and shown == getattr(b, "field_of", b.name):
                     pick = lambda p: (p[1], "INT64_C(1)", "INT64_C(1)") if p[0] == "i" else p[1:]
                     meet = " && ".join(f"rt_picks_meet({', '.join(pick(p))}, {', '.join(pick(q))})" for p, q in zip(plan, plan2))
-                    checks.append((n, f'if ({meet}) rt_fail({self.line}, "\'{a.name}\' {alias % f.params[n][2]}");'))
+                    checks.append((n, f'if ({meet}) rt_fail({self.line}, "\'{shown}\' {alias % f.params[n][2]}");'))
         for _, c in sorted(checks, key=lambda c: c[0]):
             self.emit(c)
         return out
@@ -4200,7 +4213,7 @@ class Compiler:
         name = f"$field{self.n}"
         self.vars[name] = (Type(self.types[id(e)].kind, 1), view)
         node = Apply(name, e.args, e.line, 0, True)
-        node.msg_name = self.dotted(e)
+        node.msg_name = node.field_of = self.dotted(e)
         return node
 
     def field_lvalue(self, e):

@@ -1,4 +1,4 @@
-! Not compiled yet: two sections of one record passed as inout in the same call.
+! Two sections of one array field of a record passed as inout in the same call.
 record vec
   real[4] :: v
 end record
