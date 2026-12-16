@@ -1,4 +1,4 @@
-! Not compiled yet: a whole array field of records or interface values assigned, or given to a constructor.
+! A whole array field of records assigned, and given to a record's constructor.
 record point
   real :: x = 0.0
 end record

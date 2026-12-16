@@ -1,0 +1,19 @@
+! Not compiled yet: reading a record field of an out record whole, or a field through one that has a default.
+record point
+  real :: x = 0.0
+  real :: y
+end record
+record path
+  point :: start
+  point :: fin = point(1.0, 2.0)
+end record
+subroutine make(out path :: q)
+  @q.start.y = 1.0
+  println(q.start)
+  println(q.fin.y)
+end subroutine
+program p
+  path :: q
+  call make(@q)
+  println(q)
+end program
