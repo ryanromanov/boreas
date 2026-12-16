@@ -1,0 +1,44 @@
+! Module variables that are interface values, records with records in them, and arrays of these and of texts.
+module m
+  public interface figure
+    function area(self) -> real
+  end interface
+  public record square is figure
+    real :: side
+    string :: name = "square"
+    function area(self) -> real
+      return self.side * self.side
+    end function
+  end record
+  public record circle is figure
+    real :: r
+    function area(self) -> real
+      return 3.0 * self.r * self.r
+    end function
+  end record
+  public record bag
+    square :: one
+    string[2] :: names = "z"
+  end record
+  public figure[2] :: ms
+  public figure :: best = circle(1.0)
+  public square[2] :: sqs = [square(1.0), square(2.0, "two")]
+  public string[2] :: words = ["a", "bb"]
+  public bag :: b
+  public subroutine shuffle()
+    @ms = [ms[2], ms[1]]
+    @words = [words[2], words[1]]
+    @b.one = sqs[2]
+    @b.names[2] = "q"
+  end subroutine
+end module
+program p
+  use m: figure, square, circle, bag, ms, best, sqs, words, b, shuffle
+  @ms = [square(1.0), circle(2.0)]
+  println(ms[2].area(), best.area())
+  call shuffle()
+  println(ms, words, b)
+  @best = sqs[1]
+  @sqs = square(3.0)
+  println(best, sqs)
+end program

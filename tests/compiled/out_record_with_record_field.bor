@@ -1,4 +1,4 @@
-! Not compiled yet: an out parameter of a record whose field is a record (not an optional one).
+! An out record whose field is a record: tracked through the inner record's own fields.
 record point
   real :: x = 0.0
 end record

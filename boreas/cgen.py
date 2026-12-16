@@ -408,13 +408,16 @@ class Compiler:
         if ok and t.kind == "file":                         # only one that is not open yet (it is opened by the program)
             from .interp import FileHandle
             ok = isinstance(value, FileHandle) and not value.is_open and value.name is None
-        elif ok and t.kind == "record":                     # a record of single numbers, logicals and texts
-            ok = self.record_global_ok(t.name, value)
-        elif ok and t.kind == "interface":
-            ok = False
+        elif ok and isrec(t):                               # a record or interface value the compiler writes out (or none yet)
+            ok = self.fill("g", t.name, value) is not None
         elif ok:
             ok = (t.kind == "string" and isinstance(value, str) and all(0 < ord(ch) < 128 for ch in value)) or \
                  (t.kind != "string" and self.c_literal(t.kind, value) is not None)
+        elif isinstance(typ, str) and is_array and (typ in self.records or typ in self.ifaces or typ == "string"):
+            from .interp import Array                     # a fixed array of records, interface values or texts, written out
+            if isinstance(value, Array) and value.rank == 1 and len(slot) <= 4:
+                t = Type("string", 1) if typ == "string" else Type("interface" if typ in self.ifaces else "record", 1, False, typ)
+                ok = all(self.fill("g", typ, x) is not None for x in value.data)
         elif isinstance(typ, str) and is_array and typ in CKINDS:        # an array of numbers or logicals: fixed, or allocatable
             from .interp import Array
             rank = slot[4] if len(slot) > 4 else (value.rank if isinstance(value, Array) else 0)
@@ -440,23 +443,6 @@ class Compiler:
             return f"rt_vb({'true' if x else 'false'})" if isinstance(x, bool) else None
         return None
 
-    def record_global_ok(self, rn, value):
-        from .interp import Record
-        r = self.records.get(rn)
-        if r is None or not isinstance(value, Record) or not self.plain_record_ok(rn):
-            return False
-        for fd in r.fields:
-            slot = value.fields.get(fd.name)
-            if slot is None or slot[1] is None:
-                return False
-            x = slot[1]
-            if fd.type == "string":
-                if not (isinstance(x, str) and all(0 < ord(ch) < 128 for ch in x)):
-                    return False
-            elif self.c_literal(fd.type, x) is None:
-                return False
-        return True
-
     def global_init(self, g):
         cname, t, v, _ = g
         if t.kind in COLLECTIONS:
@@ -464,6 +450,14 @@ class Compiler:
             for k, x in v.data.items():
                 val = self.cell_for(x, t.args[1]) if t.kind == "map" else "rt_ki(0)"
                 lines.append(f"rt_map_put(&{cname}, {self.cell_for(k, t.args[0])}, {val}, 0);")
+            return "\n    ".join(lines)
+        if t.rank > 0 and (isrec(t) or t.kind == "string"):         # each element written out as the interpreter has it
+            lines = [f"rt_alloc_{akind(t)}(&{cname}, 1, {len(v.data)}, 1, 1, 0);"]
+            for i, x in enumerate(v.data):
+                place = f"{cname}.data[{i}]"
+                if t.kind != "string" and self.deep[t.name]:
+                    lines.append(f"rt_free_rec_{t.name}(&{place});")
+                lines += self.fill(place, t.name if t.kind != "string" else "string", x)
             return "\n    ".join(lines)
         if t.rank > 0:
             if v is None:
@@ -474,15 +468,8 @@ class Compiler:
                 items = ", ".join((f"{{{x.real!r}, {x.imag!r}}}" if t.kind == "complex" else self.c_literal(t.kind, x)) for x in v.data)
                 lines.append(f"{{ static const {CSCALAR[t.kind]} init[] = {{{items}}}; memcpy({cname}.data, init, sizeof init); }}")
             return "\n    ".join(lines)
-        if t.kind == "record":
-            lines = [f"{cname} = d_{t.name}();"]
-            for fd in self.records[t.name].fields:
-                x = v.fields[fd.name][1]
-                if fd.type == "string":
-                    lines.append(f"rt_str_set(&{cname}.m_{fd.name}, RT_LIT({c_string(x)}), 0);")
-                else:
-                    lines.append(f"{cname}.m_{fd.name} = {self.c_literal(fd.type, x)};")
-            return "\n    ".join(lines)
+        if isrec(t):                                                # (the variable starts as zeros: nothing to free)
+            return "\n    ".join(self.fill(cname, t.name, v))
         if t.kind == "string":
             return f"rt_str_set(&{cname}, RT_LIT({c_string(v)}), 0);"
         if t.kind == "file":
@@ -494,8 +481,8 @@ class Compiler:
         for g in self.globals.values():
             if g is not None:
                 t = g[1]
-                ct = "rt_map" if t.kind in COLLECTIONS else f"rt_{akind(t)}_arr" if t.rank > 0 else f"r_{t.name}" if t.kind == "record" else CSCALAR[t.kind]
-                out.append(f"static {ct} {g[0]}{' = {0}' if t.rank > 0 or t.kind in ('string', 'record') or t.kind in COLLECTIONS else ''};")
+                ct = "rt_map" if t.kind in COLLECTIONS else f"rt_{akind(t)}_arr" if t.rank > 0 else f"r_{t.name}" if isrec(t) else CSCALAR[t.kind]
+                out.append(f"static {ct} {g[0]}{' = {0}' if t.rank > 0 or t.kind == 'string' or isrec(t) or t.kind in COLLECTIONS else ''};")
         return out
 
     def check_records(self):
@@ -881,7 +868,7 @@ class Compiler:
                         self.refuse(f"out parameter '{name}' of '{f.name}' (a record with a field that is a record, or an array without a default)")
                     if any(f is m for m in self.methods.values()):
                         self.refuse(f"out parameter '{name}' of a record's function '{f.name}'")
-                    self.check_out_record_uses(f, name)
+                    self.check_out_record_uses(f, name, pt.name)
                 elif intent == "out" and pt.kind in ("record", "interface") and pt.rank != 0:
                     self.refuse(f"out parameter '{name}' of '{f.name}' (an array of records)")
                 if pt.kind == "file" and intent != "in":
@@ -1267,21 +1254,33 @@ class Compiler:
         """The fields of record `rn` that have a default, as the bits of a whole number (field i is bit i)."""
         return sum(1 << i for i, fd in enumerate(self.records[rn].fields) if fd.init is not None)
 
-    def check_out_record_uses(self, f, pname):
+    def check_out_record_uses(self, f, pname, rn):
         """An `out` record starts with only the fields that have defaults given: the procedure may assign a field (`@p.x = v`), read
-        one (checked when it runs) or assign the whole record (`@p = ...`), and do nothing else with it (not even go through
-        a field, as in `p.home.city`, since the interpreter's message for a field with no value yet differs there)."""
-        allowed = set()
+        one (checked when it runs) or assign the whole record (`@p = ...`), and do nothing else with it. A field that is a
+        record with no default is tracked through its own fields (`@p.home.city = c`, `p.home.city`): it may be assigned
+        whole, but not read whole; going through any other field (`p.spot.x`, `s.shape.area()`) is refused, since the
+        interpreter's message for a field with no value yet differs there."""
+        nodes = {p[:k] for p, _, _ in self.out_leaves(rn) for k in range(1, len(p))}      # the fields tracked through their own
+        allowed, targets = set(), set()
         for n in walk(f.body):
             if isinstance(n, FieldAccess) and isinstance(n.base, Var) and n.base.name == pname and n.args is None and not n.chain:
                 allowed.add(id(n.base))
             elif isinstance(n, Assign) and isinstance(n.target, Var) and n.target.name == pname and n.update:
                 allowed.add(id(n.target))
+            if isinstance(n, Assign) and isinstance(n.target, FieldAccess):
+                targets.add(id(n.target))
         for n in walk(f.body):
             through = n.base if isinstance(n, FieldAccess) else getattr(n, "receiver", None) if isinstance(n, Call) else None
-            if isinstance(through, FieldAccess) and isinstance(through.base, Var) and through.base.name == pname:
-                # `p.home.city`, `s.shape.area()`, `call @s.shape.grow(2)`: the field may have no value yet
+            op = self.out_path(through, {pname}) if isinstance(through, FieldAccess) else None
+            if op is not None and op[1] in nodes and isinstance(n, FieldAccess) and through.args is None:
+                pass                                                      # `p.home.city`: home is tracked through its fields
+            elif isinstance(through, FieldAccess) and self.root_name(through) == pname:
+                # `p.spot.x`, `s.shape.area()`, `call @s.shape.grow(2)`: the field may have no value yet
                 self.refuse(f"a field or function of a field of the out record '{pname}' of '{f.name}'", n)
+            op = self.out_path(n, {pname}) if isinstance(n, FieldAccess) else None
+            if op is not None and op[1] in nodes and id(n) not in targets and not any(
+                    isinstance(m, FieldAccess) and m.base is n for m in walk(f.body)):
+                self.refuse(f"the field '{pname}.{'.'.join(op[1])}' of the out record '{pname}' of '{f.name}' used as a whole", n)
             if isinstance(n, (Var, Apply, Call)) and getattr(n, "name", None) == pname and id(n) not in allowed:
                 self.refuse(f"the out record '{pname}' of '{f.name}' used as a whole (only its fields, or `@{pname} = ...`)", n)
             if isinstance(n, Decl) and n.name == pname:
@@ -1294,29 +1293,80 @@ class Compiler:
             fd.dims is None and not fd.allocatable and fd.type in PLAIN_FIELD for fd in r.fields)
 
     def out_record_ok(self, name):
-        """A record that can be passed as `out`. Each field has a flag for being assigned, so each must start either with
-        no value (a single number, logical or text, or an optional one, or an optional record), or as the interpreter's
-        blank record has it from the start: a default given, an empty map or set, or an interface left empty."""
+        """A record that can be passed as `out`. Each of its leaves (see `out_leaves`) has a flag for being assigned, so each
+        must start either with no value (a single number, logical or text, or an optional one, or an optional record), or as
+        the interpreter's blank record has it from the start: a default given, an empty map or set, or an interface left empty.
+        A field that is a record with no default is not a leaf: its own fields are, as the interpreter tracks them."""
+        leaves = self.out_leaves(name)
+        return leaves is not None and 0 < len(leaves) <= 64
+
+    def out_expands(self, fd):
+        """Whether the field `fd` of an out record is tracked through its own fields: a plain record with no default."""
+        return (fd.dims is None and not fd.allocatable and fd.init is None and not self.fopt(fd)
+                and self.fbase(fd) in self.records and self.fcoll(fd) is None)
+
+    def out_leaves(self, name, seen=()):
+        """The leaves of the out record `name`, depth first in field order (the order the interpreter checks them in): a list
+        of (path of field names, starts assigned, may be missing); None when some field cannot be tracked."""
         r = self.records.get(name)
-        if r is None or not 0 < len(r.fields) <= 64:
-            return False
+        if r is None or name in seen or not r.fields:
+            return None
+        out = []
         for fd in r.fields:
             if fd.allocatable:
-                return False
-            if self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces:
+                return None
+            if self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces:     # never missing
+                out.append(((fd.name,), True, False))
+                continue
+            if self.out_expands(fd):
+                inner = self.out_leaves(self.fbase(fd), (*seen, name))
+                if inner is None:
+                    return None
+                out.extend(((fd.name, *p), st, miss) for p, st, miss in inner)
                 continue
             if fd.dims is not None:
                 if not (fd.init is not None and fd.type in PLAIN_FIELD and fd.type != "string"):
-                    return False
-            elif not (self.fbase(fd) in PLAIN_FIELD or self.fopt(fd) and self.fbase(fd) in self.records):
-                return False
-        return True
+                    return None
+            elif not (self.fbase(fd) in PLAIN_FIELD or self.fopt(fd) and self.fbase(fd) in self.records or fd.init is not None):
+                return None
+            out.append(((fd.name,), fd.init is not None, fd.init is None))
+        return out
 
     def out_start_mask(self, rn):
-        """The fields of an `out` record `rn` that count as assigned when the call starts: those with a default, the maps
+        """The leaves of an `out` record `rn` that count as assigned when the call starts: those with a default, the maps
         and sets (they start empty) and the interfaces (they may be left empty)."""
-        return self.default_mask(rn) | sum(1 << i for i, fd in enumerate(self.records[rn].fields)
-                                           if self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces)
+        return sum(1 << i for i, (_, st, _) in enumerate(self.out_leaves(rn)) if st)
+
+    def out_path(self, e, recs=None):
+        """(out record parameter, path of field names) for a plain chain of fields `q.a.b` of an out record (the last may
+        be subscripted); else None."""
+        names, first = [], True
+        while isinstance(e, FieldAccess):
+            if e.chain or (e.args is not None and not first) or self.is_method_call(e):
+                return None
+            names.append(e.field)
+            e, first = e.base, False
+        if isinstance(e, Var) and e.name in (self.out_recs if recs is None else recs) and names:
+            return e.name, tuple(reversed(names))
+        return None
+
+    def out_read_check(self, e):
+        """Before reading the field `e`: when it is a field of an out record, stop if a leaf it covers has no value yet."""
+        op = self.out_path(e)
+        if op is not None:
+            self.emit(f'if ((*set_{op[0]} & UINT64_C({self.out_bits(*op)})) != UINT64_C({self.out_bits(*op)})) rt_fail({self.line}, '
+                      f'"field \'{self.dotted(e)}\' is used before it is assigned");')
+
+    def out_mark(self, target):
+        """After assigning the field `target`: when it is a field of an out record, the leaves it covers have values."""
+        op = self.out_path(target)
+        if op is not None:
+            self.emit(f"*set_{op[0]} |= UINT64_C({self.out_bits(*op)});")
+
+    def out_bits(self, pname, path):
+        """The bits of the leaves of the out record `pname` under the field path `path` (or the one leaf it goes through)."""
+        leaves = self.out_leaves(self.out_recs[pname])
+        return sum(1 << i for i, (p, _, _) in enumerate(leaves) if p[:len(path)] == path or path[:len(p)] == p)
 
     @staticmethod
     def out_param_names(f):
@@ -1437,7 +1487,9 @@ class Compiler:
             if ft.rank != 0:
                 if not self.whole_field_ok(root):
                     self.refuse("an assignment to a whole array field", s)
-                if not self.fits_array_field(ft.kind, self.types.get(id(s.value))):
+                if isrec(ft):                                               # q.pts = [point(1.0), point(2.0)], or one, or a copy
+                    self.same_record(s.value, ft.name, s, rank=1)
+                elif not self.fits_array_field(ft.kind, self.types.get(id(s.value))):
                     self.refuse("a value of another kind stored in an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
                     self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
@@ -1554,7 +1606,13 @@ class Compiler:
         for d in statements_in(body):
             if isinstance(d, Decl) and d.name == name:
                 return self.decl_type(d)
-        return self.module_colls.get(name)
+        if name in self.module_colls:
+            return self.module_colls[name]
+        slot = self.scope.consts.get(name) if self.scope is not None else None
+        g = self.global_for(name, slot) if slot is not None else None
+        if g is not None and (isrec(g[1]) or g[1].kind == "string" and g[1].rank == 1):     # a module record, interface value or array of them
+            return g[1]
+        return None
 
     def is_optional_value(self, e):
         t = self.types.get(id(e))
@@ -1668,7 +1726,7 @@ class Compiler:
         numbers or logicals with its size written in the record?"""
         t = self.types.get(id(e))
         return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank == 1
-                and not t.optional and t.kind in (*KINDS, "string") and self.field_array(e)
+                and not t.optional and (t.kind in (*KINDS, "string") or isrec(t)) and self.field_array(e)
                 and not (self.types.get(id(e.base)) is not None and self.types[id(e.base)].optional))
 
     def field_element(self, e):
@@ -2805,6 +2863,12 @@ class Compiler:
             if by_name[fname].dims is not None:
                 ftp = self.field_type(by_name[fname])
                 vt = self.types.get(id(value))
+                if len(by_name[fname].dims) == 1 and isrec(ftp) and not ftp.optional and not by_name[fname].allocatable:
+                    if (vt is None or vt.rank != 1) and id(value) not in self.iface_literals:
+                        if ftp.kind != "interface" or not isinstance(value, ArrayLit):
+                            self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
+                    self.same_record(value, ftp.name, e, rank=1)           # an array of the records (or a literal of ones that fit)
+                    continue
                 if len(by_name[fname].dims) != 1 or ftp.kind not in (*KINDS, "string") or ftp.optional \
                         or not self.fits_array_field(ftp.kind, vt, ranks=(1,)):
                     self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
@@ -3348,10 +3412,7 @@ class Compiler:
                     place += f"[{i} - 1]"
                 res = self.tmp(cscalar(ft), place)
             else:
-                if isinstance(e.base, Var) and e.base.name in self.out_recs:           # a field of an out record: assigned yet?
-                    bit = [fd.name for fd in self.records[self.out_recs[e.base.name]].fields].index(e.field)
-                    self.emit(f'if (!(*set_{e.base.name} & (UINT64_C(1) << {bit}))) rt_fail({self.line}, '
-                              f'"field \'{self.dotted(e)}\' is used before it is assigned");')
+                self.out_read_check(e)                                      # a field of an out record: assigned yet?
                 res = self.tmp(cscalar(ft), self.field_lvalue(e))
             if ft.kind == "interface":                              # a field that was never given a value
                 self.emit(f'if ({res}.tag == 0) rt_fail({self.line}, "field \'{self.dotted(e)}\' is used before it is assigned");')
@@ -3855,6 +3916,11 @@ class Compiler:
             if intent in ("inout", "out") and pt.rank == 0:
                 if isinstance(a, Var) and a.name in self.outs and intent == "inout":     # an unassigned out parameter is read
                     self.emit(f'if (!*set_{a.name}) rt_fail({self.line}, "\'{a.name}\' is used before it is assigned");')
+                op = self.out_path(a) if intent == "inout" and isinstance(a, FieldAccess) else None
+                if op is not None:                                        # a field of an out record with no value yet is read
+                    bits = self.out_bits(*op)
+                    self.emit(f'if ((*set_{op[0]} & UINT64_C({bits})) != UINT64_C({bits})) rt_fail({self.line}, '
+                              f'"\'{self.dotted(a)}\' is used before it is assigned");')
                 store = None
                 if info is not None and info[1] == "element":
                     arr, i = self.map_element(a)
@@ -3915,11 +3981,11 @@ class Compiler:
                     self.emit(f"uint64_t {mask} = UINT64_C({self.out_start_mask(rn)});")
                     out.append(ref)
                     out.append("&" + mask)
-                    for i, fd in enumerate(fields):
-                        if self.out_start_mask(rn) >> i & 1 and fd.init is None:     # a map, set or interface: never missing
+                    for i, (path, _, miss) in enumerate(self.out_leaves(rn)):
+                        if not miss:                                              # a default, or a map, set or interface
                             continue
                         self.after_call.append(f'if (!({mask} & (UINT64_C(1) << {i}))) rt_fail({self.line}, '
-                                               f'"out parameter \'{pname}\' was not fully assigned in {f.name}: \'{pname}.{fd.name}\' has no value");')
+                                               f'"out parameter \'{pname}\' was not fully assigned in {f.name}: \'{".".join((pname, *path))}\' has no value");')
                     continue
                 if intent == "out" and pt.kind == "interface":           # it starts as it is, if it has a value
                     self.n += 1
@@ -4015,10 +4081,7 @@ class Compiler:
         """An array descriptor that points at the array field `e` (not owning it: it is never freed)."""
         ft = self.types[id(e)]
         n = self.field_size(self.types[id(e.base)].name, e.field)
-        if isinstance(e.base, Var) and e.base.name in self.out_recs:             # a field of an out record: assigned yet?
-            bit = [fd.name for fd in self.records[self.out_recs[e.base.name]].fields].index(e.field)
-            self.emit(f'if (!(*set_{e.base.name} & (UINT64_C(1) << {bit}))) rt_fail({self.line}, '
-                      f'"field \'{self.dotted(e)}\' is used before it is assigned");')
+        self.out_read_check(e)                                              # a field of an out record: assigned yet?
         if self.is_method_call(e.base) or (isinstance(e.base, Apply) and not e.base.bracket):       # a field of what a call gives
             place = f"{self.value(e.base).atom}.m_{e.field}"
         else:
@@ -4072,6 +4135,11 @@ class Compiler:
             ftp = self.field_type(by_name[fname])
             if ftp.kind in COLLECTIONS:
                 self.emit(f"rt_map_set(&{res}.m_{fname}, &{self.coll_value(value, ftp)}, {self.line});")
+                continue
+            if by_name[fname].dims is not None and isrec(ftp):     # an array field of records: an array of its size
+                n = by_name[fname].dims[0].value
+                self.store_records(lambda: self.tmp(f"rt_{akind(ftp)}_arr", f"{{ {res}.m_{fname}, {{ {n} }}, 1, {n} }}"),
+                                   ftp, value, self.line, (fname, e.name))
                 continue
             if by_name[fname].dims is not None:                     # an array field: a value, or an array of its size
                 n = by_name[fname].dims[0].value
@@ -5244,6 +5312,37 @@ class Compiler:
         else:
             self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {dst}.data[{k}] = {x};")
 
+    def store_records(self, dst, t, value, line, field=None):
+        """Store `value` in the array of records or interface values `dst()` (of type `t`; called once the value is worked
+        out): one record fills it, an array of the same shape is copied element by element, and a literal of interface
+        values is worked out item by item. `field` is (field, record) for a record's constructor, which words the errors
+        as the interpreter does there."""
+        shape = (lambda n, got: f'rt_fail({line}, "array shape mismatch: (%lld) vs (%lld)", (long long){n}, (long long){got});') \
+            if field is None else (lambda n, got: f'rt_fail({line}, "field \'{field[0]}\' of {field[1]} is an array of shape (%lld), '
+                                                   f'got shape (%lld)", (long long){n}, (long long){got});')
+        if id(value) in self.iface_literals:          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
+            it = Type("interface", 0, False, t.name)
+            items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in value.items]
+            n, name = len(items), dst()                 # (owned copies first: an item may be an element of this array)
+            self.emit(f"if ({name}.n != {n}) {shape(name + '.n', n)}")
+            for i, c in enumerate(items):
+                self.emit(f"rt_free_rec_{t.name}(&{name}.data[{i}]); {name}.data[{i}] = {c};")
+            return
+        v = self.value(value)
+        name = dst()
+        if v.t.rank == 0:                                               # one record in every element
+            self.fill_records(name, self.convert(v, t.element()), t.name)
+            return
+        if field is None:
+            self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
+        else:
+            self.emit(f"if ({v.atom}.n != {name}.n) {shape(name + '.n', v.atom + '.n')}")
+        if t.kind == "interface":                         # (an element never given a value: the interpreter's error)
+            k = self.loop_var()
+            self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
+                      f'rt_fail({line}, "{"" if field is None else f"field {chr(39)}{field[0]}{chr(39)} of {field[1]}: "}cannot assign ? to {t.name}");')
+        self.copy_records(name, v.atom, t.name)
+
     def fill_records(self, dst, src, name):
         if self.deep[name]:                    # a copy first: the value may be one of the elements about to be replaced
             self.n += 1
@@ -5612,22 +5711,22 @@ class Compiler:
             node = self.field_section_view(target)
             self.assign_section(SimpleNamespace(target=node, value=s.value), Type(self.vars[node.name][0].kind, 1))
             return
+        if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1 and isrec(self.types[id(target)]):
+            self.store_records(lambda: self.field_view(target), self.types[id(target)], s.value, line)     # q.pts = [...]
+            self.out_mark(target)
+            return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1:      # a whole array field
             ft = self.types[id(target)]
             v = self.value(s.value)
             view = self.field_view(target)
             self.store_whole(view, ft, v, line)
-            if isinstance(target.base, Var) and target.base.name in self.out_recs:
-                bit = [fd.name for fd in self.records[self.out_recs[target.base.name]].fields].index(target.field)
-                self.emit(f"*set_{target.base.name} |= UINT64_C(1) << {bit};")
+            self.out_mark(target)
             return
         if isinstance(target, FieldAccess):
             ft = self.types[id(target)]
             lv = self.field_lvalue(target)
             self.store(lv, self.typed(s.value, ft, f'line {line}'), skind(ft))
-            if isinstance(target.base, Var) and target.base.name in self.out_recs:      # now assigned
-                bit = [fd.name for fd in self.records[self.out_recs[target.base.name]].fields].index(target.field)
-                self.emit(f"*set_{target.base.name} |= UINT64_C(1) << {bit};")
+            self.out_mark(target)                                                   # now assigned
             return
         t = self.vars[target.name][0]
         if t.kind in COLLECTIONS and isinstance(target, Apply) and target.chain and isinstance(target.chain[0], Slice):
@@ -5666,15 +5765,10 @@ class Compiler:
             if target.name in self.outs:
                 self.emit(f"*set_{target.name} = true;")
             if target.name in self.out_recs:
-                self.emit(f"*set_{target.name} = UINT64_C({(1 << len(self.records[self.out_recs[target.name]].fields)) - 1});")
+                self.emit(f"*set_{target.name} = UINT64_C({(1 << len(self.out_leaves(self.out_recs[target.name]))) - 1});")
             return
-        if id(s.value) in self.iface_literals:          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
-            it = Type("interface", 0, False, t.name)
-            items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in s.value.items]
-            n = len(items)                              # (owned copies first: an item may be an element of this array)
-            self.emit(f'if ({name}.n != {n}) rt_fail({line}, "array shape mismatch: (%lld) vs ({n})", (long long){name}.n);')
-            for i, c in enumerate(items):
-                self.emit(f"rt_free_rec_{t.name}(&{name}.data[{i}]); {name}.data[{i}] = {c};")
+        if isrec(t):
+            self.store_records(lambda: name, t, s.value, line)
             return
         v = self.value(s.value)
         if t.kind == "string" and v.t.rank == 0:                        # one text in every element of the array
@@ -5696,17 +5790,6 @@ class Compiler:
             else:
                 self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
                 self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) rt_str_set(&{name}.data[{k}], {v.atom}.data[{k}], {line});")
-            return
-        if isrec(t) and v.t.rank == 0:                                  # one record in every element
-            self.fill_records(name, self.convert(v, t.element()), t.name)
-            return
-        if isrec(t):                                          # an array of records: same shape, every element copied
-            self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
-            if t.kind == "interface":                         # (an element never given a value: the interpreter's error)
-                k = self.loop_var()
-                self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
-                          f'rt_fail({line}, "cannot assign ? to {t.name}");')
-            self.copy_records(name, v.atom, t.name)
             return
         if target.name in self.allocs:
             if v.t.rank == 0:
