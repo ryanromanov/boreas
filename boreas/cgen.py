@@ -1268,7 +1268,24 @@ class Compiler:
         record with no default is tracked through its own fields (`@p.home.city = c`, `p.home.city`): it may be assigned
         whole, but not read whole; going through any other field (`p.spot.x`, `s.shape.area()`) is refused, since the
         interpreter's message for a field with no value yet differs there."""
-        nodes = {p[:k] for p, _, _ in self.out_leaves(rn) for k in range(1, len(p))}      # the fields tracked through their own
+        leaves = self.out_leaves(rn)
+        nodes = {p[:k] for p, _, _ in leaves for k in range(1, len(p))}      # the fields tracked through their own
+        whole = {p for p, _, _ in leaves if len(p) == 1 and self.out_whole_leaf(rn, p[0])}   # records always holding a value
+
+        def bits(path):
+            return sum(1 << i for i, (p, _, _) in enumerate(leaves) if p[:len(path)] == path or path[:len(p)] == p)
+        # The leaves surely assigned before each statement of the body runs: those with a default, then each assignment
+        # in an earlier statement of the body itself (not one inside an `if` or a loop) of a field, or of the whole record.
+        done, before = self.out_start_mask(rn), {}
+        for s in f.body:
+            for n in walk(s):
+                before[id(n)] = done
+            if isinstance(s, Assign) and isinstance(s.target, Var) and s.target.name == pname:
+                done = (1 << len(leaves)) - 1
+            elif isinstance(s, Assign) and isinstance(s.target, FieldAccess) and s.target.args is None:
+                op = self.out_path(s.target, {pname})
+                if op is not None:
+                    done |= bits(op[1])
         allowed, targets = set(), set()
         for n in walk(f.body):
             if isinstance(n, FieldAccess) and isinstance(n.base, Var) and n.base.name == pname and n.args is None and not n.chain:
@@ -1282,17 +1299,30 @@ class Compiler:
             op = self.out_path(through, {pname}) if isinstance(through, FieldAccess) else None
             if op is not None and op[1] in nodes and isinstance(n, FieldAccess) and through.args is None:
                 pass                                                      # `p.home.city`: home is tracked through its fields
+            elif (op is not None and op[1][:1] in {(w,) for (w,) in whole} and isinstance(n, FieldAccess)
+                  and through.args is None and self.out_path(n, {pname}) is not None):
+                pass                                                      # `p.fin.y`: fin has a default, so a whole value
             elif isinstance(through, FieldAccess) and self.root_name(through) == pname:
                 # `p.spot.x`, `s.shape.area()`, `call @s.shape.grow(2)`: the field may have no value yet
                 self.refuse(f"a field or function of a field of the out record '{pname}' of '{f.name}'", n)
             op = self.out_path(n, {pname}) if isinstance(n, FieldAccess) else None
             if op is not None and op[1] in nodes and id(n) not in targets and not any(
-                    isinstance(m, FieldAccess) and m.base is n for m in walk(f.body)):
+                    isinstance(m, FieldAccess) and m.base is n for m in walk(f.body)) and (
+                    bits(op[1]) & ~before.get(id(n), 0)):
+                # `p.home` read whole is allowed only once each of its leaves is surely assigned: the interpreter lets a
+                # copy carry the fields with no value yet along, which the compiled record cannot
                 self.refuse(f"the field '{pname}.{'.'.join(op[1])}' of the out record '{pname}' of '{f.name}' used as a whole", n)
             if isinstance(n, (Var, Apply, Call)) and getattr(n, "name", None) == pname and id(n) not in allowed:
                 self.refuse(f"the out record '{pname}' of '{f.name}' used as a whole (only its fields, or `@{pname} = ...`)", n)
             if isinstance(n, Decl) and n.name == pname:
                 self.refuse(f"a declaration of '{pname}', a parameter", n)
+
+    def out_whole_leaf(self, rn, name):
+        """Whether the field `name` of the out record `rn` is a leaf that is a record always holding a whole value: a
+        record (not an optional one) with a default."""
+        fd = next(fd for fd in self.records[rn].fields if fd.name == name)
+        return (fd.dims is None and not fd.allocatable and fd.init is not None and not self.fopt(fd)
+                and self.fbase(fd) in self.records and self.fcoll(fd) is None)
 
     def plain_record_ok(self, name):
         """A record of only single numbers, logicals and texts."""

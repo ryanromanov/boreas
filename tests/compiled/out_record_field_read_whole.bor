@@ -1,4 +1,4 @@
-! Not compiled yet: reading a record field of an out record whole, or a field through one that has a default.
+! An out record field read whole once its fields are assigned, and a field read through one with a default.
 record point
   real :: x = 0.0
   real :: y
