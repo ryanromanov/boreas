@@ -1910,7 +1910,7 @@ class Interp:
             if (ref.root[INTENT] in ("out", "inout", "module")) != s.update:
                 raise LangError(f"line {s.line}: '@' must be used exactly when assigning to an "
                                 f"out or inout parameter or a module variable ('{ref[2]}')")
-            self.write(ref, self.eval(s.value, env), s.line)
+            self.write(ref, self.stored(s.value, env) if type(s.target) is Var else self.eval(s.value, env), s.line)
         elif k is If:
             for cond, body in s.branches:
                 if isinstance(cond, IsType):
@@ -1974,7 +1974,7 @@ class Interp:
                         raise
                     break
         elif k is Print:
-            text = " ".join(self.show(self.eval(a, env)) for a in s.args)
+            text = " ".join(self.show(self.stored(a, env)) for a in s.args)
             if s.to is None:
                 self.emit(text, s.newline)
             else:
@@ -2042,7 +2042,7 @@ class Interp:
             return
         if s.dims is None:
             if s.init is not None:
-                val = coerce(s.type, self.eval(s.init, env), where)
+                val = coerce(s.type, self.stored(s.init, env), where)
             elif s.type.endswith("?"):
                 val = NULL                               # an optional variable starts absent
             else:
@@ -2055,7 +2055,7 @@ class Interp:
         n = math.prod(shape)
         data = [None] * n if iface else [self.new_record(sub) for _ in range(n)] if sub else [DEFAULTS[s.type]] * n
         if s.init is not None:
-            init = self.eval(s.init, env)
+            init = self.stored(s.init, env)
             if isinstance(init, Array):
                 if init.shape != tuple(shape):
                     raise LangError(f"{where}: initializer has shape {fmt_shape(init.shape)}, "
@@ -2221,7 +2221,7 @@ class Interp:
         slot = self.lookup(s.target.name, env, s.line)
         if len(slot) <= RANK or not slot[IS_ARRAY]:
             return False
-        v = self.eval(s.value, env)
+        v = self.stored(s.value, env)
         if not isinstance(v, Array):
             if slot[VALUE] is None:
                 raise self.not_allocated(s.target.name, s.line)
@@ -2294,6 +2294,25 @@ class Interp:
             return SetValue(None, dict.fromkeys(keys), True)
         values = [self.eval(x, env) for x in e.values]
         return MapValue(None, None, dict(zip(keys, values)), True)
+
+    def array_literal(self, e, env, null_ok=False):
+        """`[a, b, c]`. An array never holds null, so an item with no value (an optional one, or `null`) stops here, except
+        when the literal is printed or stored (`null_ok`): the store then names the type it cannot hold null."""
+        flags = []
+        items = self.unify_literal(self.literal_values(e.items, env, flags), flags)
+        if not null_ok:
+            for i, v in enumerate(items, 1):
+                if v is NULL:
+                    raise LangError(f"an array cannot hold null: item {i} of the array literal has no value "
+                                    f"(check with present() or use ??)")
+        return Array((len(items),), items)
+
+    def stored(self, e, env):
+        """The value of `e` where it is printed, or stored in an array variable: an array literal written there may hold null
+        until then (the store names the type that cannot hold it; printing shows null)."""
+        if type(e) is ArrayLit:
+            return self.array_literal(e, env, True)
+        return self.matrix_literal(e, env, True) if type(e) is MatrixLit else self.eval(e, env)
 
     def literal_values(self, items, env, flags=None):
         """The values of an array literal's items: a one-dimensional array or a generator is spliced in. `flags`,
@@ -2370,8 +2389,9 @@ class Interp:
             values = [tag(kind, v, "an array literal") if type_of(v) != kind else v for v in values]
         return values
 
-    def matrix_literal(self, e, env):
-        """`[1, 2, 3; 4, 5, 6]`: the rows in reading order, stored by columns like every matrix."""
+    def matrix_literal(self, e, env, null_ok=False):
+        """`[1, 2, 3; 4, 5, 6]`: the rows in reading order, stored by columns like every matrix. An item with no value stops
+        it as in `array_literal`, naming its row and place in the row."""
         flat = []
         for n, row in enumerate(e.rows, 1):
             for m, x in enumerate(row, 1):
@@ -2382,6 +2402,11 @@ class Interp:
                 flat.append(v)
         flat = self.unify_literal(flat, [_is_literal(x) for row in e.rows for x in row])
         rows, cols = len(e.rows), len(e.rows[0])
+        if not null_ok:
+            for i, v in enumerate(flat):
+                if v is NULL:
+                    raise LangError(f"an array cannot hold null: row {i // cols + 1}, item {i % cols + 1} of the matrix literal "
+                                    f"has no value (check with present() or use ??)")
         return Array((rows, cols), [flat[i * cols + j] for j in range(cols) for i in range(rows)])
 
     def generate(self, g, env):
@@ -2643,9 +2668,7 @@ class Interp:
                 raise LangError(f"'{e.name}' is used before it is assigned")
             return v
         if k is ArrayLit:
-            flags = []
-            items = self.unify_literal(self.literal_values(e.items, env, flags), flags)
-            return Array((len(items),), items)
+            return self.array_literal(e, env)
         if k is MatrixLit:
             return self.matrix_literal(e, env)
         if k is Marked:
