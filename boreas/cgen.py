@@ -2409,10 +2409,6 @@ class Compiler:
         t = self.coll_type(e) if self.is_coll_var(e) else None
         if t is None or t.kind != target.kind or t.args != target.args:
             self.refuse("a map or set that is not a variable of the same type", where)
-        if target.kind == "map" and target.args[1] == "real[]" and where is not None and isinstance(where, Binary):
-            # the interpreter compares the arrays as Python lists, where a NaN equals itself only as the same object (a copy
-            # of the map keeps it, a new one does not): not something the compiled arrays can tell apart
-            self.refuse("== of maps whose values are arrays of reals", where)
         self.coll_ok_nodes.add(id(e))
 
     def is_coll_call(self, s):
