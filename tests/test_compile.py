@@ -1115,6 +1115,7 @@ class RefusalTests(unittest.TestCase):
                 self.refused(prog(body), "an array given a value that may be absent")
 
     def test_what_is_not_handled_is_refused_as_a_whole(self):
+        self.refused(prog("  println(sqrt[4.0])"), "'sqrt' with square brackets, which is not a variable")   # (not an internal error)
         self.refused(prog("  allocatable string[,] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog("  int[2, 2, 2, 2] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])',

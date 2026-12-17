@@ -2809,6 +2809,8 @@ class Compiler:
                     self.refuse("a set, or a map with more than one key, subscripted", e)
                 self.key_ok(vt, e.args[0], e, self.named(vt, e))
             elif e.bracket:
+                if e.name not in self.vtypes and not (self.scope is not None and e.name in self.scope.consts):    # sqrt[4.0]: the interpreter's error
+                    self.refuse(f"'{e.name}' with square brackets, which is not a variable", e)
                 rt = self.types.get(id(e))
                 if isrec(rt) and not self.record_element(e):
                     self.refuse("part of an array of records", e)
