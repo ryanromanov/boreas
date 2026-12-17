@@ -2057,7 +2057,23 @@ class MethodErrorTests(unittest.TestCase):
     def test_same_as_interpreter(self):
         for name, source in METHOD_ERROR_CASES.items():
             with self.subTest(name):
+                if name in self.BEFORE_RUNNING:
+                    continue
                 same_as_interpreter(self, source)
+
+    # a copy made through an interface (`f is sized as p`) has only the interface's functions: p.name() is a mistake
+    # before running, in both (it used to run when the record had the function)
+    BEFORE_RUNNING = ("not listed by the interface", "not available through the interface", "corpus 7e8d4c184064")
+
+    def test_a_function_the_interface_does_not_list_stops_both_before_running(self):
+        for name in self.BEFORE_RUNNING:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "p.bor")
+                with open(path, "w") as f:
+                    f.write(METHOD_ERROR_CASES[name])
+                built = boreas("build", path, "-o", os.path.join(tmp, "p"))
+                self.assertTrue(rejected_alike(self, path, built), built.stderr)
+                self.assertIn("'name' is not part of sized (it lists: area)", built.stderr)
 
 
 CHAIN_ERROR_CASES = {
