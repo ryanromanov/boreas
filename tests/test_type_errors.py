@@ -299,7 +299,7 @@ ALLOWED_WRITES = {
     "const_read_and_copied": ("const int :: c = 3\n  int :: d = c\n  d = d + c\n  println(d)", ""),
     "const_passed_by_value": ("const set[string] :: s = {\"a\"}\n  println(size(s), has(s, \"a\"))", ""),
     "local_called_like_a_parameter_elsewhere": ("int :: n = 4\n  n = n + 1\n  println(n)", ""),
-    "select_type_default_copy": ("figure :: x = circle()\n  select type x as p\n    case circle\n      println(p.r)\n    case default\n      println(p.r)\n  end select", ""),
+    "select_type_default_uses_the_interface": ("figure :: x = circle()\n  select type x as p\n    case circle\n      println(p.r)\n    case default\n      println(p.area())\n  end select", ""),
     "interface_function_listed": ("figure :: f = circle()\n  call take(f)\n  println(f.name(), f.area())", ""),
     "record_that_fits": ("figure :: f\n  f = circle()\n  call take(f)", ""),
     "loops_with_the_right_variables": ("map[string, int] :: m = {\"a\": 1}\n  string :: k\n  int :: v\n  do k, v in m\n    println(k, v)\n  end do\n  set[string] :: s = {\"a\"}\n  do k in s\n    println(k)\n  end do\n  int[2] :: a = [1, 2]\n  do v in a\n    println(v)\n  end do", ""),
@@ -568,3 +568,33 @@ class ModuleRecordVariableTests(unittest.TestCase):
         # the record is the module's own (not public), but the variable's fields are known where it is used
         self.assertEqual([e[2] for e in check_errors(self.SOURCE.format("nope"))], ["acct 'main' has no field 'nope'"])
         self.assertEqual(check_errors(self.SOURCE.format("total")), [])
+
+
+class SelectDefaultTests(unittest.TestCase):
+    DEFS = ("interface figure\n  function area(self) -> real\nend interface\n\nrecord circle is figure\n  real :: r = 1.0\n\n"
+            "  function area(self) -> real\n    return 3.0 * self.r ** 2\n  end function\n\n"
+            "  subroutine grow(inout self, real :: k)\n    @self.r = self.r * k\n  end subroutine\nend record\n\n")
+    HINT = "; in this case 'p' may be any figure, so give the record a case of its own to use the rest of it"
+
+    def source(self, default):
+        return (self.DEFS + "program t\n  figure :: x = circle()\n  println(\"before\")\n  select type x as p\n    case circle\n"
+                "      println(p.r)\n      call @p.grow(2.0)\n    case default\n      " + default + "\n  end select\nend program t\n")
+
+    def test_case_default_has_only_the_interfaces_functions(self):
+        # the value is a circle when it runs, but in case default p may be any figure: a mistake before running
+        self.assertEqual([e[2] for e in check_errors(self.source("println(p.r)"))],
+                         ["'r' is not available through figure: a value of an interface type has only the functions it lists" + self.HINT])
+        self.assertEqual([e[2] for e in check_errors(self.source("call @p.grow(2.0)"))],
+                         ["'grow' is not part of figure (it lists: area)" + self.HINT])
+        self.assertEqual(check_errors(self.source("println(p.area())")), [])
+
+    def test_the_interpreter_stops_before_running(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.bor")
+            with open(path, "w") as f:
+                f.write(self.source("println(p.r)"))
+            done = subprocess.run([sys.executable, "-m", "boreas", path], capture_output=True, text=True,
+                                  env={**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))})
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("'r' is not available through figure", done.stderr)

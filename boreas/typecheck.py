@@ -339,7 +339,7 @@ class Checker:
             if not isinstance(typ, str) and hasattr(typ, "params"):
                 self.procs[name] = typ
         declared = {}
-        self.copy_names = {n.var for n in walk(body) if isinstance(n, (IsType, SelectType)) and n.var}
+        self.select_names = {n.var for n in walk(body) if isinstance(n, SelectType) and n.var}
         for node in walk(body):
             if isinstance(node, Decl):
                 declared.setdefault(node.name, set()).add(node.const)
@@ -1131,12 +1131,15 @@ class Checker:
     def interface_use(self, base, bt, name, is_call, node):
         """A value declared with an interface type has only the functions the interface lists: no field, no other function."""
         owner = self.scope.interfaces.get(bt.name)
-        if owner is None or (isinstance(base, Var) and base.name in self.copy_names):     # (a copy made by `is ... as` / select type)
+        if owner is None:
             return
+        hint = ""
+        if isinstance(base, Var) and base.name in getattr(self, "select_names", ()):     # case default of a select type
+            hint = f"; in this case '{base.name}' may be any {bt.name}, so give the record a case of its own to use the rest of it"
         if not is_call:
-            self.error(f"'{name}' is not available through {bt.name}: a value of an interface type has only the functions it lists", node)
+            self.error(f"'{name}' is not available through {bt.name}: a value of an interface type has only the functions it lists{hint}", node)
         elif name not in owner.functions:
-            self.error(f"'{name}' is not part of {bt.name} (it lists: {', '.join(owner.functions)})", node)
+            self.error(f"'{name}' is not part of {bt.name} (it lists: {', '.join(owner.functions)}){hint}", node)
 
     def check_each(self, s):
         """`do key, value in m`: a map takes two variables, a set or an array one."""

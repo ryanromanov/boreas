@@ -664,7 +664,9 @@ inside it `p` has only that interface's functions:
         println("something else")
     end select
 
-Record cases come first, then the first interface case that fits. In the default case `p` has the interface's type. `p` is a
+Record cases come first, then the first interface case that fits. In the default case `p` has the interface's type, so
+it too has only the interface's functions: `p.r` there is an error before the program runs, even if the value happens to
+be a circle when it runs (give the record a case of its own). `p` is a
 copy: write it back (`all[2] = p`) to change the original. `break`, `exit` and `cycle` work as in `select case`.
 
 To test for one type, an `if` can ask directly:
