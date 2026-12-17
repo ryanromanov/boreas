@@ -9,6 +9,7 @@ The checker is checked against the interpreter, the way the compiler will be: se
 every expression the interpreter evaluates is compared with its static type (see `install_oracle`)."""
 import json
 import os
+import re
 from . import types as T
 from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType,
                      CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
@@ -290,12 +291,35 @@ class Checker:
             out += r.functions.values()
         return out
 
+    def record_def(self, name):
+        """The record called `name` seen here, or else the one record of that name in the file: a module's variable can be of a
+        record the module keeps to itself (`use bank: main`, then `main.total`)."""
+        rdef = self.scope.records.get(name)
+        if rdef is not None:
+            return rdef
+        u = self.unit
+        found = {id(r): r for r in list(u.records.values()) + [r for m in u.modules.values() for r in m.records.values()] if r.name == name}
+        return next(iter(found.values())) if len(found) == 1 else None
+
+    def slot_home(self, slot):
+        """The scope of the module that declares the module variable `slot` (the same slot is shared by every scope that imports it)."""
+        interp = self.interp
+        for sc in list(interp.owner.values()) + list(interp.scopes.values()):
+            for name, other in sc.consts.items():
+                if other is slot and sc.records is not None and isinstance(typ_base(slot[0]), str) and typ_base(slot[0]) in sc.records:
+                    return sc
+        return None
+
     def slot_type(self, slot, scope):
         typ, value = slot[0], slot[1]
         rank = value.rank if hasattr(value, "rank") and hasattr(value, "shape") else 0
         if rank == 0 and slot[2]:
             rank = slot[4] if len(slot) > 4 else -1
         t = parse(typ, scope, max(rank, 0))
+        if not t.known and len(slot) > 3 and slot[3] == "module":     # `use bank: main`: of a record only the module sees
+            home = self.slot_home(slot)
+            if home is not None and home is not scope:
+                t = parse(typ, home, max(rank, 0))
         return Type(t.kind, rank, t.optional, t.name) if t.known and rank != 0 and t.rank == 0 else t
 
     def decl_type(self, d, scope):
@@ -938,7 +962,7 @@ class Checker:
         if bt.kind == "interface" and self.plain_place(e.base):
             self.interface_use(e.base, bt, e.field, e.args is not None and not e.bracket, e)
         if e.args is not None and not e.bracket:                       # a record's function: x.area(...)
-            owner = (scope.records.get(bt.name) if bt.kind == "record" else scope.interfaces.get(bt.name))
+            owner = (self.record_def(bt.name) if bt.kind == "record" else scope.interfaces.get(bt.name))
             f = owner.functions.get(e.field) if owner is not None else None
             if f is None or f.ret is None or hasattr(f.ret, "types"):
                 return UNKNOWN
@@ -946,7 +970,7 @@ class Checker:
             return ret
         if bt.kind != "record":
             return UNKNOWN
-        rdef = scope.records.get(bt.name)
+        rdef = self.record_def(bt.name)
         if rdef is None:
             return UNKNOWN
         field = next((d for d in rdef.fields if d.name == e.field), None)
@@ -1167,7 +1191,7 @@ class Checker:
             if rt is not None and rt.known and rt.kind == "interface" and rt.rank == 0 and self.plain_place(s.receiver):
                 self.interface_use(s.receiver, rt, s.name, True, s)
             if rt is not None and rt.known and rt.kind == "record" and rt.rank == 0 and s.receiver_mark and self.write_name(s.receiver):
-                rdef = self.scope.records.get(rt.name)
+                rdef = self.record_def(rt.name)
                 f = rdef.functions.get(s.name) if rdef is not None else None
                 if f is not None and f.is_sub and f.params and f.params[0][2] in ("out", "inout"):
                     kind = self.fixed.get(root_name(s.receiver))
@@ -1272,6 +1296,12 @@ class Checker:
                 problem = self.assign_problem(ptype, atype)
                 if problem:
                     self.error(f"argument '{pname}': {problem}", node)
+
+
+def typ_base(typ):
+    """`acct` of `acct`, `acct?` or `acct[,]`; None for anything else."""
+    m = re.fullmatch(r"(\w+)\s*(\[[,\s]*\])?\??", str(typ).strip()) if isinstance(typ, str) else None
+    return m.group(1) if m else None
 
 
 def infer(unit, interp):
