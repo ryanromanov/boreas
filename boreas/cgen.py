@@ -518,8 +518,6 @@ class Compiler:
                     continue
                 if fd.allocatable or (base not in CKINDS and base != "string" and base not in todo and not iface):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
-                if fd.type == "complex" and fd.init is not None:
-                    self.refuse(f"the default of the complex field '{fd.name}'", line=fd.line)
                 if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None and self.fbase(fd) not in PLAIN_FIELD):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.dims is not None:                        # a fixed-size array of numbers, records or interface values
@@ -666,7 +664,7 @@ class Compiler:
         element of an array field), or None."""
         from .interp import PURE_BUILTINS, coerce, Array
         owner = self.interp.owner.get(id(rdef)) if rdef is not None else None
-        if owner is None or not isinstance(fd.type, str) or fd.type not in ("int", "int32", "real", "real32", "logical", "string"):
+        if owner is None or not isinstance(fd.type, str) or fd.type not in ("int", "int32", "real", "real32", "logical", "string", "complex"):
             return None
         for n in walk(fd.init):
             k = type(n)
@@ -704,6 +702,8 @@ class Compiler:
                 out.append(repr(x))
             elif fd.type == "real32" and isinstance(x, float) and x == x and abs(x) <= 3.4028234663852886e38:
                 out.append(f"((float){float(x)!r})")
+            elif fd.type == "complex" and self.c_literal("complex", x) is not None:
+                out.append(self.c_literal("complex", x))
             else:
                 return None
         return out
@@ -1499,6 +1499,13 @@ class Compiler:
         """One assignment (`s.target = s.value`): what it needs to be handled, or the refusal."""
         root = s.target
         self.opt_ok.update((id(root), id(s.value)))
+        if isinstance(root, FieldAccess) and root.chain and self.entry_map(root, True) is not None:     # r.m["a"][i] = x
+            rn = self.root_name(root)
+            if rn in fixed:
+                self.refuse(f"an assignment to a field of the parameter '{rn}'", s)
+            self.check_field_entry_element(root, s)
+            self.fits(s.value, self.nested_type(self.entry_map(root, True).args[1]).kind, "the array element", s)
+            return
         if isinstance(root, FieldAccess) and (self.map_sub_type(root) is not None or self.is_coll_var(root)):
             rn = self.root_name(root)
             if rn in fixed:
@@ -2049,6 +2056,10 @@ class Compiler:
                 what = "use" if intent in CHANGES else "assign"
                 self.refuse(f"the module variable '{root}' passed to a procedure that may {what} it", s)
 
+    def field_entry(self, a):
+        """Is `a` an entry of a map that is a field (`r.m[k]`), or an element of an array that is one (`r.m[k][i]`)?"""
+        return isinstance(a, FieldAccess) and (self.map_sub_type(a) is not None or bool(a.chain) and self.entry_map(a, True) is not None)
+
     def check_aliasing(self, s, fixed=()):
         f, args = self.call_target(s)
         if not self.arity_ok(f, len(args)):
@@ -2059,7 +2070,7 @@ class Compiler:
         for a, (typ, pname, intent) in zip(args, f.params):
             if intent in ("out", "inout") and not isinstance(a, (Var, FieldAccess, Apply)):
                 self.refuse(f"a computed value passed as {intent}", s)
-            if isinstance(a, FieldAccess) and self.map_sub_type(a) is not None and intent in ("out", "inout"):
+            if self.field_entry(a) and intent in ("out", "inout"):
                 self.field_root(a.base, s)                   # an entry of a map that is a field: only its record must be a plain variable
             elif intent == "out" and isinstance(a, FieldAccess) and not self.field_section(a):     # (a section goes in as a copy)
                 self.refuse("a field passed as out", s)
@@ -2082,7 +2093,7 @@ class Compiler:
                     self.refuse(f"a record passed as {intent} where an interface is wanted", s)
             if intent in ("out", "inout") and (
                     (isinstance(a, Apply) and a.bracket and a.name in self.vtypes and self.vtypes[a.name].kind in COLLECTIONS)
-                    or self.map_sub_type(a) is not None) and not (intent == "inout" and self.is_coll_var(a)):
+                    or self.field_entry(a)) and not (intent == "inout" and self.is_coll_var(a)):
                 self.check_entry_arg(a, typ, intent, s)
             if intent in ("out", "inout") and self.field_section(a):          # @x.v[1:2]: a copy, written back after the call
                 at_ = self.types[id(a)]
@@ -2110,6 +2121,11 @@ class Compiler:
                 if len(a.chain) != 1 or isinstance(a.chain[0], NamedArg) or vt.args[1] not in ("int[]", "real[]"):
                     return None
                 return (vt, "section") if isinstance(a.chain[0], Slice) else (vt, "element")
+        elif isinstance(a, FieldAccess) and a.chain:                     # r.m[k][i]
+            vt = self.entry_map(a, True)
+            if vt is None or len(a.chain) != 1 or isinstance(a.chain[0], (NamedArg, Slice)) or vt.args[1] not in ("int[]", "real[]"):
+                return None
+            return vt, "element"
         elif isinstance(a, FieldAccess) and not a.chain:
             vt = self.map_sub_type(a)
             if vt is None:
@@ -2188,7 +2204,7 @@ class Compiler:
             pt = self.param_type(typ)
             if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in ("int", "int32", "real", "real32", "logical", "string"):
                 return False
-            if id(a) in self.entry_infos or self.map_sub_type(a) is not None:
+            if id(a) in self.entry_infos or self.field_entry(a):
                 return False
             if isinstance(a, Apply):
                 if not a.bracket or a.chain is not None or any(isinstance(x, (Slice, NamedArg)) for x in a.args):
@@ -2277,6 +2293,10 @@ class Compiler:
                 return False
             b = b.base
         bt = self.types.get(id(b))
+        if self.record_element(b):                       # shelf[i].stock: an element of an array of records of this procedure
+            at = self.vtypes.get(b.name)
+            return b.name in self.locals_of_body and b.name not in self.typevars and at is not None and at.kind == "record" \
+                and at.rank == 1 and not at.optional
         return isinstance(b, Var) and b.name in self.locals_of_body and b.name not in self.typevars and bt is not None \
             and bt.kind == "record" and bt.rank == 0 and not bt.optional
 
@@ -2327,6 +2347,8 @@ class Compiler:
             vt = self.vtypes.get(e.name)
         elif isinstance(e, FieldAccess) and not chained:
             vt = self.map_sub_type(e)
+        elif isinstance(e, FieldAccess) and e.chain is not None:     # r.m[key][i]
+            vt = self.map_sub_work(e, chained=True)
         else:
             return None
         return vt if vt is not None and vt.kind == "map" and vt.args[1] in NESTED else None
@@ -2342,8 +2364,9 @@ class Compiler:
             return t
         return self.map_subs.get(id(e))
 
-    def map_sub_work(self, e):
-        if not (isinstance(e, FieldAccess) and e.bracket and e.args is not None and not e.chain and len(e.args) == 1):
+    def map_sub_work(self, e, chained=False):
+        if not (isinstance(e, FieldAccess) and e.bracket and e.args is not None and bool(e.chain) == chained and len(e.args) == 1
+                and not isinstance(e.args[0], (Slice, NamedArg))):
             return None
         bt = self.types.get(id(e.base))
         if bt is None or bt.kind != "record" or bt.rank != 0 or bt.optional or not self.chain_ok(e.base):
@@ -2436,6 +2459,17 @@ class Compiler:
             if x is not None and (it is None or it.rank != 0 or it.kind not in ("int", "int32")):
                 self.refuse("an array subscript that is not a whole number", e)
         self.key_ok(em, e.args[0], e, self.named(em, e))
+
+    def check_field_entry_element(self, e, where):
+        """`r.m["a"][i]`: one element of an array that lives in a map field (no ranges)."""
+        em = self.entry_map(e, True)
+        if not em.args[1].endswith("[]") or em.args[1].endswith(",]") or len(e.chain) != 1 \
+                or isinstance(e.chain[0], (NamedArg, Slice)):
+            self.refuse("a chained subscript of a map field", where)
+        it = self.types.get(id(e.chain[0]))
+        if it is None or it.rank != 0 or it.kind not in ("int", "int32"):
+            self.refuse("an array subscript that is not a whole number", where)
+        self.key_ok(em, e.args[0], where, self.named(em, e))
 
     def chain_error(self, e):
         """For `x[...][...]` that the interpreter stops at: (what it works out first, the message), else None. A map whose values
@@ -2646,6 +2680,9 @@ class Compiler:
             t = self.types.get(id(e))
             if not self.kind_ok(t):
                 self.refuse(f"a result of type {t if t is not None else 'unknown'}", e)
+            return
+        if kind is FieldAccess and e.chain and self.entry_map(e, True) is not None:     # r.m[key][i]
+            self.check_field_entry_element(e, e)
             return
         if kind is FieldAccess and self.map_sub_type(e) is not None:             # r.m[key]
             self.key_ok(self.map_sub_type(e), e.args[0], e, self.named(self.map_sub_type(e), e))
@@ -2933,7 +2970,7 @@ class Compiler:
         pos = [a for a in e.args if not isinstance(a, NamedArg)]
         named = [a for a in e.args if isinstance(a, NamedArg)]
         names = [f.name for f in r.fields]
-        if len(pos) > len(r.fields) or (not named and any(f.init is None for f in r.fields[len(pos):])):
+        if len(pos) > len(r.fields) or (not named and any(f.init is None and not isinstance(f.type, (MapType, SetType)) for f in r.fields[len(pos):])):
             self.refuse(f"a call of {e.name}() with the wrong number of values", e)
         given = names[:len(pos)]
         for a in named:
@@ -3487,6 +3524,9 @@ class Compiler:
                 self.emit(f"rt_check_index({i}, {self.field_size(self.types[id(e.base)].name, e.field)}, 1, 1, {self.line});")
                 place += f"[{i} - 1]"
             return V(ft, self.tmp(cscalar(ft), place))
+        if t is FieldAccess and e.chain and self.entry_map(e, True) is not None:     # r.m["a"][i]
+            arr, i = self.map_element(e)
+            return V(Type(arr.t.kind), self.tmp(CSCALAR[arr.t.kind], f"{arr.atom}.data[{i} - 1]"))
         if t is FieldAccess and self.map_sub_type(e) is not None:
             return self.map_read(e)
         if t is FieldAccess and self.types[id(e)].kind in COLLECTIONS:         # r.m: the map itself, in place
@@ -3834,7 +3874,7 @@ class Compiler:
         for n, x in enumerate(e.items, 1):
             if self.types[id(x)].optional:
                 self.emit(f'if (!{next(flags)}) rt_fail({self.line}, "an array cannot hold null: item {n} of the array literal '
-                          f'has no value (check with present() or use ?\?)");')
+                          f'has no value (check with present() or use ?\\?)");')
 
     def lit_null_check(self, e, line):
         """After a literal with optional items is checked against the shape of where it goes: an absent item stops the store."""
@@ -5595,8 +5635,8 @@ class Compiler:
             return self.vars[e.name][0], self.vars[e.name][1], e.name
         if isinstance(e, Var):
             return self.vars[e.name][0], self.vars[e.name][1], e.name
-        if e.args is not None:                                            # r.m[key]
-            return self.map_sub_type(e), f"{self.field_lvalue(e.base)}.m_{e.field}", f"{self.dotted(e.base)}.{e.field}"
+        if e.args is not None:                                            # r.m[key] (or r.m[key][i])
+            return self.entry_map(e, True) if e.chain else self.map_sub_type(e), f"{self.field_lvalue(e.base)}.m_{e.field}", f"{self.dotted(e.base)}.{e.field}"
         return self.types[id(e)], self.field_lvalue(e), self.dotted(e)
 
     def map_read(self, e):
@@ -5901,6 +5941,11 @@ class Compiler:
             view = self.field_view(target)
             self.store_whole(view, ft, v, line)
             self.out_mark(target)
+            return
+        if isinstance(target, FieldAccess) and target.chain and self.entry_map(target, True) is not None:     # r.m["a"][i] = x
+            arr, i = self.map_element(target)
+            kind = arr.t.kind
+            self.store(f"{arr.atom}.data[{i} - 1]", self.typed(s.value, Type(kind), f"line {line}"), kind)
             return
         if isinstance(target, FieldAccess):
             ft = self.types[id(target)]

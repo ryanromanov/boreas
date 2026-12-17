@@ -558,3 +558,13 @@ class NamesStopBeforeRunningTests(unittest.TestCase):
         done = self.run_file(source)
         self.assertEqual(done.stdout, "before\n")
         self.assertIn("'sin' is a built-in; write a small function that calls it and pass that", done.stderr)
+
+
+class ModuleRecordVariableTests(unittest.TestCase):
+    SOURCE = ("module bank\n  record acct\n    int :: total\n  end record\n  public acct :: main\nend module bank\n\n"
+              "program t\n  use bank: main\n  println(main.total)\n  println(main.{})\nend program t\n")
+
+    def test_a_field_of_a_module_record_variable_is_checked(self):
+        # the record is the module's own (not public), but the variable's fields are known where it is used
+        self.assertEqual([e[2] for e in check_errors(self.SOURCE.format("nope"))], ["acct 'main' has no field 'nope'"])
+        self.assertEqual(check_errors(self.SOURCE.format("total")), [])
