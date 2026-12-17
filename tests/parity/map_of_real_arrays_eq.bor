@@ -1,0 +1,10 @@
+! Not compiled yet: == of two maps whose values are arrays of reals (a NaN equals itself only as the same stored value).
+program p
+  map[string, real[]] :: a
+  map[string, real[]] :: b
+  a["x"] = [nan(), 1.0]
+  b = a
+  println(a == b)
+  b["x"] = [nan(), 1.0]
+  println(a == b)
+end program
