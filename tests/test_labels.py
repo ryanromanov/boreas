@@ -151,6 +151,18 @@ class ErrorTests(unittest.TestCase):
     def test_inner_closing_label_on_outer(self):
         fails("a: do i = 1, 2\n b: do j = 1, 2\n end do a\n end do b", "must close with 'end do b'")
 
+    def test_exit_or_cycle_outside_a_loop(self):
+        # (it used to crash the interpreter with a traceback, or leave the caller's loop from inside a subroutine)
+        fails("select case (1)\n case 1\n exit\nend select", "'exit' is not inside a loop")
+        fails("select case (1)\n case 1\n exit\nend select", "to leave a select, write 'break'")
+        fails("if (true) then\n cycle\nend if", "'cycle' is not inside a loop")
+        with self.assertRaises(LangError) as cm:
+            parse("subroutine f()\n  exit\nend subroutine\nprogram t\n  int :: i\n  do i = 1, 2\n    call f()\n"
+                  "  end do\nend program t\n")
+        self.assertIn("line 2: 'exit' is not inside a loop", str(cm.exception))
+        self.assertEqual(run("do i = 1, 4\n select case (i)\n case 2\n cycle\n case 3\n exit\n end select\n println(i)\nend do"),
+                         ["1"])
+
     def test_unknown_label(self):
         e = fails("do i = 1, 2\n exit nope\n end do", "'exit nope' does not name an enclosing loop")
         self.assertIn("line 7", e)

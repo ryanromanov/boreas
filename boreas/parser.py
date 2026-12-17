@@ -410,12 +410,16 @@ def check_no_return(body):
                 check_no_return(b)
 
 
-def check_loops(body, enclosing=()):
-    """`exit L` / `cycle L` must name an enclosing loop, and a label cannot be
-    reused by a loop inside the loop that already carries it."""
+def check_loops(body, enclosing=(), looped=False):
+    """`exit` / `cycle` must be inside a loop of the same procedure (or program), `exit L` / `cycle L` must name an
+    enclosing loop, and a label cannot be reused by a loop inside the loop that already carries it."""
     for s in body:
         if isinstance(s, list):
-            check_loops(s, enclosing)
+            check_loops(s, enclosing, looped)
+        elif isinstance(s, (Exit, Cycle)) and s.label is None and not looped:
+            word = "exit" if isinstance(s, Exit) else "cycle"
+            raise LangError(f"line {s.line}: '{word}' is not inside a loop; 'exit' and 'cycle' work on a do loop of the "
+                            f"same procedure" + (" (to leave a select, write 'break')" if word == "exit" else ""))
         elif isinstance(s, (Exit, Cycle)) and s.label is not None and s.label not in enclosing:
             word = "exit" if isinstance(s, Exit) else "cycle"
             if enclosing:
@@ -430,8 +434,9 @@ def check_loops(body, enclosing=()):
                     raise LangError(f"line {s.line}: loop label '{s.label}' is already "
                                     f"used by an enclosing loop")
                 inner = enclosing + (s.label,)
+            loop = isinstance(s, (Do, DoEach, DoWhile))
             for b in sub_bodies(s):
-                check_loops(b, inner)
+                check_loops(b, inner, looped or loop)
 
 
 # --- select case: checks shared by the parser and the interpreter ---------
