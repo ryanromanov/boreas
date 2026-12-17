@@ -344,7 +344,9 @@ def value_equal(x, y):
     if isinstance(x, (MapValue, SetValue)):
         return collection_equal(x, y)
     if isinstance(x, Array):
-        return x.shape == y.shape and x.data == y.data
+        # element by element: Python's list `==` would let a NaN equal itself when it is the same object (a copy of the
+        # map), and Boreas keeps the IEEE rule everywhere: a NaN is never equal to anything, itself included
+        return x.shape == y.shape and all(p == q for p, q in zip(x.data, y.data))
     return x == y
 
 

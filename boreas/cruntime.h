@@ -2590,6 +2590,12 @@ static bool rt_map_equal(const rt_map *a, const rt_map *b) {          /* the sam
             for (int d = 0; d < x->rank; d++) if (x->shape[d] != y->shape[d]) return false;
             if (x->n && memcmp(x->data, y->data, (size_t)x->n * sizeof(int64_t)) != 0) return false;
         }
+        if (a->vk == 6) {                                               /* arrays of reals: element by element, so a NaN is never equal */
+            const rt_real_arr *x = (const rt_real_arr *)a->e[i].val.p, *y = (const rt_real_arr *)o->val.p;
+            if (x->rank != y->rank) return false;
+            for (int d = 0; d < x->rank; d++) if (x->shape[d] != y->shape[d]) return false;
+            for (int64_t k = 0; k < x->n; k++) if (!(x->data[k] == y->data[k])) return false;
+        }
     }
     return true;
 }

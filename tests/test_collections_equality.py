@@ -35,6 +35,14 @@ class EqualityTests(unittest.TestCase):
                 '  set[string] :: s\n  call add(@s, "a")\n  g["k"] = s\n  h["k"] = s\n  println(g == h)\n')
         self.assertEqual(out(body), ["true", "false", "true"])
 
+    def test_a_nan_inside_is_never_equal_even_in_a_copy(self):
+        # IEEE everywhere: an array value holding a NaN is unequal to itself, as a single NaN value is.
+        body = ('  map[string, real[]] :: a\n  map[string, real[]] :: b\n  map[string, real] :: s\n'
+                '  a["x"] = [nan(), 1.0]\n  b = a\n  s["x"] = nan()\n'
+                '  println(a == b, a == a, a /= a, s == s)\n'
+                '  a["x"] = [-0.0, 1.0]\n  b["x"] = [0.0, 1.0]\n  println(a == b)\n')
+        self.assertEqual(out(body), ["false false true false", "true"])
+
     def test_it_works_in_a_condition_and_on_parameters(self):
         body = ('  map[string, int] :: a\n  map[string, int] :: b\n'
                 '  if a == b then\n    println("same")\n  end if\n')
