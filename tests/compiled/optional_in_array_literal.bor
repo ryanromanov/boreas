@@ -1,0 +1,11 @@
+! An array literal with an optional item: fine when it has a value; an absent one stops the literal at once.
+function count(int[] :: a) -> int
+  return size(a)
+end function
+program p
+  int? :: k = 2
+  real? :: x = 1.0
+  println(count([k, 1]), norm2([x, 1.0]))
+  k = null
+  println(count([k, 1]))
+end program

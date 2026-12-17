@@ -95,6 +95,22 @@ class OptionalValueTests(unittest.TestCase):
             parse(program("  int? :: a(3)"))
 
 
+class NullInArrayLiteralTests(unittest.TestCase):
+    def test_an_absent_item_stops_a_literal_that_is_used(self):
+        msg = "an array cannot hold null: item 2 of the array literal has no value"
+        fails(self, "  int? :: k\n  println(sum([1, k]))", msg)
+        fails(self, "  int? :: k\n  println(size([1, k, 3]))", msg)
+        fails(self, "  real? :: x\n  println(norm2([1.0, x]))", msg)
+        fails(self, "  int? :: k\n  println(size([1, 2; k, 4]))", "row 2, item 1 of the matrix literal has no value")
+
+    def test_printed_or_stored_in_a_variable_it_is_as_before(self):
+        self.assertEqual(out("  int? :: k\n  println([k, 1])"), ["[null, 1]"])
+        fails(self, "  int? :: k\n  int[2] :: a\n  a = [k, 1]", "cannot assign null to int")
+
+    def test_an_item_with_a_value_is_fine(self):
+        self.assertEqual(out("  int? :: k = 3\n  println(sum([1, k]), size([k, 1]))"), ["4 2"])
+
+
 class OptionalRecordTests(unittest.TestCase):
     def test_optional_field_starts_absent(self):
         self.assertEqual(out("  person :: p\n  println(present(p.home))"), ["false"])

@@ -277,6 +277,7 @@ class Compiler:
         self.filled = {}                 # id(field) -> (record, field, the interpreter's value of its default), for fill_field
         self.opt_lits = {}               # id of an array literal with optional items -> the kind its store names, or "print"
         self.lit_has = {}                # id of such a literal, once worked out -> the C flags of its optional items
+        self.lit_stored = set()          # ids of array literals printed or stored (worked out there, never as "hold")
         self.null_calls = set()          # the built-in calls given optional values, worked out by null_call (for every body)
         self.null_msgs = {}             # node -> the interpreter's message when it is an absent optional value (for every body)
 
@@ -2601,6 +2602,8 @@ class Compiler:
         t0 = self.types.get(id(e))
         if t0 is not None and (t0.optional or t0.kind == "null") and id(e) not in self.opt_ok:
             self.refuse("an optional value (or null) where a plain value is needed", e)
+        if kind is ArrayLit and id(e) not in self.lit_stored:   # [k, 1] used anywhere else: an absent item stops it at once
+            self.opt_literal(e, "hold")
         self.check_small(e)
         if kind is Str:
             if not all(0 < ord(ch) < 128 for ch in e.value):
@@ -3791,6 +3794,7 @@ class Compiler:
             self.emit(f"rt_alloc_string(&{res}, 1, {len(e.items)}, 1, 1, {self.line});")
             for n, x in enumerate(e.items):               # each copied at once: a later item may change what it came from
                 self.emit(f"rt_str_set(&{res}.data[{n}], {self.lit_item(e, x, kind)}, {self.line});")
+            self.lit_hold_check(e)
             return V(Type(kind, 1), res)
         if isinstance(e, ArrayLit):
             items, rows, cols = e.items, len(e.items), 1
@@ -3800,6 +3804,8 @@ class Compiler:
         shape = f"{rows}, {cols}, 1" if rank == 2 else f"{rows}, 1, 1"
         self.emit(f"rt_alloc_{kind}(&{res}, {rank}, {shape}, {self.line});")
         values = [self.lit_item(e, x, kind) for x in items]       # in order, then stored
+        if isinstance(e, ArrayLit):
+            self.lit_hold_check(e)
         for n, atom in enumerate(values):
             pos = n if rank == 1 else (n // cols) + (n % cols) * rows
             self.emit(f"{res}.data[{pos}] = {atom};")
@@ -3816,6 +3822,17 @@ class Compiler:
         self.lit_has.setdefault(id(e), []).append(f"{held}.has")
         zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
         return f"({held}.has ? {self.cast(held + '.v', xt.kind, kind) if kind != 'string' else held + '.v'} : {zero})"
+
+    def lit_hold_check(self, e):
+        """After every item of a literal that is not printed or stored is worked out: the first absent one stops it, as an array
+        never holds null."""
+        if self.opt_lits.get(id(e)) != "hold":
+            return
+        flags = iter(self.lit_has.pop(id(e), []))
+        for n, x in enumerate(e.items, 1):
+            if self.types[id(x)].optional:
+                self.emit(f'if (!{next(flags)}) rt_fail({self.line}, "an array cannot hold null: item {n} of the array literal '
+                          f'has no value (check with present() or use ?\?)");')
 
     def lit_null_check(self, e, line):
         """After a literal with optional items is checked against the shape of where it goes: an absent item stops the store."""
@@ -4363,7 +4380,9 @@ class Compiler:
     def opt_literal(self, e, use):
         """`[k, 1]` with `k` optional, stored in a plain array (`use` is the target's kind: an absent item stops the store with
         the interpreter's message, after the shape is checked) or printed (`use` "print": an absent item shows as null).
-        Anywhere else such a literal keeps its nulls in the interpreter, so it is not compiled."""
+        Anywhere else (`use` "hold") an absent item stops the literal itself, once every item is worked out."""
+        if use != "hold":
+            self.lit_stored.add(id(e))
         t = self.types.get(id(e))
         if not (isinstance(e, ArrayLit) and e.items and t is not None and t.rank == 1 and not t.optional
                 and t.kind in ("int", "int32", "real", "real32", "logical", "string")):
