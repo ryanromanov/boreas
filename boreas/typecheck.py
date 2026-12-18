@@ -16,7 +16,7 @@ from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
 from .tree import STATEMENTS, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
-from .kinds import LO32, HI32
+from .kinds import INT_RANGE, LO32, HI32
 from .lexer import LangError
 from .interp import article_for
 
@@ -253,6 +253,32 @@ BUILTIN_RULES.update({
 VALUE_DEPENDENT = set()          # functions whose type depends on a value: there are none now (see D77)
 
 
+def leaves(items):
+    """The values of an array literal's items, with each generator's body in place of the generator."""
+    for x in items:
+        if isinstance(x, Gen):
+            yield from leaves(x.body)
+        else:
+            yield x
+
+
+def placed(node, nodes):
+    """`node` if it knows its column, else the first of its parts or of `nodes` that does (for where to point a mistake)."""
+    for n in [*walk(node), *nodes]:
+        if getattr(n, "col", 0):
+            return n
+    return node
+
+
+def literal_fits(v, kind):
+    """Can the number literal `v` be a `kind`: a whole number one of any kind it fits in, a real one a real or complex."""
+    if isinstance(v, int):
+        return INT_RANGE[kind][0] <= v <= INT_RANGE[kind][1] if kind in INT_RANGE else True
+    if isinstance(v, float):
+        return kind in ("real32", "real", "complex")
+    return kind == "complex"
+
+
 class Checker:
     def __init__(self, unit, interp):
         self.unit, self.interp = unit, interp
@@ -453,12 +479,14 @@ class Checker:
             ts = self.expr(e.body, inner)
             if len(ts) == 1:
                 return ts[0]
-            if ts and all(t.known and t.rank <= 1 and t.kind in ("int", "real", "logical") for t in ts):     # `(k, -k do k = 1, 3)`: the widest kind
-                kinds_ = {t.kind for t in ts}
-                if kinds_ == {"int", "real"}:
-                    return Type("real", 0)
-                if len(kinds_) == 1:
-                    return Type(next(iter(kinds_)), 0)
+            if ts and all(t.known and t.rank <= 1 for t in ts):          # `(k, -k do k = 1, 3)`: one kind
+                if len({t.kind for t in ts}) == 1 and ts[0].kind != "record":
+                    return Type(ts[0].kind, 0)
+                if all(t.is_number for t in ts):           # (the literal holding it says if the kinds are wrong)
+                    kind = ts[0].kind
+                    for t in ts[1:]:
+                        kind = promote(kind, t.kind)
+                    return Type(kind, 0)
             return UNKNOWN
         if k is SelectExpr:
             self.expr(e.subject, env)
@@ -469,8 +497,9 @@ class Checker:
             ts = {self.types[id(arm.value)] for arm in e.arms if id(arm.value) in self.types}
             if len(ts) == 1 and next(iter(ts)).known:
                 return next(iter(ts))
-            if ts and all(t.known and t.kind in ("int", "real") and t.rank == 0 for t in ts):
-                return REAL if any(t.kind == "real" for t in ts) else INT
+            if ts and all(t.known and t.is_number and t.rank == 0 and not t.optional for t in ts):
+                kind = self.one_kind([arm.value for arm in e.arms], "arms of the select expression", e)
+                return Type(kind, 0) if kind is not None else UNKNOWN
             return UNKNOWN
         if k is IsType:
             self.expr(e.subject, env)
@@ -546,28 +575,57 @@ class Checker:
         ts = [self.types[id(x)] if id(x) in self.types else (self.expr(x, env) if infer_items else UNKNOWN) for x in items]
         if not ts or not all(t.known for t in ts):
             return UNKNOWN
-        ts = self.adapt_literals(items, ts)
+        if all(t.is_number and t.rank in (0, 1) for t in ts):
+            kind = self.one_kind(list(leaves(items)), "items of the array literal", None)
+            return Type(kind, rank) if kind is not None else UNKNOWN
         kinds = {(t.kind, t.name) for t in ts}
         if len(kinds) == 1 and all(t.rank in (0, 1) for t in ts):
             kind, name = next(iter(kinds))
             return Type(kind, rank, False, name)
-        if all(t.is_number and t.kind != "complex" and t.rank in (0, 1) for t in ts):
-            kind = ts[0].kind                # numbers of different kinds are all the widest of them
-            for t in ts[1:]:
-                kind = promote(kind, t.kind)
-            return Type(kind, rank)
         return UNKNOWN
 
-    def adapt_literals(self, items, ts):
-        """In an array literal, a whole-number literal next to an int32 is an int32 and a real literal next to a real32
-        is a real32 (as in a binary operation)."""
-        if len(items) != len(ts):
-            return ts
-        if any(t.kind == "int32" for t in ts):
-            ts = [Type("int32", t.rank) if t.kind == "int" and self.int32_literal(x) else t for x, t in zip(items, ts)]
-        if any(t.kind == "real32" for t in ts):
-            ts = [Type("real32", t.rank) if t.kind == "real" and self.is_literal(x) else t for x, t in zip(items, ts)]
-        return ts
+    def literal_number(self, e):
+        """The value of a number literal written in the source (`4`, `-1`, `2.5`), or None."""
+        if type(e) is Num and not isinstance(e.value, bool):
+            return e.value
+        if type(e) is Unary and e.op == "-" and type(e.operand) is Num and not isinstance(e.operand.value, bool):
+            return -e.operand.value
+        return None
+
+    def one_kind(self, nodes, what, where):
+        """The one kind of number of the values `nodes` (the items of an array literal, generators opened, or the arms of a
+        select): every value that is not a number literal has the same kind, and a literal takes that kind if it can (as
+        in Swift); with only literals, the widest of them ([1, 2.5] is real). Anything else is a mistake, and the widest
+        kind is still given so that checking goes on. None if a type is not known."""
+        ts = [self.types.get(id(x), UNKNOWN) for x in nodes]
+        if not all(t.known and t.is_number for t in ts):
+            return None
+        literals = [(x, v) for x in nodes if (v := self.literal_number(x)) is not None]
+        written = {}
+        for x, t in zip(nodes, ts):
+            if self.literal_number(x) is None:
+                written.setdefault(t.kind, x)
+        widest = None
+        for t in ts:
+            widest = t.kind if widest is None else promote(widest, t.kind)
+        if len(written) > 1:
+            a, b = sorted(written, key=T.NUMBERS.index)[:2]
+            self.error(f"the {what} have different kinds ({a} and {b}); convert one so they match, e.g. "
+                       f"{'cmplx' if b == 'complex' else b}(...)", where or placed(written[b], nodes))
+            return widest
+        if not written:
+            return widest
+        kind = next(iter(written))
+        for x, v in literals:
+            if not literal_fits(v, kind):
+                self.error(f"the literal {self.literal_text(x)} cannot be {article_for(kind)} like the other {what}; convert them, "
+                           f"e.g. {'real' if isinstance(v, float) else 'int'}(...)", where or placed(written[kind], nodes))
+                return widest
+        return kind
+
+    @staticmethod
+    def literal_text(e):
+        return "-" + Checker.literal_text(e.operand) if type(e) is Unary else str(e.value)
 
     def array_literal(self, items, rank, env):
         for x in items:

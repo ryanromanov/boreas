@@ -314,8 +314,13 @@ line ends in `then`, so a variable called `where` still works.
 
 An array literal can contain one-dimensional arrays, which are spliced in: with `x = [1, 2, 3]`, `[x, 4]` is
 `[1, 2, 3, 4]` and `[0, x, x]` is `[0, 1, 2, 3, 1, 2, 3]`. A nested array is not a matrix: `[[1, 2], [3, 4]]` is
-`[1, 2, 3, 4]`. Numbers of different kinds in a literal are all the widest of them (`[1, 2.5]` is `[1.0, 2.5]`),
-and a literal next to an `int32` or a `real32` takes that kind, as in an operation.
+`[1, 2, 3, 4]`. A literal holds one kind of number, as in Swift: every item that is not a number written out
+(a variable, an expression, a spliced array, also among the values of a generator) has the same kind, and a number
+written out, also one before a generator's `do`, takes that kind if it can (`[n, 4]` is an `int32` array when `n` is
+an `int32`, `[s, (0.1 do i = 1, 3)]` a `real32` one when `s` is a `real32`). Items of different kinds are a mistake before running: `[k, x]` with `k` an `int` and `x` a `real`,
+or `[k, 2.5]` (2.5 cannot be an `int`); convert one, `[real(k), x]`. With only numbers written out, the literal is
+the widest of them (`[1, 2.5]` is `[1.0, 2.5]`). The kind comes from what is written, never from the values there
+when it runs: `[(1.5 do i = 1, n), 2]` is a real array even when `n` is 0.
 
 A **matrix literal** has `;` between its rows: `[1, 2, 3; 4, 5, 6]` is two rows of three, written the way the matrix
 reads. Every row needs the same number of values (anything else is an error), the values are single numbers, strings
@@ -472,7 +477,9 @@ It has no fallthrough mode and no `break`:
     end select
 
 It can be used anywhere an expression can. Only the chosen arm is evaluated. Arms
-must have the same type (integer arms widen to real next to a real arm).
+must have the same type, as the items of an array literal do: an arm that is a number written out takes the kind of
+the others (`case 1 -> 2` next to `case default -> x`, with `x` a real, gives `2.0`), and arms of different kinds
+(`n` and `x`) are a mistake before running.
 `select`, `case`, `default`, `fallthrough` and `break` are reserved words.
 
 ## Allocatable arrays

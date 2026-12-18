@@ -2299,7 +2299,7 @@ class Interp:
         """`[a, b, c]`. An array never holds null, so an item with no value (an optional one, or `null`) stops here, except
         when the literal is printed or stored (`null_ok`): the store then names the type it cannot hold null."""
         flags = []
-        items = self.unify_literal(self.literal_values(e.items, env, flags), flags)
+        items = self.unify_literal(self.literal_values(e.items, env, flags), flags, e)
         if not null_ok:
             for i, v in enumerate(items, 1):
                 if v is NULL:
@@ -2320,10 +2320,8 @@ class Interp:
         out = []
         for x in items:
             if isinstance(x, Gen):
-                got = self.generate(x, env)
+                got = self.generate(x, env, flags)
                 out.extend(got)
-                if flags is not None:
-                    flags.extend([False] * len(got))
                 continue
             v = self.eval(x, env)
             if isinstance(v, Array):
@@ -2371,9 +2369,14 @@ class Interp:
             return coerce(t.kind, value, "the fallback of ??")
         return value
 
-    def unify_literal(self, values, flags):
-        """The values of an array or matrix literal as one kind: a literal next to an int32 or a real32 takes that
-        kind, and numbers of different kinds are all the widest of them ([1, 2.5] is [1.0, 2.5])."""
+    def unify_literal(self, values, flags, e=None):
+        """The values of an array or matrix literal as one kind: the kind the checker gave it, from what is written (a
+        number literal takes the kind of the other items, and with only literals the widest: [1, 2.5] is [1.0, 2.5]), so
+        it does not depend on which values are there when it runs (an empty generator, say). When the checker gave none:
+        a literal next to an int32 or a real32 takes that kind, and numbers of different kinds are all the widest."""
+        t = self.static_type(e) if e is not None and values else None
+        if t is not None and t.kind in NUMERIC and not t.optional:
+            return [self.as_kind(t.kind, v, lit) for v, lit in zip(values, flags)]
         if not values or any(type_of(v) not in NUMERIC for v in values):
             return values
         if any(type(v) is Int32 for v in values):
@@ -2400,7 +2403,7 @@ class Interp:
                     raise LangError(f"line {e.line}: a matrix literal holds single values, but row {n}, "
                                     f"item {m} is an array; use reshape() or build the rows separately")
                 flat.append(v)
-        flat = self.unify_literal(flat, [_is_literal(x) for row in e.rows for x in row])
+        flat = self.unify_literal(flat, [_is_literal(x) for row in e.rows for x in row], e)
         rows, cols = len(e.rows), len(e.rows[0])
         if not null_ok:
             for i, v in enumerate(flat):
@@ -2409,7 +2412,7 @@ class Interp:
                                     f"has no value (check with present() or use ??)")
         return Array((rows, cols), [flat[i * cols + j] for j in range(cols) for i in range(rows)])
 
-    def generate(self, g, env):
+    def generate(self, g, env, flags=None):
         """`(value do i = lo, hi, step)`: i exists only here, and hides any variable of the same name."""
         lo, hi = self.eval(g.lo, env), self.eval(g.hi, env)
         step = self.eval(g.step, env) if g.step is not None else 1
@@ -2422,7 +2425,7 @@ class Interp:
         out = []
         for i in range(lo, hi + 1 if step > 0 else hi - 1, step):
             inner[g.var] = ["int", i, False, None]
-            out.extend(self.literal_values(g.body, inner))
+            out.extend(self.literal_values(g.body, inner, flags))
         return out
 
     # -- subscripts and references
@@ -2914,9 +2917,21 @@ class Interp:
                 return n
         return default
 
+    def as_kind(self, kind, v, literal):
+        """The number `v` of an array literal or a select expression as the `kind` the checker gave it (a real literal made
+        a real32 is the single nearest to what is written)."""
+        if v is NULL or type_of(v) == kind or type_of(v) not in NUMERIC:
+            return v
+        if kind == "real32" and type(v) is float and literal:
+            return SINGLE_LITERALS.get(v) or single_literal(v)
+        return tag(kind, v, "an array literal")
+
     def select_expr(self, e, env):
         n = self.select_index(e.subject, [a.values for a in e.arms], env, e.line)
         v = self.eval(e.arms[n].value, env)
+        t = self.static_type(e)
+        if t is not None and t.rank == 0 and t.kind in NUMERIC and type_of(v) in NUMERIC:   # the kind of what is written
+            return self.as_kind(t.kind, v, _is_literal(e.arms[n].value))
         t, kinds = type_of(v), arm_types(e.arms)      # kinds: arms whose type is known without evaluating
         if kinds - {t}:
             if kinds <= {"int", "real"} and t in ("int", "real"):
