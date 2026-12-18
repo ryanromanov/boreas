@@ -19,7 +19,7 @@ program p
   r = [x, 2.0]
   w = [t, "z"]
   println(a, r, w)
-  println([gone, 1], [none, "y"], [k, 2.5])
+  println([gone, 1], [none, "y"], [x, 2.5])
   println(split("a,b", sep), fields(" c  d "), size(split(t, sep)))
   a = [k, gone, 3]
 end program
