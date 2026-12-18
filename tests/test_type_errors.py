@@ -456,6 +456,171 @@ class BuiltinArgumentTests(unittest.TestCase):
         self.assertEqual([e[2] for e in check_errors(source)], [])
 
 
+RECORD_DEFS = """interface figure
+  function name(self) -> string
+end interface
+
+record point
+  real :: x
+  real :: y = 0.0
+end record
+
+record circle is figure
+  real :: r = 1.0
+  function name(self) -> string
+    return "circle"
+  end function
+  subroutine grow(inout self, real :: k)
+    @self.r = self.r * k
+  end subroutine
+end record
+
+record blob
+  real :: x
+end record
+
+record seg
+  point :: a
+  int[3] :: tags
+  set[string] :: names
+  map[string, int] :: count
+end record
+
+function mk() -> point
+  return point(1.0, 2.0)
+end function
+
+function area(figure :: f) -> real
+  return 1.0
+end function
+
+function px(point :: p) -> real
+  return p.x
+end function
+
+subroutine take(inout figure :: f)
+  println(f.name())
+end subroutine
+
+record holder
+  figure :: f
+end record
+
+subroutine takep(inout point :: p)
+  println(p.x)
+end subroutine
+
+"""
+RECORD_MISTAKES = {
+    'interface field number': ('holder :: h = holder(3.0)', "field 'f' of holder: cannot assign real to figure"),
+    'interface field wrong record': ('holder :: h = holder(blob(1.0))', "field 'f' of holder: blob cannot be used as figure: it has no function 'name'"),
+    'too many': ('point :: p = point(1.0, 2.0, 3.0)', 'point has 2 field(s), got 3 value(s)'),
+    'needs all': ('blob :: b = blob()', 'blob() needs all 1 field(s) (x), or name the ones you give (only trailing fields with a default may be left out)'),
+    'pos then named twice': ('point :: p = point(1.0, x = 3.0)', "field 'x' is given twice"),
+    'no field': ('point :: p = point(z = 1.0)', "point has no field 'z'"),
+    'twice': ('point :: p = point(x = 1.0, x = 2.0)', "field 'x' is given twice"),
+    'field string': ('point :: p = point("a", 2.0)', "field 'x' of point: cannot assign string to real"),
+    'field named string': ('point :: p = point(x = 1.0, y = "b")', "field 'y' of point: cannot assign string to real"),
+    'field record wrong': ('seg :: s = seg(blob(1.0), [1, 2, 3])', "field 'a' of seg: cannot assign blob to point"),
+    'field record of a number': ('seg :: s = seg(1.0, [1, 2, 3])', "field 'a' of seg: cannot assign real to point"),
+    'array field scalar': ('seg :: s = seg(point(1.0), 1)', "field 'tags' of seg is an array of shape (3), got int"),
+    'array field named scalar': ('seg :: s = seg(a = point(1.0), tags = 7)', "field 'tags' of seg is an array of shape (3), got int"),
+    'order: too many before name': ('point :: p = point(1.0, 2.0, 3.0, z = 1.0)', 'point has 2 field(s), got 3 value(s)'),
+    'figure field wrong': ('blob :: b = blob(mk())', "field 'x' of blob: cannot assign point to real"),
+    'real into figure': ('figure :: f = 3.0', 'cannot assign real to figure'),
+    'record into real': ('real :: x = mk()', 'cannot assign point to real'),
+    'point into blob': ('blob :: b = mk()', 'cannot assign point to blob'),
+    'assign point into blob': ('blob :: b = blob(1.0)\n  b = mk()', 'cannot assign point to blob'),
+    'in arg wrong record': ('println(px(blob(1.0)))', "argument 'p': cannot assign blob to point"),
+    'in arg number for record': ('println(px(1.0))', "argument 'p': cannot assign real to point"),
+    'in arg number for figure': ('println(area(2))', "argument 'f': cannot assign int to figure"),
+    'in arg wrong record for figure': ('println(area(blob(1.0)))', "argument 'f': blob cannot be used as figure: it has no function 'name'"),
+    'inout blob for figure': ('blob :: b = blob(1.0)\n  call take(@b)', "'b' is a blob, which cannot be used as figure: it has no function 'name'"),
+    'inout blob for point': ('blob :: b = blob(1.0)\n  call takep(@b)', "argument 'p' is point but 'b' is blob"),
+    'neg record': ('point :: p = mk()\n  println(-p)', "records cannot be used with '-'; use their fields"),
+    'not record': ('point :: p = mk()\n  println(not p)', "records cannot be used with 'not'; use their fields"),
+    'record eq': ('point :: p = mk()\n  println(p == p)', "records cannot be used with '=='; use their fields"),
+    'record ne number': ('point :: p = mk()\n  println(p /= 1)', "records cannot be used with '/='; use their fields"),
+    'record lt': ('point :: p = mk()\n  println(p < p)', "records cannot be used with '<'; use their fields"),
+    'record and': ('point :: p = mk()\n  println(p and true)', "records cannot be used with 'and'; use their fields"),
+    'figure eq': ('figure :: f = circle()\n  println(f == f)', "records cannot be used with '=='; use their fields"),
+    'record plus': ('point :: p = mk()\n  println(p + 1.0)', "records cannot be used with '+'; use their fields"),
+    'field of int': ('int :: n = 1\n  println(n.x)', "'n' is not a record"),
+    'field of string': ('string :: w = "a"\n  println(w.x)', "'w' is not a record"),
+    'assign field of int': ('int :: n = 1\n  n.x = 2', "'n' is not a record"),
+    'field of array': ('point[2] :: a\n  println(a.x)', "'a' is an array; pick one element before using a field"),
+    'field of section': ('point[2] :: a\n  println(a[1:2].x)', "'a' is an array; pick one element before using a field"),
+    'assign field of section': ('point[2] :: a\n  a[1:2].x = 1.0', "'a' is an array; pick one element before using a field"),
+    'field of computed': ('mk().x = 5.0', 'cannot assign to a field of a computed value'),
+    'set field indexed': ('seg :: s = seg(point(1.0), [1, 2, 3])\n  s.names["x"] = 1', "'s.names' is a set, which has no entries to index; test a member with has(s.names, x)"),
+    'set field read': ('seg :: s = seg(point(1.0), [1, 2, 3])\n  println(s.names["x"])', "'s.names' is a set, which has no entries to index; test a member with has(s.names, x)"),
+    'no such sub': ('circle :: c\n  call c.shrink()', "record circle has no function 'shrink'"),
+    'sub of a real': ('real :: x = 1.0\n  call @x.grow(2.0)', "a real has no function 'grow'"),
+    'sub of an int': ('int :: x = 1\n  call x.grow(2.0)', "a int has no function 'grow'"),
+    'sub of an array': ('real[2] :: x = 1.0\n  call x.grow(2.0)', "a array has no function 'grow'"),
+    'no such sub of point': ('point :: p = mk()\n  call p.go()', "record point has no function 'go'"),
+    'figure optional': ('figure? :: f', "an interface type ('figure?') cannot be optional"),
+    'figure allocatable': ('allocatable figure[] :: f', 'allocatable arrays of an interface type are not supported'),
+    'point allocatable': ('allocatable point[] :: f', 'allocatable arrays of records are not supported'),
+}
+
+ALLOWED_RECORDS = {
+    'record compared with null': 'point :: p = mk()\n  println(p == null, p /= null)',
+    'interface field ok': 'holder :: h = holder(circle())\n  println(h.f.name())',
+    'trailing default': 'point :: p = point(1.0)\n  println(p.x, p.y)',
+    'named': 'point :: p = point(y = 2.0, x = 1.0)\n  println(p.x, p.y)',
+    'pos then named': 'point :: p = point(1.0, y = 3.0)\n  println(p.y)',
+    'field int widens': 'point :: p = point(1, 2)\n  println(p.x)',
+    'array field ok': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  println(s.tags)',
+    'map and set fields left out': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  println(size(s.names))',
+    'record into figure': 'figure :: f = circle()\n  println(f.name())',
+    'in arg record for figure': 'println(area(circle()))',
+    'inout circle for figure': 'circle :: c\n  call take(@c)',
+    'optional record vs null': 'point? :: q\n  println(q == null, present(q))',
+    'record field ops': 'point :: p = mk()\n  println(p.x + p.y, -p.x)',
+    'field of element': 'point[2] :: a\n  a[1] = mk()\n  println(a[1].x)',
+    'read field of computed': 'println(mk().x)',
+    'map field': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  s.count["x"] = 1\n  println(s.count["x"], has(s.names, "x"))',
+    'sub ok': 'circle :: c\n  call @c.grow(2.0)\n  println(c.r)',
+    'point optional': 'point? :: q\n  println(present(q))',
+    'figure array': 'figure[2] :: fs = circle()\n  println(fs[1].name())',
+}
+
+
+class RecordMistakeTests(unittest.TestCase):
+    """A record or interface used in a way the interpreter refuses when the line runs (a constructor given too few or too many
+    values, a field it does not have or a value its field cannot hold; a record where a number is wanted or the wrong record; an
+    operator on records; a field of something that is not one record; a function the record does not have; an optional or
+    allocatable interface) is reported by `boreas check` first, in the interpreter's words."""
+    def program(self, body):
+        return RECORD_DEFS + "program t\n  " + body + "\nend program\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (body, message) in RECORD_MISTAKES.items():
+            with self.subTest(name):
+                source = self.program(body)
+                self.assertIn(message, [e[2] for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_a_result_that_is_not_the_record_or_interface_is_reported_at_the_return(self):
+        for ret, value, message in (("point", "blob(1.0)", "function g: cannot assign blob to point"),
+                                    ("point", "1.0", "function g: cannot assign real to point"),
+                                    ("figure", "3.0", "function g: cannot assign real to figure")):
+            with self.subTest(ret + " " + value):
+                source = RECORD_DEFS + f"function g() -> {ret}\n  return {value}\nend function\n\nprogram t\n  println(1)\nend program\n"
+                lines = source.split("\n")
+                line = len(lines) - lines[::-1].index(f"  return {value}")
+                self.assertIn((line, message), [(e[0], e[2]) for e in check_errors(source)])
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, body in ALLOWED_RECORDS.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(body))], [])
+                run_bor(self.program(body))
+
+
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
   return 1
 end function

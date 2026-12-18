@@ -460,6 +460,8 @@ class Checker:
                 return UNKNOWN
             if self.plain(t) and t.kind in ("map", "set"):
                 self.error(f"a {t.kind} cannot be used with '{e.op}'", e)
+            if self.plain(t) and t.kind in ("record", "interface"):
+                self.error(f"records cannot be used with '{e.op}'; use their fields", e)
             if e.op == "not":
                 self.need_logical(t)
             return LOGICAL.with_rank(t.rank) if e.op == "not" else t.unwrapped()
@@ -702,6 +704,8 @@ class Checker:
                     self.error(f"the index of '{name}' must be an integer", e, len(name))
             return self.index_type(t, arg_nodes)
         if name in scope.records:
+            if not e.bracket:
+                self.construct_problem(scope.records[name], e)
             return Type("record", 0, False, name)
         if name in scope.funcs:
             if not scope.funcs[name].is_sub:
@@ -1131,6 +1135,13 @@ class Checker:
         if e.chain:
             self.expr(e.chain, env)
             return UNKNOWN
+        if (e.args is None or e.bracket) and bt.known and not bt.optional and bt.kind != "interface":
+            plain_base = isinstance(e.base, Var) and e.base.name in env
+            section = isinstance(e.base, Apply) and e.base.bracket and e.base.name in env and not e.base.chain
+            if (plain_base or section) and bt.rank > 0:
+                self.error(f"'{e.base.name}' is an array; pick one element before using a field", e)
+            elif plain_base and bt.rank == 0 and bt.kind in T.SCALAR_KINDS:
+                self.error(f"'{e.base.name}' is not a record", e)
         if not bt.known or bt.rank != 0 or bt.kind not in ("record", "interface"):
             return UNKNOWN
         scope = self.scope
@@ -1154,6 +1165,10 @@ class Checker:
                 self.error(f"{bt.name} '{e.base.name}' has no field '{e.field}'", e)
             return UNKNOWN
         ft = self.decl_type(field, self.interp.owner.get(id(rdef), scope) if hasattr(self.interp, "owner") else scope)
+        if e.args is not None and e.bracket and isinstance(field.type, SetType) and isinstance(e.base, Var) and not bt.optional:
+            name = f"{e.base.name}.{e.field}"
+            self.error(f"'{name}' is a set, which has no entries to index; test a member with has({name}, x)", e)
+            return UNKNOWN
         if e.args is not None and e.bracket:
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("set[string]", "set[int]", *ARRAY_VALUES):
                 v = ft.args[1]                                  # a set or array that lives in the map
@@ -1162,6 +1177,49 @@ class Checker:
                 return Type(ft.args[1])                         # a value of a map that is a field
             return self.index_type(ft, arg_nodes)
         return ft
+
+    def construct_problem(self, rdef, e):
+        """`point(1.0, 2.0)` or `point(x = 1.0)`: the interpreter's `construct`, in its order: too many values, a field that
+        must be given, then each value in turn (a name it does not have, a name given twice, a value its field cannot hold)."""
+        from .interp import fmt_shape
+        pos = [a for a in e.args if not isinstance(a, NamedArg)]
+        named = [a for a in e.args if isinstance(a, NamedArg)]
+        if len(pos) > len(rdef.fields):
+            return self.error(f"{rdef.name} has {len(rdef.fields)} field(s), got {len(pos)} value(s)", e)
+        if not named and any(f.init is None and not isinstance(f.type, (MapType, SetType)) for f in rdef.fields[len(pos):]):
+            return self.error(f"{rdef.name}() needs all {len(rdef.fields)} field(s) ({', '.join(f.name for f in rdef.fields)}), "
+                              f"or name the ones you give (only trailing fields with a default may be left out)", e)
+        scope = self.interp.owner.get(id(rdef), self.scope) if hasattr(self.interp, "owner") else self.scope
+        by_name = {f.name: f for f in rdef.fields}
+        given = set()
+        def value_problem(field, node):
+            if isinstance(field.type, (MapType, SetType)):
+                return None
+            label = f"field '{field.name}' of {rdef.name}"
+            ft, vt = self.decl_type(field, scope), self.type_of_node(node)
+            if isinstance(field.dims, list) and field.dims:
+                if self.plain(vt) and (vt.kind in T.SCALAR_KINDS or vt.kind in ("record", "interface")) \
+                        and all(isinstance(d, Num) and isinstance(d.value, int) for d in field.dims):
+                    got = self.record_def(vt.name).name if vt.kind == "record" and self.record_def(vt.name) else vt.kind
+                    if vt.kind != "interface":
+                        return f"{label} is an array of shape {fmt_shape([d.value for d in field.dims])}, got {got}"
+                return None
+            problem = self.assign_problem(ft, vt) or self.conform_problem(ft, vt)
+            return f"{label}: {problem}" if problem else None
+        for field, a in zip(rdef.fields, pos):
+            problem = value_problem(field, a)
+            if problem:
+                return self.error(problem, e)
+            given.add(field.name)
+        for a in named:
+            if a.name not in by_name:
+                return self.error(f"{rdef.name} has no field '{a.name}'", e)
+            if a.name in given:
+                return self.error(f"field '{a.name}' is given twice", e)
+            given.add(a.name)
+            problem = value_problem(by_name[a.name], a.value)
+            if problem:
+                return self.error(problem, e)
 
     # -- mistakes the checker is sure of -------------------------------------
     def error(self, message, node=None, length=None):
@@ -1178,6 +1236,10 @@ class Checker:
 
     def check_operands(self, e, lt, rt):
         op = e.op
+        if op != "??" and self.plain(lt) and self.plain(rt) and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"record", "interface"} \
+                and {lt.kind, rt.kind} & {"record", "interface"}:
+            self.error(f"records cannot be used with '{op}'; use their fields")
+            return
         if op in ("and", "or"):
             self.need_logical(lt)
             self.need_logical(rt)
@@ -1226,6 +1288,20 @@ class Checker:
         """Why `value` cannot be stored in `target` (a message like the interpreter's), or None when it can, or when the
         checker is not sure (anything but numbers, text and logicals)."""
         simple = T.NUMBERS + ("string", "logical")
+        if self.plain(target) and self.plain(value) and "record" in (target.kind, value.kind) or \
+                self.plain(target) and target.kind == "interface" and self.plain(value) and value.kind in T.SCALAR_KINDS:
+            def shown(t):                                   # how the interpreter's type_of names it
+                if t.kind == "record":
+                    rdef = self.record_def(t.name)
+                    return rdef.name if rdef is not None else None
+                return t.kind if t.kind in T.SCALAR_KINDS else None
+            if target.kind == "interface" or value.kind == "interface":
+                return f"cannot assign {value.kind} to {target.name}" if value.kind in T.SCALAR_KINDS else None
+            a, b = shown(target), shown(value)
+            if a is None or b is None or (target.kind == value.kind == "record"
+                                          and self.record_def(target.name) is self.record_def(value.name)):
+                return None
+            return f"cannot assign {b} to {a}"
         if not (target.known and value.known) or target.kind not in simple or value.kind not in simple:
             return None
         if target.rank == 0 and value.rank > 0:
@@ -1377,6 +1453,13 @@ class Checker:
         if isinstance(s, Call):
             self.check_alias(s, env)
             rt = self.types.get(id(s.receiver)) if s.receiver is not None else None
+            if rt is not None and rt.known and not rt.optional and rt.kind != "interface":
+                if rt.rank == 0 and rt.kind == "record":
+                    rdef = self.record_def(rt.name)
+                    if rdef is not None and s.name not in rdef.functions:
+                        self.error(f"record {rdef.name} has no function '{s.name}'", s)
+                elif rt.rank > 0 or rt.kind in T.SCALAR_KINDS or rt.kind in ("map", "set"):
+                    self.error(f"a {'array' if rt.rank > 0 else rt.kind} has no function '{s.name}'", s)
             if rt is not None and rt.known and rt.kind == "interface" and rt.rank == 0 and self.plain_place(s.receiver):
                 self.interface_use(s.receiver, rt, s.name, True, s)
             if rt is not None and rt.known and rt.kind == "record" and rt.rank == 0 and s.receiver_mark and self.write_name(s.receiver):
@@ -1392,6 +1475,19 @@ class Checker:
             base = base_type(s.type)
             if base not in DEFAULTS and base not in self.scope.records and base not in self.scope.interfaces:
                 self.error(f"unknown type '{base}'", s)                   # the interpreter's own words when the declaration runs
+            elif base in self.scope.interfaces and base not in DEFAULTS:
+                if s.type != base:
+                    self.error(f"an interface type ('{s.type}') cannot be optional", s)
+                elif s.allocatable:
+                    self.error("allocatable arrays of an interface type are not supported", s)
+            elif base not in DEFAULTS and s.allocatable:
+                self.error("allocatable arrays of records are not supported", s)
+        if isinstance(s, Assign) and isinstance(s.target, FieldAccess) and (s.target.args is None or s.target.bracket) \
+                and isinstance(s.target.base, Apply) and not s.target.base.bracket and s.target.base.name not in env \
+                and s.target.base.name in self.scope.funcs:
+            bt = self.type_of_node(s.target.base)
+            if bt.known and bt.rank == 0 and bt.kind == "record":
+                return self.error("cannot assign to a field of a computed value", s)
         if isinstance(s, Assign):
             self.convert(s.value, self.type_of_node(s.target))
             tt = self.type_of_node(s.target)
@@ -1470,6 +1566,19 @@ class Checker:
                 continue
             if intent == "in":
                 self.convert(a, ptype)
+            if intent in ("out", "inout") and ptype.kind == "interface" and ptype.rank == 0 and atype.kind == "record" \
+                    and atype.rank == 0 and isinstance(a, Var):
+                rdef, idef = self.record_def(atype.name), self.scope.interfaces.get(ptype.name)
+                if rdef is not None and idef is not None:
+                    from .interp import conformance
+                    problems = conformance(rdef, idef)
+                    if problems:
+                        self.error(f"'{a.name}' is a {atype.name}, which cannot be used as {idef.name}: {problems[0]}", node)
+                continue
+            if intent in ("out", "inout") and ptype.kind == atype.kind == "record" and ptype.rank == atype.rank == 0 \
+                    and isinstance(a, Var) and ptype.name != atype.name and not ptype.optional and not atype.optional:
+                self.error(f"argument '{pname}' is {ptype.name} but '{a.name}' is {atype.name}", node)
+                continue
             if intent in ("out", "inout"):
                 if ptype.kind in T.SCALAR_KINDS and atype.kind in T.SCALAR_KINDS and ptype.rank >= 0 and atype.rank >= 0 \
                         and (ptype.kind != atype.kind or ptype.rank != atype.rank) and not ptype.optional:
@@ -1482,7 +1591,7 @@ class Checker:
             elif ptype.rank == 0 and atype.rank > 0:
                 continue                                   # a function of single values runs once per element
             else:
-                problem = self.assign_problem(ptype, atype)
+                problem = self.assign_problem(ptype, atype) or self.conform_problem(ptype, atype)
                 if problem:
                     self.error(f"argument '{pname}': {problem}", node)
 
