@@ -23,6 +23,9 @@ from .interp import article_for
 TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
 
 
+ARRAY_VALUES = {f"{k}[{',' * (r - 1)}]": Type(k, r) for k in ("int", "real") for r in (1, 2, 3)}    # a map's values that are arrays
+
+
 def rank_of(args):
     """The rank of an elementwise result: 0 for all single values, the arrays' rank otherwise, -1 if unknown."""
     ranks = [a.rank for a in args]
@@ -653,9 +656,9 @@ class Checker:
         if e.chain:
             self.expr(e.chain, env)
             mt = env.get(e.name)
-            if mt is not None and mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ("int[]", "real[]") and e.bracket \
-                    and len(args) == 1 and len(e.chain) == 1:      # m["a"][i] or m["a"][lo:hi]: of an array in a map
-                return self.index_type(Type(mt.args[1][:-2], 1), e.chain)
+            if mt is not None and mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ARRAY_VALUES and e.bracket \
+                    and len(args) == 1 and len(e.chain) == ARRAY_VALUES[mt.args[1]].rank:      # m["a"][i] or m["a"][lo:hi]: of an array in a map
+                return self.index_type(ARRAY_VALUES[mt.args[1]], e.chain)
             return UNKNOWN
         name = e.name
         scope = self.scope
@@ -677,8 +680,8 @@ class Checker:
                     v = t.args[1]
                     if v in ("set[string]", "set[int]"):
                         return Type("set", 0, False, "", (v[4:-1],))
-                    if v in ("int[]", "real[]"):
-                        return Type(v[:-2], 0 if getattr(e, "chain", None) else 1)
+                    if v in ARRAY_VALUES:
+                        return ARRAY_VALUES[v]
                 return UNKNOWN
             if t.rank > 0 and e.bracket:
                 for a in arg_nodes:
@@ -1038,9 +1041,9 @@ class Checker:
             return UNKNOWN
         ft = self.decl_type(field, self.interp.owner.get(id(rdef), scope) if hasattr(self.interp, "owner") else scope)
         if e.args is not None and e.bracket:
-            if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("set[string]", "set[int]", "int[]", "real[]"):
+            if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("set[string]", "set[int]", *ARRAY_VALUES):
                 v = ft.args[1]                                  # a set or array that lives in the map
-                return Type("set", 0, False, "", (v[4:-1],)) if v.startswith("set[") else Type(v[:-2], 1)
+                return Type("set", 0, False, "", (v[4:-1],)) if v.startswith("set[") else ARRAY_VALUES[v]
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("int", "real", "logical", "string"):
                 return Type(ft.args[1])                         # a value of a map that is a field
             return self.index_type(ft, arg_nodes)
