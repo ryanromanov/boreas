@@ -181,6 +181,15 @@ def ctype(t):
     return cscalar(t) if t.rank == 0 else f"rt_{akind(t)}_arr"
 
 
+def literal_number(e):
+    """The value of a number written out (`4`, `-1`, `2.5`), or None: in an array literal it takes the kind of the others."""
+    if type(e) is Num and not isinstance(e.value, bool):
+        return e.value
+    if type(e) is Unary and e.op == "-" and type(e.operand) is Num and not isinstance(e.operand.value, bool):
+        return -e.operand.value
+    return None
+
+
 def cscalar(t):
     """The C type of a single value of type `t` (a record is a struct)."""
     if t.optional:
@@ -1445,7 +1454,8 @@ class Compiler:
             assigns.append((a, pre, i))
         self.multi[id(s)] = assigns
 
-    WHERE_WIDEN = {"real": ("real", "int", "int32", "real32"), "int": ("int", "int32"), "complex": ("complex", "int", "int32", "real", "real32")}   # (no narrowing: its error would be checked at the store)
+    WHERE_WIDEN = {"real": ("real", "int", "int32", "real32"), "int": ("int", "int32"), "complex": ("complex", "int", "int32", "real", "real32"),
+                   "real32": ("real32", "int", "int32")}   # (no narrowing: its error would be checked at the store)
     WHERE_MATHS = ("sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh")
 
     def where_expr_ok(self, e, node):
@@ -1485,7 +1495,9 @@ class Compiler:
             if tt is None or vt is None or tt.rank < 1 or tt.optional or vt.optional or tt.kind not in self.FITS \
                     or vt.rank not in (0, tt.rank) or (vt.kind not in self.WHERE_WIDEN.get(tt.kind, (tt.kind,)) and not (
                         tt.kind == "int32" and vt.kind == "int" and isinstance(st.value, Num) and isinstance(st.value.value, int)
-                        and abs(st.value.value) < 2 ** 31)):
+                        and abs(st.value.value) < 2 ** 31) and not (
+                        tt.kind == "real32" and vt.kind == "real" and isinstance(v := literal_number(st.value), float)
+                        and abs(v) <= 3.4028234663852886e38)):   # (one too large stops on the line of the `where`)
                 self.refuse("an assignment inside where that is not numbers, logicals or texts of an array", st)
             self.where_expr_ok(st.target, st)
             self.where_expr_ok(st.value, st)
@@ -2651,8 +2663,8 @@ class Compiler:
             return
         if kind is SelectExpr:
             t = self.types.get(id(e))
-            if t is None or t.rank != 0 or t.kind not in (*KINDS, "string") or any(
-                    self.types.get(id(a.value)) != t for a in e.arms):
+            if t is None or t.rank != 0 or t.kind not in (*KINDS, "string") or any(      # (a number written out takes the kind)
+                    self.types.get(id(a.value)) != t and literal_number(a.value) is None for a in e.arms):
                 self.refuse("a select expression whose arms are not all one kind of single value", e)
             self.check_select(e.subject, [a.values for a in e.arms], e)
             return
@@ -2959,7 +2971,8 @@ class Compiler:
             f = self.fn(e.name)
             if f is not None and not any(self.types[id(x)].rank > 0 for x in kids):
                 return
-        if kind is ArrayLit and all(small(x) and self.types[id(x)].kind == t.kind and self.types[id(x)].rank == 0 for x in e.items):
+        if kind is ArrayLit and t is not None and t.kind in SMALL and all(
+                (small(x) and self.types[id(x)].kind == t.kind or literal_number(x) is not None) and self.types[id(x)].rank == 0 for x in e.items):
             return
         self.refuse(f"{what}{'the operator ' + repr(e.op) if kind in (Unary, Binary) else 'a call of ' + e.name + '()' if kind is Apply and not e.bracket else 'this kind of expression'}", e)
 
@@ -3066,10 +3079,10 @@ class Compiler:
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
         together; the literal's length is only known when it has run."""
         lt = self.types.get(id(e))
-        if lt is None or lt.kind not in ("int", "real", "logical", "complex") or lt.rank != 1 or lt.optional:
+        if lt is None or lt.kind not in ("int", "int32", "real", "real32", "logical", "complex") or lt.rank != 1 or lt.optional:
             self.refuse("an array literal with a generator or an array in it whose type is not known", e)
 
-        def widens(kind):
+        def widens(kind):                  # (every item that is not a number written out has the literal's kind: see one_kind)
             return kind == lt.kind or (lt.kind == "real" and kind in ("int", "real")) or (lt.kind == "complex" and kind in ("int", "real", "complex"))
 
         def items(nodes):
@@ -3083,7 +3096,9 @@ class Compiler:
                     items(x.body)
                     continue
                 t = self.types.get(id(x))
-                if t is None or t.rank > 1 or t.optional or t.kind not in ("int", "real", "logical", "complex") or not widens(t.kind):
+                written = literal_number(x) is not None and t is not None and t.rank == 0
+                if t is None or t.rank > 1 or t.optional or t.kind not in ("int", "int32", "real", "real32", "logical", "complex") \
+                        or not (widens(t.kind) or written):
                     self.refuse("an array literal with items that are not numbers or logicals of one kind", e)
 
         items(e.items)
@@ -3191,14 +3206,14 @@ class Compiler:
         elif name in ARRAY_FUNCTIONS:
             self.check_array_function(e, ranks)
         elif name == "norm2":
-            if len(e.args) != 1 or ranks[0] < 1 or self.types[id(e.args[0])].kind != "real":
+            if len(e.args) != 1 or ranks[0] < 1 or self.types[id(e.args[0])].kind not in ("real", "real32"):
                 self.refuse("norm2() of anything but one array of reals", e)
         elif name in SPECIALS:
             if e.args:
                 self.refuse(f"{name}() with arguments", e)
         elif name in FLOATTESTS:
-            if len(e.args) != 1 or ranks[0] != 0 or self.types[id(e.args[0])].kind not in ("int", "int32", "real", "real32"):
-                self.refuse(f"{name}() of anything but a single number", e)
+            if len(e.args) != 1 or self.types[id(e.args[0])].kind not in ("int", "int32", "real", "real32"):
+                self.refuse(f"{name}() of anything but a number or an array of numbers", e)
         elif name in BITFUNCS:
             if len(e.args) != BITFUNCS[name] or any(r != 0 for r in ranks) and not self.each_element_ok(e):
                 self.refuse(f"{name}() of anything but {BITFUNCS[name]} single value{'s' if BITFUNCS[name] > 1 else ''} (or arrays of one rank)", e)
@@ -5190,14 +5205,20 @@ class Compiler:
         vals = self.adapt_literal_args(e.args, vals, line)
         if name == "norm2":
             a, k, f = vals[0], self.loop_var(), self.tmp("rt_fsum", "{0}")
-            x = self.elem(a, k)
+            x = f"(double){self.elem(a, k)}"
             self.emit(f"rt_fsum_init(&{f});")
             self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {{ double sq{k} = {x} * {x}; rt_fsum_add(&{f}, sq{k}, {line}); }}")
+            if a.t.kind == "real32":        # the squares and their sum in double precision, as the interpreter does, then rounded
+                return V(Type("real32"), self.tmp("float", f"rt_r32(sqrt(rt_fsum_result(&{f}, {line})), {line})"))
             return V(Type("real"), self.tmp("double", f"sqrt(rt_fsum_result(&{f}, {line}))"))
         if name in FLOATTESTS:
-            if vals[0].t.kind in ("int", "int32"):
-                return V(Type("logical"), self.tmp("bool", f"((void){vals[0].atom}, false)"))
-            return V(Type("logical"), self.tmp("bool", f"{name}({vals[0].atom})"))
+            v = vals[0]
+            test = (lambda x: f"((void)({x}), false)") if v.t.kind in ("int", "int32") else (lambda x: f"{name}({x})")
+            if v.t.rank == 0:
+                return V(Type("logical"), self.tmp("bool", test(v.atom)))
+            res, k = self.array_like(v, "logical"), self.loop_var()          # element by element
+            self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {test(self.elem(v, k))};")
+            return V(Type("logical", v.t.rank), res)
         if name in BITFUNCS or name in ELEMENTAL2 or name == "mod" and len(vals) == 2:
             one = (lambda vs: self.bit_function(name, vs, line)) if name in BITFUNCS else \
                   (lambda vs: self.elemental2(name, e, vs, line)) if name in ELEMENTAL2 else (lambda vs: self.mod(e, vs, line))
