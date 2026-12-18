@@ -621,6 +621,144 @@ class RecordMistakeTests(unittest.TestCase):
                 run_bor(self.program(body))
 
 
+NAME_DEFS = """module m
+  public int :: count = 0
+  public const int :: limit = 3
+  public allocatable int[] :: buf
+  public subroutine bump()
+    @count = count + 1
+  end subroutine
+end module m
+
+record circle
+  real :: r = 1.0
+  function area(self) -> real
+    return 3.0 * self.r ** 2
+  end function
+  subroutine grow(inout self, real :: k)
+    @self.r = self.r * k
+  end subroutine
+end record
+
+function sq(real :: x) -> real
+  return x * x
+end function
+
+function pair(real :: x) -> real[]
+  return [x, x]
+end function
+
+function both(real :: x) -> (real, real)
+  return x, x
+end function
+
+function members(int :: n) -> set[int]
+  set[int] :: s
+  call add(@s, n)
+  return s
+end function
+
+subroutine inc(inout int :: n)
+  @n = n + 1
+end subroutine
+
+subroutine setp(out int :: n)
+  @n = 1
+end subroutine
+
+function apply(function(real) -> real :: g, real :: x) -> real
+  return g(x)
+end function
+
+"""
+NAME_MISTAKES = {
+    'local with @': ('', '  int :: x = 1\n  @x = 2', "'@' is for out and inout parameters and module variables, but 'x' is a local variable"),
+    'module var without @': ('', '  count = 5', "'@' must be used exactly when assigning to an out or inout parameter or a module variable ('count')"),
+    'out param without @': ('subroutine s1(out int :: n)\n  n = 1\nend subroutine\n', '  int :: x\n  call s1(@x)', "'n' is an out parameter, so other code sees this write; write '@n = ...'"),
+    'inout element without @': ('subroutine s2(inout int[] :: v)\n  v[1] = 9\nend subroutine\n', '  int[2] :: a = 1\n  call s2(@a)', "'v' is an inout parameter, so other code sees this write; write '@v = ...'"),
+    'self field without @': ('', '  circle :: c\n  call c.shrink2()', "record circle has no function 'shrink2'"),
+    'module var in module proc without @': ('module m2\n  public int :: z = 0\n  public subroutine zz()\n    z = 1\n  end subroutine\nend module m2\n', '  println(1)', "'z' is a module variable, so other code sees this write; write '@z = ...'"),
+    'assign in-param': ('function sq2(real :: x) -> real\n  x = 2.0\n  return x\nend function\n', '  println(sq2(1.0))', "'x' is an 'in' parameter and cannot be assigned"),
+    'assign pi': ('', '  pi = 3.0', "'pi' is a constant and cannot be assigned"),
+    'assign module const with @': ('', '  @limit = 4', "'limit' is a constant and cannot be assigned"),
+    'import declared': ('', '  int :: count', "'count' already declared"),
+    'param declared': ('subroutine s4(int :: n)\n  int :: n\nend subroutine\n', '  println(1)', "'n' already declared"),
+    'module var declared in its proc': ('module m3\n  int :: z = 0\n  public subroutine zz()\n    int :: z\n  end subroutine\nend module m3\n', '  println(1)', "'z' already declared"),
+    'allocate plain': ('', '  int[2] :: a\n  allocate a[3]', "cannot allocate 'a': it is not allocatable (declare it with 'allocatable')"),
+    'deallocate plain': ('', '  int :: n\n  deallocate n', "cannot deallocate 'n': it is not allocatable (declare it with 'allocatable')"),
+    'allocated plain': ('', '  int[2] :: b\n  println(allocated(b))', "'b' is not an allocatable array"),
+    'allocate module plain': ('', '  allocate @count[2]', "'count' is not an allocatable array"),
+    'sub returns value': ('subroutine s5()\n  return 1\nend subroutine\n', '  call s5()', 'subroutine s5 cannot return a value'),
+    'sub returns two': ('subroutine s7()\n  return 1, 2\nend subroutine\n', '  call s7()', "only a function declared with a result list, as in '-> (int :: q, int :: r)', can return several values (at '\\n')"),
+    'function bare return': ('function f8() -> int\n  return\nend function\n', '  println(f8())', 'function f8 must return a int'),
+    'multi returns one': ('function f9() -> (real, real)\n  return 1.0\nend function\n', '  real :: a\n  real :: b\n  (a, b) = f9()', "f9 returns 2 results: write 'return a, b' (at '\\n')"),
+    'return proc param': ('function f10(function(real) -> real :: g) -> real\n  return g\nend function\n', '  println(1)', "'g' is a procedure parameter; call it, or pass it on as an argument"),
+    'assign proc param': ('function f11(function(real) -> real :: g) -> real\n  real :: y\n  y = g\n  return y\nend function\n', '  println(1)', "'g' is a procedure parameter; call it, or pass it on as an argument"),
+    'loop key wrong': ('', '  map[string, int] :: age\n  int :: n\n  int :: v\n  age["a"] = 1\n  do n, v in age\n    println(n)\n  end do', "loop variable 'n' takes the key of the map, but cannot assign string to int"),
+    'loop value wrong': ('', '  map[string, real] :: w\n  string :: k\n  int :: v\n  w["a"] = 1.5\n  do k, v in w\n    println(v)\n  end do', "loop variable 'v' takes the value of the map, but cannot assign real to int"),
+    'call a function': ('', '  call sq(1.0)', "'sq' is a function; use it in an expression"),
+    'call a record function': ('', '  circle :: c\n  call c.area()', "'area' is a function; use it in an expression"),
+    'subroutine in expression': ('', '  int :: x = 1\n  println(inc(x))', "'inc' is a subroutine; use 'call inc(...)'"),
+    'record subroutine in expression': ('', '  circle :: c\n  println(c.grow(2.0))', "'grow' is a subroutine; use 'call ...grow(...)'"),
+    'literal as inout': ('', '  call inc(@1)', 'this must be a variable or array element'),
+    'expression as out': ('', '  int :: x = 1\n  call setp(@x + 1)', 'this must be a variable or array element'),
+    'brackets on builtin': ('', '  println(sqrt[4.0])', "'sqrt' is not an array; call a function with parentheses: sqrt(...)"),
+    'brackets on function': ('', '  println(sq[2.0])', "'sq' is not an array; call a function with parentheses: sq(...)"),
+    'named arg to function': ('', '  println(sq(x = 2.0))', 'named arguments are only for building records'),
+    'named arg to builtin': ('', '  println(sqrt(x = 4.0))', 'named arguments are only for building records'),
+    'each of array function': ('', '  real[2] :: v = 1.0\n  println(pair(v))', 'pair returns an array or several results, so it cannot be applied to each element of an array'),
+    'each of set function': ('', '  println(members([1, 2]))', 'members returns an array or several results, so it cannot be applied to each element of an array'),
+    'each of multi function': ('', '  real[2] :: v = 1.0\n  real :: a\n  real :: b\n  (a, b) = both(v)', 'both returns an array or several results, so it cannot be applied to each element of an array'),
+    'case const array': ('', '  const int[2] :: a = 1\n  select case 2\n    case a\n      println(1)\n  end select', "case value 'a' is not a scalar const"),
+}
+
+ALLOWED_NAMES = {
+    'module var with @': ('', '  @count = 5\n  println(count)'),
+    'inout element with @': ('subroutine s3(inout int[] :: v)\n  @v[1] = 9\nend subroutine\n', '  int[2] :: a = 1\n  call s3(@a)\n  println(a)'),
+    'module allocatable with @': ('', '  @buf = [1, 2]\n  println(buf)'),
+    'local allocatable': ('', '  allocatable int[] :: a\n  a = [1, 2]\n  println(a)'),
+    'declared pi': ('', '  real :: pi = 3.0\n  pi = 4.0\n  println(pi)'),
+    'allocate ok': ('', '  allocatable int[] :: a\n  allocate a[3]\n  println(allocated(a), size(a))\n  deallocate a'),
+    'allocate module ok': ('', '  allocate @buf[2]\n  println(size(buf))'),
+    'sub bare return': ('subroutine s6()\n  println(1)\n  return\nend subroutine\n', '  call s6()\n  println(2)'),
+    'multi ok': ('', '  real :: a\n  real :: b\n  (a, b) = both(2.0)\n  println(a, b)'),
+    'pass and call proc': ('', '  println(apply(sq, 3.0))'),
+    'loop value widens': ('', '  map[string, int] :: age\n  string :: k\n  real :: v\n  age["a"] = 1\n  do k, v in age\n    println(k, v)\n  end do'),
+    'element as inout': ('', '  int[2] :: a = 1\n  call inc(@a[2])\n  println(a)'),
+    'each of scalar function': ('', '  real[3] :: v = [1.0, 2.0, 3.0]\n  println(sq(v))'),
+    'case const scalar': ('', '  const int :: a = 2\n  select case 2\n    case a\n      println(1)\n  end select'),
+}
+
+
+class NameMistakeTests(unittest.TestCase):
+    """A name used in a way the interpreter refuses when the line runs (an `@` mark that does not match what is assigned, a name
+    declared again, allocate of an array that is not allocatable, a return that does not fit the procedure, a procedure parameter
+    used as a value, a map's key or value that its loop variable cannot hold, a function called as a subroutine or the other way
+    round, brackets or named arguments on a function, a function of arrays applied to each element) is reported by `boreas check`
+    first, in the interpreter's words."""
+    def program(self, defs, body):
+        return NAME_DEFS + defs + "program t\n  use m: count, limit, buf, bump\n" + body + "\nend program t\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (defs, body, message) in NAME_MISTAKES.items():
+            with self.subTest(name):
+                source = self.program(defs, body)
+                self.assertIn(message, [e[2] for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, (defs, body) in ALLOWED_NAMES.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(defs, body))], [])
+                run_bor(self.program(defs, body))
+
+    def test_a_loop_over_an_empty_map_is_still_a_mistake_of_type(self):
+        source = self.program("", '  map[string, int] :: age\n  int :: n\n  int :: v\n  do n, v in age\n    println(n)\n  end do')
+        self.assertIn("loop variable 'n' takes the key of the map, but cannot assign string to int", [e[2] for e in check_errors(source)])
+
+
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
   return 1
 end function
