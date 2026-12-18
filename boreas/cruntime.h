@@ -2624,14 +2624,14 @@ static void rt_nested_free(int vk, void *p) {
 }
 /* the loop variable of `do key, value in m` where the values are arrays: its shape must be the value's, each time */
 static void rt_loop_int_value(rt_int_arr *dst, const rt_int_arr *v, const char *name, int line) {
-    if (dst->rank != v->rank || dst->shape[0] != v->shape[0]) {
+    if (dst->rank != v->rank || dst->shape[0] != v->shape[0] || (v->rank > 1 && dst->shape[1] != v->shape[1]) || (v->rank > 2 && dst->shape[2] != v->shape[2])) {
         char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);
         rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y);
     }
     if (v->n) memcpy(dst->data, v->data, (size_t)v->n * sizeof *v->data);
 }
 static void rt_loop_real_value(rt_real_arr *dst, const rt_real_arr *v, const char *name, int line) {
-    if (dst->rank != v->rank || dst->shape[0] != v->shape[0]) {
+    if (dst->rank != v->rank || dst->shape[0] != v->shape[0] || (v->rank > 1 && dst->shape[1] != v->shape[1]) || (v->rank > 2 && dst->shape[2] != v->shape[2])) {
         char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);
         rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y);
     }

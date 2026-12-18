@@ -67,7 +67,7 @@ MAX_RANK = 3
 COLLECTIONS = ("map", "set")
 KEYKINDS = {"int": 0, "string": 1}                          # the keys a compiled map or set can have, and the number the runtime knows each by
 VALKINDS = {"int": 0, "real": 1, "string": 2, "logical": 3}  # the values a compiled map can have
-NESTED = {"set[string]": 4, "set[int]": 4, "int[]": 5, "real[]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
+NESTED = {"set[string]": 4, "set[int]": 4, "int[]": 5, "real[]": 6, "int[,]": 5, "real[,]": 6, "int[,,]": 5, "real[,,]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
 VALKINDS.update(NESTED)
 CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
@@ -1129,6 +1129,7 @@ class Compiler:
         self.locals_of_body |= {d.name for d in statements_in(body) if isinstance(d, Decl)}
         self.opt_ok = set()                                    # the nodes that may be an optional value (what is done with it is handled)
         self.coll_ok_nodes = set()                             # the nodes that may be a map or set (what is done with it is handled)
+        self.nested_gets = set()                               # get(m, k) of a map of sets or arrays, as the left of ?? (a copy of either)
         self.vtypes = {}                                       # the type of each parameter and declared variable (None: not handled)
         if f is not None:
             for typ, pname, _ in f.params:
@@ -1242,6 +1243,9 @@ class Compiler:
                 self.opt_ok.update(id(a) for a in s.args)
                 for a in s.args:
                     self.opt_literal(a, "print")                  # println([k, 1]): an absent item shows as null
+                    if isinstance(a, CollLit) and self.lit_coll_type(a, True) is not None:     # println({"a": 1}): built as written
+                        self.types[id(a)] = self.lit_coll_type(a, True)
+                        self.check_coll_value(a, self.types[id(a)], s)
                 self.coll_ok_nodes.update(id(a) for a in s.args if self.types.get(id(a)) is not None and self.types[id(a)].kind in COLLECTIONS)
             elif kind is DoEach:
                 self.check_doeach(s)
@@ -2147,6 +2151,8 @@ class Compiler:
         want = vt.args[1]
         if want in ("int", "real", "logical", "string"):
             return vt, "value"
+        if want.startswith("set["):
+            return vt, "set"
         return (vt, "array") if want in ("int[]", "real[]") else None
 
     def check_entry_arg(self, a, typ, intent, s):
@@ -2159,6 +2165,12 @@ class Compiler:
         vt, how = info
         pt = self.param_type(typ)
         want = vt.args[1]
+        if how == "set":                                    # @g["b"] for an out set: it starts empty and is stored after the call
+            nt = self.nested_type(want)
+            if intent != "out" or pt is None or pt.kind != "set" or pt.args != nt.args or pt.optional or pt.rank != 0:
+                self.refuse(f"an entry of a map passed as {intent} to a parameter of another type", s)
+            self.key_ok(vt, a.args[0], s, self.named(vt, a))
+            return
         base = want[:-2] if how != "value" else want
         if pt is None or pt.kind != base or pt.rank != (1 if how in ("array", "section") else 0) or pt.optional:
             self.refuse(f"an entry of a map passed as {intent} to a parameter of another type", s)
@@ -2241,7 +2253,7 @@ class Compiler:
         ids = set()
         for a, intent in group:
             info = self.entry_arg(a) if intent in ("out", "inout") else None
-            if info is None or info[1] == "section":
+            if info is None or info[1] == "section" or (info[1] == "set" and intent != "out"):    # (an inout set works in place: no key to compare)
                 return False
             ids.add(self.map_id(a))
         return len(ids) == 1 and None not in ids
@@ -2331,6 +2343,14 @@ class Compiler:
         t = self.param_type(self.fn(e.name).ret)
         return t is not None and t.kind in COLLECTIONS
 
+    def nested_get(self, e):
+        """Is `e` get(m, k) of a map variable whose values are sets or arrays?"""
+        if not (isinstance(e, Apply) and not e.bracket and e.name == "get" and self.fn("get") is None and "get" not in self.vtypes
+                and len(e.args) == 2 and not any(isinstance(a, NamedArg) for a in e.args) and self.is_coll_var(e.args[0])):
+            return False
+        ct = self.coll_type(e.args[0])
+        return ct is not None and ct.kind == "map" and ct.args[1] in NESTED
+
     def coll_type(self, e):
         if self.is_coll_result(e):
             return self.param_type(self.fn(e.name).ret)
@@ -2341,7 +2361,7 @@ class Compiler:
     @staticmethod
     def nested_type(vs):
         """The Type of what a map's entries are when they are sets or arrays (`set[string]`, `int[]`)."""
-        return Type("set", 0, False, "", (vs[4:-1],)) if vs.startswith("set[") else Type(vs[:-2], 1)
+        return Type("set", 0, False, "", (vs[4:-1],)) if vs.startswith("set[") else Type(vs[:vs.index("[")], vs.count(",") + 1)
 
     def entry_map(self, e, chained=False):
         """For `g[key]` or `r.m[key]` (with `[i]` after it, if `chained`) where the map's entries are sets or arrays: the map's
@@ -2410,7 +2430,8 @@ class Compiler:
             nt = self.nested_type(want)
             if nt.kind == "set":
                 self.check_coll_value(node, nt, where)
-            elif vt is None or vt.kind != nt.kind or vt.rank != 1 or vt.optional:
+            elif vt is None or vt.rank != nt.rank or vt.optional or not (
+                    vt.kind == nt.kind or (nt.kind == "real" and vt.kind in ("int", "int32"))):
                 self.refuse(f"a value that is not what the map holds ({want})", where)
             return
         ok = vt is not None and vt.rank == 0 and not vt.optional and (
@@ -2421,8 +2442,6 @@ class Compiler:
     def check_coll_value(self, e, target, where):
         """`e` stored in, compared with or passed as a collection of type `target`: a variable of exactly that type, or a literal."""
         if isinstance(e, CollLit):
-            if target.kind == "map" and target.args[1] in NESTED:
-                self.refuse("a map literal whose values are sets or arrays", where)
             self.coll_ok_nodes.add(id(e))
             if (e.kind == "map" and target.kind == "set") or (e.kind == "set" and target.kind == "map"):
                 self.refuse(f"a {e.kind} literal where a {target.kind} is needed", where)
@@ -2458,15 +2477,16 @@ class Compiler:
     def check_entry_element(self, e):
         """`m["a"][i]`: one element of an array that lives in a map (a single whole-number subscript, no ranges)."""
         em = self.entry_map(e, True)
-        if em is None or not em.args[1].endswith("[]") or em.args[1].endswith(",]") or len(e.chain) != 1 \
-                or isinstance(e.chain[0], NamedArg):
+        rank = self.nested_type(em.args[1]).rank if em is not None and em.args[1] in NESTED and not em.args[1].startswith("set[") else 0
+        if not rank or len(e.chain) != rank or any(isinstance(x, NamedArg) for x in e.chain) \
+                or (rank > 1 and any(isinstance(x, Slice) for x in e.chain)):
             stop = self.chain_error(e)
             if stop is None:
                 self.refuse("a chained subscript", e)
             self.chain_errors[id(e)] = stop
             return
-        sub = e.chain[0]
-        for x in ([sub.lo, sub.hi, sub.step] if isinstance(sub, Slice) else [sub]):    # `m["a"][2:3]`: a section of the entry
+        parts = [x for sub in e.chain for x in ([sub.lo, sub.hi, sub.step] if isinstance(sub, Slice) else [sub])]
+        for x in parts:                                                            # `m["a"][2:3]`: a section of the entry
             it = self.types.get(id(x)) if x is not None else None
             if x is not None and (it is None or it.rank != 0 or it.kind not in ("int", "int32")):
                 self.refuse("an array subscript that is not a whole number", e)
@@ -2475,12 +2495,13 @@ class Compiler:
     def check_field_entry_element(self, e, where):
         """`r.m["a"][i]`: one element of an array that lives in a map field (no ranges)."""
         em = self.entry_map(e, True)
-        if not em.args[1].endswith("[]") or em.args[1].endswith(",]") or len(e.chain) != 1 \
-                or isinstance(e.chain[0], (NamedArg, Slice)):
+        rank = self.nested_type(em.args[1]).rank if em.args[1] in NESTED and not em.args[1].startswith("set[") else 0
+        if not rank or len(e.chain) != rank or any(isinstance(x, (NamedArg, Slice)) for x in e.chain):
             self.refuse("a chained subscript of a map field", where)
-        it = self.types.get(id(e.chain[0]))
-        if it is None or it.rank != 0 or it.kind not in ("int", "int32"):
-            self.refuse("an array subscript that is not a whole number", where)
+        for x in e.chain:
+            it = self.types.get(id(x))
+            if it is None or it.rank != 0 or it.kind not in ("int", "int32"):
+                self.refuse("an array subscript that is not a whole number", where)
         self.key_ok(em, e.args[0], where, self.named(em, e))
 
     def chain_error(self, e):
@@ -2552,6 +2573,10 @@ class Compiler:
                 nested = self.nested_type(ct.args[1])
             self.coll_ok_nodes.add(id(src))
             kinds_ = [ct.args[0]] + ([ct.args[1]] if ct.kind == "map" else [])
+        elif isinstance(src, CollLit) and self.lit_coll_type(src, True) is not None:   # do k in {"u", "v"}: the literal is built first
+            st = self.types[id(src)] = self.lit_coll_type(src, True)
+            self.check_coll_value(src, st, s)
+            kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
         elif st is not None and st.rank >= 1 and st.kind in ("int", "int32", "real", "real32", "logical", "string"):
             kinds_ = [st.kind]
         else:
@@ -2596,9 +2621,9 @@ class Compiler:
             if any(changed):
                 self.refuse(f"a change inside a set or array of '{src.name}' in a loop over it", n)
 
-    def lit_coll_type(self, e):
+    def lit_coll_type(self, e, strict=False):
         """The map or set type a literal `{...}` on its own is built as (its keys of one kind, a map's values of one kind
-        or whole numbers and reals), or None."""
+        or whole numbers and reals, not when `strict`: printed or walked, they would show as written), or None."""
         from .types import parse
         def key(x):
             t = self.types.get(id(x))
@@ -2614,7 +2639,7 @@ class Compiler:
             if t is None or t.rank != 0 or t.optional or t.kind not in ("int", "int32", "real", "logical", "string"):
                 return None
             vals.add("int" if t.kind == "int32" else t.kind)
-        val = vals.pop() if len(vals) == 1 else "real" if vals == {"int", "real"} else None
+        val = vals.pop() if len(vals) == 1 else "real" if vals == {"int", "real"} and not strict else None
         return None if val is None else parse(MapType(keys.pop(), val))
 
     def check_coll_builtin(self, e):
@@ -2634,7 +2659,7 @@ class Compiler:
         self.coll_ok_nodes.add(id(e.args[0]))
         if name in ("get", "values") and ct.kind != "map":
             self.refuse(f"{name}() of a set", e)
-        if name in ("get", "values") and ct.args[1] in NESTED:
+        if name in ("get", "values") and ct.args[1] in NESTED and id(e) not in self.nested_gets:
             self.refuse(f"{name}() of a map whose values are sets or arrays", e)
         if name in ("has", "get"):
             self.key_ok(ct, e.args[1], e, f"a {ct.kind}" if name == "has" else "the map")
@@ -2734,6 +2759,18 @@ class Compiler:
         if kind is CollLit:                              # a literal is checked where it is stored, compared or passed
             if id(e) not in self.coll_ok_nodes:
                 self.refuse("a map or set literal where its type is not known", e)
+            return
+        if kind is Binary and e.op == "??" and self.nested_get(e.left):     # get(g, "a") ?? s: the entry, or the fallback, copied
+            ct = self.coll_type(e.left.args[0])
+            nt = self.nested_type(ct.args[1])
+            if nt.kind == "set":
+                self.check_coll_value(e.right, nt, e)
+            else:
+                rt = self.types.get(id(e.right))
+                if rt is None or rt.kind != nt.kind or rt.rank != nt.rank or rt.optional:
+                    self.refuse(f"a fallback of ?? that is not what the map holds ({ct.args[1]})", e)
+            self.nested_gets.add(id(e.left))
+            self.opt_ok.add(id(e.left))
             return
         if kind is Binary:                               # two maps or sets compared (either side may be a literal)
             lt, rt = self.types.get(id(e.left)), self.types.get(id(e.right))
@@ -2910,6 +2947,8 @@ class Compiler:
                 if any(isinstance(a, NamedArg) for a in e.args):
                     self.refuse(f"a named argument of {e.name}()", e)
                 self.check_builtin(e)
+        if id(e) in self.nested_gets:                     # get(g, k) ?? s: a set or array that may be absent, used there alone
+            return
         t = self.types.get(id(e))
         if t is not None and t.kind in COLLECTIONS and id(e) not in self.coll_ok_nodes:
             self.refuse("a map or set used in an expression", e)
@@ -3674,6 +3713,8 @@ class Compiler:
     def coalesce(self, e):
         """`a ?? b`: `a` when it has a value, else `b` (which is only worked out then)."""
         rt, line = self.types[id(e)], self.line
+        if id(e.left) in self.nested_gets:
+            return self.nested_coalesce(e)
         lv = self.value(e.left)
         if not lv.t.optional:                                  # a plain value is never absent
             return lv
@@ -3699,6 +3740,34 @@ class Compiler:
         self.depth -= 1
         self.emit("}")
         return V(rt, res)
+
+    def nested_coalesce(self, e):
+        """get(g, k) ?? s of a map of sets or arrays: a copy of the entry when the key is there, else of `s` (only then worked out)."""
+        line, g = self.line, e.left
+        ct, m, _ = self.coll_ref(g.args[0])
+        nt = self.nested_type(ct.args[1])
+        key = self.key_cell(self.value(g.args[1]), ct)
+        ent = self.tmp("rt_entry *", f"rt_map_get(&{m}, {key})")
+        if nt.kind == "set":
+            res = self.tmp("rt_map", "{0}")
+            self.temps.append(("map", res))
+            copy = lambda src: f"rt_map_copy(&{res}, (const rt_map *)({src}), {line});"
+        else:
+            res = self.tmp_array(nt.kind, nt.rank)
+            copy = lambda src: (f"{{ const rt_{nt.kind}_arr *s_ = (const rt_{nt.kind}_arr *)({src}); rt_like_{nt.kind}(&{res}, s_->shape, s_->rank, {line}); "
+                                f"if (s_->n) memcpy({res}.data, s_->data, (size_t)s_->n * sizeof *s_->data); }}")
+        self.emit(f"if ({ent}) {copy(f'{ent}->val.p')}")
+        self.emit("else {")
+        self.depth += 1
+        saved, self.temps = self.temps, []
+        src = self.coll_value(e.right, nt) if nt.kind == "set" else self.value(e.right).atom
+        self.emit(copy(f"&{src}"))
+        for k, name in self.temps:
+            self.emit(f"rt_free_{k}(&{name});")
+        self.temps = saved
+        self.depth -= 1
+        self.emit("}")
+        return V(nt, res)
 
     def binary_values(self, op, lv, rv, flags, line):
         compare = op in ("==", "/=", "<", "<=", ">", ">=")
@@ -4070,6 +4139,20 @@ class Compiler:
                     out.append(self.vars[a.name][1])
                 else:
                     out.append(f"(({pt.name}){{&{self.cnames[id(src)]}, {c_string(src.name)}}})")
+                continue
+            info = self.entry_infos.get(id(a)) if intent == "out" else None
+            if info is not None and info[1] == "set":         # @g["b"] as an out set: a new one, put in the map after the call
+                vt = info[0]
+                _, m, _ = self.map_of(a)
+                self.n += 1
+                kn = f"ek{self.n}"
+                self.emit(f"rt_cell {kn} = {self.key_cell(self.value(a.args[0]), vt)};")
+                res = self.tmp("rt_map", "{0}")
+                self.temps.append(("map", res))
+                self.emit(f"{res}.kk = {KEYKINDS[pt.args[0]]}; {res}.vk = -1;")
+                self.after_call.append(f"rt_map_put(&{m}, {kn}, rt_vp(&{res}), {self.line});")
+                entries.append((a, n, vt, kn, intent))
+                out.append("&" + res)
                 continue
             if pt.kind in COLLECTIONS:                       # passed by address (an `in` literal is built first)
                 out.append("&" + (self.coll_value(a, pt) if intent == "in" else self.coll_ref(a)[1]))
@@ -5636,7 +5719,7 @@ class Compiler:
                 self.emit(f"rt_map_put(&{seen}, {kc}, rt_ki(0), {line});")
         if target.kind == "map":
             for kc, x in zip(cells, e.values):
-                self.emit(f"rt_map_put(&{name}, {kc}, {self.val_cell(self.value(x), target)}, {line});")
+                self.emit(f"rt_map_put(&{name}, {kc}, {self.store_cell(x, target)}, {line});")
         return name
 
     def coll_ref(self, e):
@@ -5689,9 +5772,17 @@ class Compiler:
         """`m["a"][i]` of an array in a map: the element (the key is looked up first, then the subscript checked)."""
         arr = self.map_read(e)
         self.element_entry = self.last_entry               # (the subscript may read another map)
-        i = self.tmp("int64_t", self.scalar(e.chain[0], "int"))
-        self.emit(f"rt_check_index({i}, {arr.atom}.shape[0], 1, 1, {self.line});")
-        return arr, i
+        rank, idx = arr.t.rank, []
+        for d, x in enumerate(e.chain):                   # each subscript checked as soon as it is worked out
+            i = self.tmp("int64_t", self.scalar(x, "int"))
+            self.emit(f"rt_check_index({i}, {arr.atom}.shape[{d}], {d + 1}, {rank}, {self.line});")
+            idx.append(i)
+        if rank == 1:
+            return arr, idx[0]
+        off = f"({idx[-1]} - 1)"
+        for d in range(rank - 2, -1, -1):
+            off = f"(({idx[d]} - 1) + {arr.atom}.shape[{d}] * {off})"
+        return arr, self.tmp("int64_t", f"{off} + 1")
 
     def store_cell(self, node, ct):
         """The value `node`, to be stored in the map `ct`, as the runtime's cell (a set or array: a pointer to the source, which the
@@ -5702,8 +5793,10 @@ class Compiler:
             if nt.kind == "set":
                 return f"rt_vp(&{self.coll_value(node, nt)})"
             v = self.value(node)
-            if getattr(v, "src", None) not in (None, nt.kind):
-                raise NotCompiled("an array stored as another kind", self.line)
+            if (v.src or v.t.kind) != nt.kind:                 # whole numbers stored in an array of reals: converted first
+                res, k = self.array_like(v, nt.kind), self.loop_var()
+                self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {self.cast(f'{v.atom}.data[{k}]', v.src or v.t.kind, nt.kind)};")
+                return f"rt_vp(&{res})"
             return f"rt_vp(&{v.atom})"
         return self.val_cell(self.value(node), ct)
 
@@ -5747,7 +5840,7 @@ class Compiler:
         line, src = self.line, s.source
         t = self.types[id(src)]
         sn = self.snaps[id(s)]
-        v = self.value(src)
+        v = V(t, self.coll_value(src, t)) if isinstance(src, CollLit) else self.value(src)
         if t.kind in COLLECTIONS:
             self.emit(f"rt_snap_take(&{sn}, &{v.atom}, {line});")
             parts = [("k", t.args[0])] + ([("v", t.args[1])] if t.kind == "map" else [])
@@ -6543,7 +6636,7 @@ class Compiler:
                     items.append((xt, self.tmp(cscalar(v.t), v.atom) if xt.optional or kind != "string" else v.atom))
                 parts.append(("optlit", kind, items))
                 continue
-            v = self.value(a)
+            v = V(self.types[id(a)], self.coll_value(a, self.types[id(a)])) if isinstance(a, CollLit) else self.value(a)
             if v.t.optional:
                 parts.append(("rec:" + skind(v.t), 0, v.atom))                    # w_opt__int ... print the value, or null
             elif v.t.kind == "null":
