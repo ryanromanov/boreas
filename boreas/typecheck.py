@@ -11,7 +11,7 @@ import json
 import os
 import re
 from . import types as T
-from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
+from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Deallocate, Decl, ResultList, ReturnMany, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
                      CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
 from .tree import STATEMENTS, children, statements_in, walk
@@ -374,6 +374,24 @@ class Checker:
                 declared.setdefault(node.name, set()).add(node.const)
         for name, consts in declared.items():            # (a name declared both ways, in different blocks, is left alone)
             self.fixed[name] = "const" if consts == {True} else None
+        # what the interpreter's slot of each name says: its intent ("out", "inout", "module", "const", or None for a local)
+        # and whether it is an allocatable array (None: not sure)
+        self.intent = {name: (slot[3] if len(slot) > 3 else None) for name, slot in scope.consts.items()}
+        self.alloc = {name: len(slot) > 4 for name, slot in scope.consts.items()}
+        self.outer = set(scope.consts)                    # names already there when the body starts
+        for typ, name, intent in params:
+            self.intent[name], self.alloc[name] = intent, None
+            self.outer.add(name)
+        allocs = {}
+        for node in walk(body):
+            if isinstance(node, Decl):
+                allocs.setdefault(node.name, set()).add(bool(node.allocatable))
+                self.intent.setdefault(node.name, None)
+        for name, kinds in allocs.items():
+            if name not in self.outer:
+                self.alloc[name] = (True in kinds) if len(kinds) == 1 else None
+        if "pi" not in env and "pi" not in declared:      # the constant every program has, until it declares its own
+            self.fixed["pi"] = self.intent["pi"] = "const"
         for node in walk(body):
             if isinstance(node, Decl):
                 env[node.name] = self.decl_type(node, scope)
@@ -703,6 +721,27 @@ class Checker:
                 if at.known and at.rank == 0 and not at.optional and at.kind in ("real", "real32", "complex", "string", "logical"):
                     self.error(f"the index of '{name}' must be an integer", e, len(name))
             return self.index_type(t, arg_nodes)
+        if name == "allocated" and name not in env and name not in scope.funcs and len(e.args) == 1 \
+                and isinstance(e.args[0], Var) and self.alloc.get(e.args[0].name) is False:
+            self.error(f"'{e.args[0].name}' is not an allocatable array", e, len(name))
+            return LOGICAL
+        if e.bracket and name not in env and (name in scope.funcs or name in scope.records or name in ELEMENTAL_OR_BUILTIN()):
+            self.error(f"'{name}' is not an array; call a function with parentheses: {name}(...)", e, len(name))
+            return UNKNOWN
+        if name not in scope.records and any(isinstance(a, NamedArg) for a in e.args):
+            self.error("named arguments are only for building records", e, len(name))
+            return UNKNOWN
+        if name in scope.funcs and scope.funcs[name].is_sub:
+            self.error(f"'{name}' is a subroutine; use 'call {name}(...)'", e, len(name))
+            return UNKNOWN
+        if name in scope.funcs:
+            f = scope.funcs[name]
+            ret = f.ret
+            if (isinstance(ret, (ResultList, MapType, SetType)) or (isinstance(ret, str) and ret.endswith("]"))) \
+                    and any(isinstance(typ, str) and typ in SCALAR_TYPES() and a.known and a.rank > 0
+                            for (typ, _, _), a in zip(f.params, args)):
+                self.error(f"{name} returns an array or several results, so it cannot be applied to each element of an array", e, len(name))
+                return UNKNOWN
         if name in scope.records:
             if not e.bracket:
                 self.construct_problem(scope.records[name], e)
@@ -911,7 +950,8 @@ class Checker:
                     if x is None:
                         continue
                     if isinstance(x, Var):
-                        if x.name in self.fixed and self.fixed[x.name] != "const":
+                        xt = self.type_of_node(x)
+                        if x.name in self.fixed and (self.fixed[x.name] != "const" or (xt.known and xt.rank > 0)):
                             return self.error(f"case value '{x.name}' is not a scalar const", node)
                         return
                     v = literal_value(x)
@@ -1150,6 +1190,9 @@ class Checker:
         if e.args is not None and not e.bracket:                       # a record's function: x.area(...)
             owner = (self.record_def(bt.name) if bt.kind == "record" else scope.interfaces.get(bt.name))
             f = owner.functions.get(e.field) if owner is not None else None
+            if f is not None and f.is_sub and bt.kind == "record" and not bt.optional:
+                self.error(f"'{e.field}' is a subroutine; use 'call ...{e.field}(...)'", e)
+                return UNKNOWN
             if f is None or f.ret is None or hasattr(f.ret, "types"):
                 return UNKNOWN
             ret = parse(f.ret, self.interp.scopes.get(id(f), scope))
@@ -1431,6 +1474,59 @@ class Checker:
 
     def check_statement(self, s, env):
         self.check_fixed_writes(s)
+        if isinstance(s, Assign):
+            root, name = root_name(s.target), self.write_name(s.target)
+            whole = isinstance(s.target, Var)
+            if name and root in self.intent and not (whole and self.alloc.get(root) is not False) \
+                    and not self.fixed.get(root):                     # (a constant or an `in` parameter has its own message)
+                if (self.intent[root] in ("out", "inout", "module")) != s.update:
+                    self.error(f"'@' must be used exactly when assigning to an out or inout parameter or a module variable ('{name}')", s)
+        if isinstance(s, Decl) and s.name in self.outer:
+            self.error(f"'{s.name}' already declared", s)
+        if isinstance(s, (Allocate, Deallocate)) and self.alloc.get(s.name) is False:
+            self.error(f"'{s.name}' is not an allocatable array", s)
+        if isinstance(s, Return) and self.func is not None:
+            ret = self.func.ret
+            if self.func.is_sub and s.value is not None:
+                self.error(f"subroutine {self.func.name} cannot return a value", s)
+            elif isinstance(ret, ResultList):
+                self.error(f"function {self.func.name} must return {len(ret.types)} values: return a, b", s)
+            elif isinstance(ret, str) and s.value is None and not self.func.is_sub:
+                self.error(f"function {self.func.name} must return a {ret}", s)
+            if isinstance(s.value, Var) and s.value.name in self.procs:
+                self.error(f"'{s.value.name}' is a procedure parameter; call it, or pass it on as an argument", s)
+        if isinstance(s, ReturnMany) and self.func is not None and self.func.is_sub:
+            self.error(f"subroutine {self.func.name} cannot return a value", s)
+        if isinstance(s, (Assign, Decl)):
+            v = s.value if isinstance(s, Assign) else s.init
+            if isinstance(v, Var) and v.name in self.procs:
+                self.error(f"'{v.name}' is a procedure parameter; call it, or pass it on as an argument", s)
+        if isinstance(s, DoEach) and len(s.vars) == 2:
+            t = self.types.get(id(s.source))
+            if t is not None and self.plain(t) and t.kind == "map" and len(t.args) == 2:
+                for v, part, kind in zip(s.vars, ("key", "value"), t.args):
+                    if kind in ("int", "string", "real", "logical") and v in env:
+                        problem = self.assign_problem(env[v], Type(kind))
+                        if problem:
+                            self.error(f"loop variable '{v}' takes the {part} of the map, but {problem}", s)
+                            break
+        if isinstance(s, Call) and s.receiver is None and s.name in self.scope.funcs and s.name not in env \
+                and not self.scope.funcs[s.name].is_sub:
+            self.error(f"'{s.name}' is a function; use it in an expression", s)
+        if isinstance(s, Call) and s.receiver is not None:
+            rt = self.types.get(id(s.receiver))
+            if rt is not None and self.plain(rt) and rt.kind == "record":
+                rdef = self.record_def(rt.name)
+                f = rdef.functions.get(s.name) if rdef is not None else None
+                if f is not None and not f.is_sub:
+                    self.error(f"'{s.name}' is a function; use it in an expression", s)
+        if isinstance(s, Call) and s.receiver is None and s.name in self.scope.funcs and s.name not in env and s.marks:
+            f = self.scope.funcs[s.name]
+            if f.is_sub and len(f.params) == len(s.args):
+                for (typ, pname, intent), a in zip(f.params, s.args):
+                    if intent in ("out", "inout") and not isinstance(a, (Var, Apply, FieldAccess, NamedArg)):
+                        self.error("this must be a variable or array element", s)
+                        break
         if isinstance(s, Stop) and s.code is not None:
             t = self.type_of_node(s.code)
             if t.known and t.rank == 0 and not t.optional and t.kind not in T.INTEGERS:
@@ -1594,6 +1690,17 @@ class Checker:
                 problem = self.assign_problem(ptype, atype) or self.conform_problem(ptype, atype)
                 if problem:
                     self.error(f"argument '{pname}': {problem}", node)
+
+
+def ELEMENTAL_OR_BUILTIN():
+    from .interp import BUILTINS, ELEMENTAL
+    return set(BUILTINS) | set(ELEMENTAL)
+
+
+def SCALAR_TYPES():
+    """The parameter types the interpreter's `takes_scalar` accepts: one number, string or logical."""
+    from .interp import TYPES
+    return set(TYPES) - {"file"}
 
 
 def typ_base(typ):
