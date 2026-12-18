@@ -11,7 +11,7 @@ import json
 import os
 import re
 from . import types as T
-from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType,
+from .parser import (Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Decl, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
                      CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
 from .tree import STATEMENTS, children, statements_in, walk
@@ -479,6 +479,13 @@ class Checker:
             inner = dict(env)
             inner[e.var] = INT
             self.expr([e.lo, e.hi, e.step], env)
+            for what, x in (("start", e.lo), ("end", e.hi), ("step", e.step)):     # (all three are worked out first)
+                t = self.type_of_node(x) if x is not None else INT
+                if not (t.known and t.rank == 0 and not t.optional):
+                    break
+                if t.kind not in T.INTEGERS:
+                    self.error(f"the {what} of a generator must be an integer, got {t.kind}", e)
+                    break
             ts = self.expr(e.body, inner)
             if len(ts) == 1:
                 return ts[0]
@@ -685,10 +692,14 @@ class Checker:
                 return UNKNOWN
             if t.rank > 0 and e.bracket:
                 for a in arg_nodes:
-                    at = self.type_of_node(a)
-                    if not isinstance(a, Slice) and at.known and at.rank == 0 and at.kind in ("real", "real32", "complex",
-                                                                                              "string", "logical"):
-                        self.error("array index must be integer", e, len(name))
+                    for x in ((a.step, a.lo, a.hi) if isinstance(a, Slice) else (a,)):      # (a section's step, then its ends)
+                        at = self.type_of_node(x) if x is not None else INT
+                        if at.known and at.rank == 0 and at.kind in ("real", "real32", "complex", "string", "logical"):
+                            self.error("array index must be integer", e, len(name))
+            if t.kind == "string" and t.rank == 0 and e.bracket and len(arg_nodes) == 1 and not isinstance(arg_nodes[0], Slice):
+                at = self.type_of_node(arg_nodes[0])
+                if at.known and at.rank == 0 and not at.optional and at.kind in ("real", "real32", "complex", "string", "logical"):
+                    self.error(f"the index of '{name}' must be an integer", e, len(name))
             return self.index_type(t, arg_nodes)
         if name in scope.records:
             return Type("record", 0, False, name)
@@ -926,10 +937,110 @@ class Checker:
                 and args[0].kind in ("int", "real", "logical", "string") and not args[0].optional:
             problem = f"{name}() needs an array, got {args[0].kind}"
         if problem is None:
+            problem = self.argument_problem(name, arg_nodes, args)
+        if problem is None:
             problem = self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
                 or self.collection_builtin(name, args)
         if problem:
             self.error(problem, e, len(name))
+
+    BIT_ARGS = {"iand": 2, "ior": 2, "ieor": 2, "bitnot": 1, "ishft": 2, "ibset": 2, "ibclr": 2, "ibits": 3,
+                "popcnt": None, "leadz": None, "trailz": None, "bit_size": None}      # (None: Python counts them)
+    DIM_AT = {"findloc": 2, "maxloc": 1, "minloc": 1, "ubound": 1, "lbound": 1, "cshift": 2}     # where `dim` is, from 0
+    BACK_AT = {"findloc": 3, "maxloc": 2, "minloc": 2}
+
+    def argument_problem(self, name, arg_nodes, args):
+        """What is wrong with the arguments of a built-in, when their types (or, for a number written out, its value) settle it,
+        in the interpreter's words and in the order it looks at them; None when nothing is certain."""
+        def plain(t):
+            return t.known and t.rank == 0 and not t.optional
+        def whole(t):
+            return t.kind in T.INTEGERS
+        def shown(node):                 # how the interpreter describes a value written out, or None
+            if isinstance(node, ArrayLit) and node.items and all(not isinstance(i, Gen) and self.type_of_node(i).known
+                                                                 and self.type_of_node(i).rank == 0 for i in node.items):
+                return f"an array of shape ({len(node.items)})"
+            v = literal_value(node)
+            return None if v is NOT_LITERAL else show_value(v)
+        def count_problem(i, what):       # fixed(x, -1), left(x, [1, 2]): a whole number of 0 or more
+            if len(arg_nodes) <= i:
+                return None
+            v, text = literal_value(arg_nodes[i]), shown(arg_nodes[i])
+            if text is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 0):
+                return None
+            return f"{name}(): {what} must be a whole number of 0 or more, got {text}"
+        n = len(args)
+        if name == "text" and n != 1:
+            return "text(): needs one value"
+        if name == "hypot" and n == 0:
+            return "hypot() cannot be used with no arguments"
+        if name in self.BIT_ARGS:
+            want = self.BIT_ARGS[name]
+            if want is not None and n != want:
+                return f"{name}(): takes {want} argument{'s' if want != 1 else ''}, got {n}"
+            for t in args:                # each one a whole number, in order (an array: each element)
+                if not t.known or t.optional:
+                    return None
+                if t.kind in ("real", "real32", "complex"):
+                    return f"{name}(): needs whole numbers, got {t.kind}"
+            return None
+        if name in ("bessel_jn", "bessel_yn") and n == 2 and plain(args[0]) and args[0].kind in ("real", "real32", "complex"):
+            return f"{name}(): takes a whole-number order and a real number"
+        if name == "achar" and n == 1 and isinstance(arg_nodes[0], ArrayLit) and shown(arg_nodes[0]):
+            return f"achar(): needs a character code from 0 to 1114111, got {shown(arg_nodes[0])}"
+        if name in ("scientific", "general") and n == 4 and isinstance(arg_nodes[3], Str) and arg_nodes[3].value != "fortran":
+            return f'{name}(): {name}: the style must be "fortran" (or left off), got "{arg_nodes[3].value}"'
+        if name == "fixed" and n >= 2 and plain(args[0]) and args[0].kind in T.INTEGERS + ("real", "real32"):
+            return count_problem(1, "the number of decimals")
+        if name in ("left", "right") and n >= 2:
+            return count_problem(1, "the width")
+        if name == "fields" and n == 2 and plain(args[0]) and args[0].kind == "string" and plain(args[1]) and args[1].kind != "string":
+            return f"fields(): needs the extra separators as a string, got {args[1].kind}"
+        if name == "join" and n == 2 and args[0].known and args[0].rank >= 1:
+            if args[0].rank != 1:
+                return f"join() needs a rank-1 array, got rank {args[0].rank}"
+            if args[0].kind in ("int", "real", "logical"):
+                return "join(): needs an array of strings"
+            return None
+        if name in ("maxval", "minval") and n == 1 and args[0].known and args[0].rank >= 1 and args[0].kind == "complex":
+            return f"{name}() cannot be used with array"
+        if not args or not args[0].known or args[0].rank < 1:
+            return None
+        rank = args[0].rank
+        if name == "cshift":
+            if rank not in (1, 2):
+                return f"cshift() needs a rank-1 or 2 array, got rank {rank}"
+            if n >= 2 and plain(args[1]) and not whole(args[1]):
+                return f"cshift(): the shift must be an integer, got {args[1].kind}"
+            if n >= 2 and not (plain(args[1]) and whole(args[1])):
+                return None
+        if name == "pack" and n == 2 and args[1].known and not args[1].optional:
+            m = args[1]
+            if m.rank == 0 and m.kind in ("int", "real", "string"):
+                return f"pack() needs an array, got {m.kind}"
+            if m.rank >= 1 and m.kind in ("int", "real", "string"):
+                return f"pack() needs an array of logicals, got {m.kind}s"
+            return None
+        if name == "findloc" and n >= 2:
+            if args[1].known and args[1].rank >= 1:
+                return "findloc(): the value to look for must be a single value"
+            if not plain(args[1]):
+                return None
+        at = self.BACK_AT.get(name)
+        if at is not None and n > at:
+            if plain(args[at]) and args[at].kind != "logical":
+                return f"{name}(): back must be true or false, got {args[at].kind}"
+            if not plain(args[at]):
+                return None
+        if name in ("maxloc", "minloc") and args[0].kind in ("logical", "complex"):
+            return None                     # (the kind of the elements is looked at first: see element_kind_problem)
+        at = self.DIM_AT.get(name)
+        if at is not None and n > at:
+            v = literal_value(arg_nodes[at])
+            if isinstance(v, int) and not isinstance(v, bool) and not 1 <= v <= rank \
+                    and not (v == 0 and name in self.BACK_AT):        # (findloc, maxloc, minloc: 0 is the whole array)
+                return f"{name}(): dimension must be 1..{rank}"
+        return None
 
     ARRAY_FIRST = ("size", "shape", "flatten", "count", "cshift", "maxloc", "minloc", "findloc", "norm2", "pack", "sum",
                    "product", "maxval", "minval", "matmul", "transpose", "dot_product", "any", "all", "ubound", "lbound",
@@ -1095,6 +1206,9 @@ class Checker:
                 if t.kind in ("string", "logical", "file"):
                     self.error(f"operator '{op}' needs numbers, got {t.kind}")
                     return
+            if op[-1] == "%" and all(t.known and t.rank == 0 and not t.optional and t.is_number for t in (lt, rt)) \
+                    and not (lt.kind in T.INTEGERS and rt.kind in T.INTEGERS):
+                self.error(f"operator '{op}' works on integers, got {lt.kind} and {rt.kind}")
 
     def conform_problem(self, target, value):
         """A record stored where an interface is declared, when it lacks a function the interface lists (or has it with another
@@ -1241,6 +1355,14 @@ class Checker:
 
     def check_statement(self, s, env):
         self.check_fixed_writes(s)
+        if isinstance(s, Stop) and s.code is not None:
+            t = self.type_of_node(s.code)
+            if t.known and t.rank == 0 and not t.optional and t.kind not in T.INTEGERS:
+                self.error(f"'stop' takes an integer exit code, got {t.kind}", s)
+        if isinstance(s, Where):
+            t = self.type_of_node(s.cond)
+            if t.known and not t.optional and (t.rank == 0 or t.kind != "logical"):
+                self.error("'where' needs an array of logicals, such as a > 0", s)
         if isinstance(s, DoEach):
             self.check_each(s)
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.name not in env \
