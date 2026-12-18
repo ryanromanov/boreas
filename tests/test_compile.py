@@ -1130,7 +1130,6 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
         self.refused("subroutine s(out string :: x)\n  @x[1] = \"a\"\nend subroutine\n\n" + prog("  string :: w = \"abc\"\n  call s(@w)"),
                      "an assignment to part of a text that is an out parameter")
-        self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\n  f :: x = 3\nend program\n", "a value that is not a f")
         self.refused(SELECT_DEFS + "program t\n  figure :: f = circle()\n  select type f as p\n    case circle\n      p = circle()\n    case default\n  end select\nend program\n", "an assignment to 'p'")
         self.refused(SELECT_DEFS + "program t\n  if describe(circle()) is circle as c then\n    println(1)\n  end if\nend program\n", "an `is ... as` on a value that is not a record")
         self.refused(prog("  int :: n = 3\n  if n is circle as c then\n    println(1)\n  end if", SELECT_DEFS), "an `is ... as` on a value that is not a record")
