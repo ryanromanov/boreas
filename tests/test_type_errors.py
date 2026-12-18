@@ -759,6 +759,76 @@ class NameMistakeTests(unittest.TestCase):
         self.assertIn("loop variable 'n' takes the key of the map, but cannot assign string to int", [e[2] for e in check_errors(source)])
 
 
+ARRAY_DEFS = """function total(real[,] :: m) -> real
+  return sum(m)
+end function
+
+function first(int[] :: v, int :: k) -> int
+  return v[k]
+end function
+
+function scale(real :: x, real[] :: w) -> real
+  return x * sum(w)
+end function
+
+subroutine show(int[,] :: m)
+  println(m)
+end subroutine
+
+"""
+ARRAY_MISTAKES = {
+    '1-D for 2-D': ('', '  println(total([1.0, 2.0]))', "argument 'm' of total must be a 2-dimensional real array, not a 1-dimensional array"),
+    'scalar for 2-D': ('', '  println(total(2.0))', "argument 'm' of total must be a 2-dimensional real array, not a real"),
+    'int scalar for 1-D': ('', '  println(first(3, 1))', "argument 'v' of first must be a 1-dimensional int array, not a int"),
+    '2-D for 1-D': ('', '  int[2, 2] :: m = 1\n  println(first(m, 1))', "argument 'v' of first must be a 1-dimensional int array, not a 2-dimensional array"),
+    'subroutine 1-D for 2-D': ('', '  call show([1, 2])', "argument 'm' of show must be a 2-dimensional int array, not a 1-dimensional array"),
+    'return 1-D for 2-D': ('function f1() -> int[,]\n  return [1, 2]\nend function', '  println(f1())', 'function f1 must return a 2-dimensional int array, not a 1-dimensional array'),
+    'return scalar for 1-D': ('function f2() -> int[]\n  return 5\nend function', '  println(f2())', 'function f2 must return a 1-dimensional int array, not int'),
+    'return string for 1-D': ('function f3() -> string[]\n  return "a"\nend function', '  println(f3())', 'function f3 must return a 1-dimensional string array, not string'),
+    'return many wrong rank': ('function f4() -> (int[,], int)\n  return [1, 2], 1\nend function', '  allocatable int[,] :: m\n  int :: n\n  (m, n) = f4()', 'function f4 must return a 2-dimensional int array, not a 1-dimensional array'),
+    'matrix with an array item': ('', '  println([1, [2, 3]; 4, 5])', 'a matrix literal holds single values, but row 1, item 2 is an array; use reshape() or build the rows separately'),
+    'matrix with an array variable': ('', '  int[2] :: v = 1\n  println([1, 2; v, 3])', 'a matrix literal holds single values, but row 2, item 1 is an array; use reshape() or build the rows separately'),
+    'array literal with a matrix': ('', '  int[2, 2] :: m = 1\n  println([m, 5])', 'array literals hold scalars and one-dimensional arrays; use reshape() to build a matrix'),
+    'scalar into int[] map': ('', '  map[string, int[]] :: m\n  m["a"] = 5', "a value of 'm': expected a 1-dimensional int array, got an int"),
+    '2-D into int[] map': ('', '  map[string, int[]] :: m\n  m["a"] = reshape([1, 2, 3, 4], [2, 2])', "a value of 'm': expected a 1-dimensional int array, got a 2-dimensional int array"),
+    '1-D into int[,] map': ('', '  map[string, int[,]] :: m\n  m["a"] = [1, 2]', "a value of 'm': expected a 2-dimensional int array, got a 1-dimensional int array"),
+    'string into real[] map': ('', '  map[string, real[]] :: m\n  m["a"] = "x"', "a value of 'm': expected a 1-dimensional real array, got a string"),
+}
+
+ALLOWED_ARRAYS = {
+    'right ranks': ('', '  real[2, 2] :: m = 1.0\n  println(total(m), first([4, 5], 2))'),
+    'subroutine ok': ('', '  int[2, 2] :: m = 1\n  call show(m)'),
+    'each element with an array param': ('', '  real[2] :: v = [1.0, 2.0]\n  println(scale(v, [1.0, 1.0]))'),
+    'return right': ('function r1() -> int[,]\n  return reshape([1, 2, 3, 4], [2, 2])\nend function\n\nfunction r2() -> real[]\n  return [1.0, 2.0]\nend function\n', '  println(r1(), r2())'),
+    'matrix of values': ('', '  println([1, 2; 3, 4])'),
+    'array literal splices 1-D': ('', '  int[2] :: v = [1, 2]\n  println([v, 3, v])'),
+    'right map entries': ('', '  map[string, int[]] :: m\n  map[string, real[,]] :: g\n  m["a"] = [1, 2]\n  g["b"] = reshape([1.0, 2.0, 3.0, 4.0], [2, 2])\n  println(m["a"], g["b"])'),
+}
+
+
+class ArrayRankMistakeTests(unittest.TestCase):
+    """An array of the wrong rank, or a single value where an array is declared, that the interpreter refuses when the line runs
+    (an argument, a result, an entry of a map of arrays), and an array inside an array or matrix literal, is reported by
+    `boreas check` first, in the interpreter's words (a result at its return)."""
+    def program(self, defs, body):
+        return ARRAY_DEFS + defs + "\nprogram t\n" + body + "\nend program t\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (defs, body, message) in ARRAY_MISTAKES.items():
+            with self.subTest(name):
+                source = self.program(defs, body)
+                self.assertIn(message, [e[2] for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, (defs, body) in ALLOWED_ARRAYS.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(defs, body))], [])
+                run_bor(self.program(defs, body))
+
+
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
   return 1
 end function

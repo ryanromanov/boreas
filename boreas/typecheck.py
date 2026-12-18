@@ -490,10 +490,21 @@ class Checker:
         if k is FieldAccess:
             return self.field(e, env)
         if k is ArrayLit:
-            return self.array_literal(e.items, 1, env)
+            t = self.array_literal(e.items, 1, env)
+            for x in e.items:
+                xt = self.type_of_node(x) if not isinstance(x, Gen) else UNKNOWN
+                if xt.known and xt.rank >= 2:
+                    self.error("array literals hold scalars and one-dimensional arrays; use reshape() to build a matrix", e)
+                    break
+            return t
         if k is MatrixLit:
             for row in e.rows:
                 self.expr(row, env)
+            bad = next(((n, m) for n, row in enumerate(e.rows, 1) for m, x in enumerate(row, 1)
+                        if self.type_of_node(x).known and self.type_of_node(x).rank > 0), None)
+            if bad:
+                self.error(f"a matrix literal holds single values, but row {bad[0]}, item {bad[1]} is an array; "
+                           f"use reshape() or build the rows separately", e)
             return self.items_type([x for row in e.rows for x in row], 2, env, infer_items=False)
         if k is Gen:
             inner = dict(env)
@@ -921,6 +932,14 @@ class Checker:
             if self.plain(vt) and vt.kind in self.PLAIN:
                 return self.assign_problem(Type(want), vt)
             return None
+        if want in ARRAY_VALUES and vt.known and not vt.optional:
+            from .interp import describe_array_type
+            wt = ARRAY_VALUES[want]
+            if vt.rank == 0 and vt.kind in self.PLAIN:
+                return f"expected {describe_array_type(want)}, got {'an' if vt.kind[0] in 'aeiou' else 'a'} {vt.kind}"
+            if vt.rank > 0 and vt.rank != wt.rank and vt.kind == wt.kind:
+                return f"expected {describe_array_type(want)}, got a {vt.rank}-dimensional {vt.kind} array"
+            return None
         if want.startswith("set[") and self.plain(vt):
             typ = f"{want}"
             if vt.kind in self.PLAIN:
@@ -1221,6 +1240,19 @@ class Checker:
             return self.index_type(ft, arg_nodes)
         return ft
 
+    def array_problem(self, typ, vt):
+        """For a declared array type `typ` (`int[,]`) and a value of type `vt`: "a 2-dimensional int array, not ..." when the
+        value is a single value or an array of another rank (the interpreter's words), else None."""
+        if not (isinstance(typ, str) and typ.endswith("]")) or not vt.known or vt.optional:
+            return None
+        from .interp import describe_array_type
+        rank = typ.count(",") + 1
+        if vt.rank == 0 and vt.kind in T.SCALAR_KINDS:
+            return f"{describe_array_type(typ)}, not {vt.kind}"
+        if vt.rank > 0 and vt.rank != rank:
+            return f"{describe_array_type(typ)}, not a {vt.rank}-dimensional array"
+        return None
+
     def construct_problem(self, rdef, e):
         """`point(1.0, 2.0)` or `point(x = 1.0)`: the interpreter's `construct`, in its order: too many values, a field that
         must be given, then each value in turn (a name it does not have, a name given twice, a value its field cannot hold)."""
@@ -1497,6 +1529,16 @@ class Checker:
                 self.error(f"'{s.value.name}' is a procedure parameter; call it, or pass it on as an argument", s)
         if isinstance(s, ReturnMany) and self.func is not None and self.func.is_sub:
             self.error(f"subroutine {self.func.name} cannot return a value", s)
+        if self.func is not None and not self.func.is_sub:        # an array result of the wrong rank, or a single value
+            ret = self.func.ret
+            pairs = [(ret, s.value)] if isinstance(s, Return) and s.value is not None and isinstance(ret, str) else \
+                list(zip(ret.types, s.values)) if isinstance(s, ReturnMany) and isinstance(ret, ResultList) \
+                and len(ret.types) == len(s.values) else []
+            for typ, v in pairs:
+                problem = self.array_problem(typ, self.type_of_node(v)) if isinstance(typ, str) else None
+                if problem:
+                    self.error(f"function {self.func.name} must return {problem}", s)
+                    break
         if isinstance(s, (Assign, Decl)):
             v = s.value if isinstance(s, Assign) else s.init
             if isinstance(v, Var) and v.name in self.procs:
@@ -1644,6 +1686,17 @@ class Checker:
             self.error(f"{f.name} expects {count} arguments, got {len(args)}", node)
             return
         scope = self.interp.scopes.get(id(f), self.scope)
+        types = [self.type_of_node(a) for a in args]
+        each = f.ret is not None and any(isinstance(typ, str) and typ in SCALAR_TYPES() and t.known and t.rank > 0
+                                         for (typ, _, _), t in zip(f.params, types))
+        for (typ, pname, intent), t in zip(f.params, types):     # (a function applied to each element is not bound so)
+            if each or intent != "in":
+                break
+            problem = self.array_problem(typ, t)
+            if problem:
+                problem = problem.replace(", not ", ", not a ", 1) if t.rank == 0 else problem
+                self.error(f"argument '{pname}' of {f.name} must be {problem}", node)
+                return
         for (typ, pname, intent), a in zip(f.params, args):
             if intent == "in" and isinstance(typ, (MapType, SetType)):
                 inner = self.collection_problem(parse(typ, scope), a, self.type_of_node(a))
