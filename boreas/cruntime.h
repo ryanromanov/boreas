@@ -1502,12 +1502,22 @@ static inline int64_t rt_modulo(int64_t a, int64_t b, int line) {
     return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;
 }
 static inline double rt_fmodulo(double a, double b, int a_int, int b_int, int line) {
+#ifdef BOREAS_IEEE
+    (void)a_int; (void)b_int; (void)line;                 /* as the interpreter's IEEE fallback: a zero divisor or a NaN quotient
+                                                              gives NaN, an infinite quotient Infinity */
+    if (b == 0.0) return NAN;
+    double q = a / b;
+    if (isnan(q)) return NAN;
+    if (isinf(q)) return INFINITY;
+    return a - floor(q) * b;
+#else
     char x[48], y[48];
     double q = a / b;
     if ((b == 0.0 || q - q != 0) && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
     if (b == 0.0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));
     if (q - q != 0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));     /* (the interpreter words every failure of modulo so) */
     return a - floor(q) * b;
+#endif
 }
 static inline int64_t rt_dim_int(int64_t a, int64_t b, int bits, int line) {
     rt_i128 d = (rt_i128)a - b;
@@ -1783,6 +1793,9 @@ static rt_file rt_open(rt_str name, rt_str mode, bool must, int line, bool *ok) 
     f->name = strdup(rt_cs(name)); f->mode = m; f->fh = fh;
     *ok = true;
     return f;
+}
+static void rt_write_file(rt_file f) {                                 /* as the interpreter shows one: file(name) */
+    if (f && f->name) fprintf(rt_out, "file(%s)", f->name); else fputs("file(unopened)", rt_out);
 }
 /* the open file an expression names; want is 0 for any, 1 for reading, 2 for writing */
 static rt_file_s *rt_file_use(rt_file f, int want, int line) {

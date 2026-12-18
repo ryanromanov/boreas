@@ -36,7 +36,7 @@ COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product"
 CSCALAR = {"int": "int64_t", "int32": "int32_t", "int8": "int8_t", "int16": "int16_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
 CONVERSIONS = {"to_integer": "int", "to_real": "real", "to_logical": "logical"}      # text to an optional number or logical
 MORETEXT = {"join", "field", "achar", "random"}           # text pieces, joined text, a character, a random number
-FILEFUNCS = {"open", "read_line"}                      # a file is opened; a line is read from it (or from the input)
+FILEFUNCS = {"open", "try_open", "read_line"}                      # a file is opened; a line is read from it (or from the input)
 TEXTARR = {"split", "fields"}                         # text to an array of texts
 STRFUNCS = {"trim", "upper", "lower", "len", "len_trim", "repeat", "contains", "starts_with", "ends_with", "index", "scan", "verify", "replace", "adjustl", "adjustr", "iachar"} | set(CONVERSIONS)
 FORMATFUNCS = {"text", "tf", "right", "left", "fixed", "scientific", "general"}
@@ -62,7 +62,7 @@ SINGLE_LIBM = {"sin": "sinf", "cos": "cosf", "tan": "tanf", "exp": "expf", "log"
                "acos": "acosf", "atan": "atanf", "sinh": "sinhf", "cosh": "coshf", "tanh": "tanhf", "asinh": "asinhf",
                "acosh": "acoshf", "erf": "erff", "erfc": "erfcf", "gamma": "tgammaf", "log_gamma": "lgammaf"}
 WRITERS = {"int": "rt_write_int", "int32": "rt_write_int", "int8": "rt_write_int", "int16": "rt_write_int", "real": "rt_write_real", "real32": "rt_write_real32",
-           "logical": "rt_write_bool", "string": "rt_write_string"}
+           "logical": "rt_write_bool", "string": "rt_write_string", "file": "rt_write_file"}
 MAX_RANK = 3
 COLLECTIONS = ("map", "set")
 KEYKINDS = {"int": 0, "string": 1}                          # the keys a compiled map or set can have, and the number the runtime knows each by
@@ -277,6 +277,7 @@ class Compiler:
         self.where_top = None           # inside a `where`: the line of the outermost one (the interpreter names it for errors of operators)
         self.where_assigns = {}         # each assignment inside a `where` -> (the plain assignment of the new array, its Pre)
         self.entry_infos = {}           # each map entry passed as out or inout -> what entry_arg found
+        self.alias_ins = set()          # `in` arguments `a[j]` beside an out or inout element of `a`: their address is compared too
         self.proc_errors = {}           # an argument for a procedure parameter that the interpreter stops at -> its message
         self.method_errors = {}         # x.f(...) that the interpreter stops at -> (whether the arguments run first, message or [(tags, message)])
         self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
@@ -301,7 +302,7 @@ class Compiler:
         if t.kind in COLLECTIONS:                        # a map or set of the kinds the runtime has
             return t.rank == 0 and not t.optional and self.coll_ok(t)
         if t.optional:                                   # a single number, logical, text or record that may be absent
-            return t.rank == 0 and (t.kind in KINDS or t.kind in ("string", "complex") or
+            return t.rank == 0 and (t.kind in KINDS or t.kind in ("string", "complex", "file") or
                                     (t.kind == "record" and t.name in self.records and not self.has_iface.get(t.name)))
         if isrec(t):
             return t.rank in (0, 1) and (t.name in self.records or t.name in self.ifaces)
@@ -585,7 +586,7 @@ class Compiler:
         def note(typ):
             if isinstance(typ, str) and typ.endswith("?"):
                 base = typ[:-1]
-                if base in KINDS or base in ("string", "complex") or base in self.records:
+                if base in KINDS or base in ("string", "complex", "file") or base in self.records:
                     bases.add(base)
         for r in self.records.values():
             for fd in r.fields:
@@ -605,6 +606,8 @@ class Compiler:
                     bases.add(CONVERSIONS[n.name])
                 elif isinstance(n, Apply) and n.name in ("read_line", "field") and n.name not in own:
                     bases.add("string")
+                elif isinstance(n, Apply) and n.name == "try_open" and not n.bracket and n.name not in own:
+                    bases.add("file")
                 elif isinstance(n, Apply) and n.name == "get" and not n.bracket and n.name not in own:
                     gt = self.types.get(id(n))
                     if gt is not None and gt.optional and (gt.kind in KINDS or gt.kind == "string"):
@@ -1635,8 +1638,10 @@ class Compiler:
                 self.same_record(s.value, tt.name, s, tt.rank)
         if tt is not None and tt.kind == "file":
             vt = self.types.get(id(s.value))
-            if isinstance(root, Apply) or vt is None or vt.kind != "file" or vt.rank != 0 or vt.optional:
+            if isinstance(root, Apply) or vt is None or vt.kind not in ("file", "null") or vt.rank != 0 or (vt.kind == "null" and not tt.optional):
                 self.refuse("a value that is not a file stored in a file", s)
+            if vt.optional or vt.kind == "null":               # a file that may be absent: kept as one, or present (else the interpreter's message)
+                self.opt_ok.add(id(s.value))
         elif tt is not None and tt.kind == "string" and tt.rank == 1 and not tt.optional:         # an array of texts
             vt = self.types.get(id(s.value))
             if isinstance(root, Apply):                                  # one element: some text; a section: some text or an array of texts
@@ -2219,6 +2224,14 @@ class Compiler:
             e = e.base
         return isinstance(e, Var)
 
+    def plain_element(self, a):
+        """`a[j]`, `a[i, 2]`: an element of a local array of numbers, logicals or texts whose subscripts are variables or whole numbers
+        written out (looked at again to find its address, as the interpreter does, with nothing to work out twice)."""
+        t = self.vtypes.get(a.name) if isinstance(a, Apply) else None
+        return t is not None and a.bracket and a.chain is None and t.rank == len(a.args) and not t.optional and a.name not in self.allocs \
+            and t.kind in ("int", "int32", "real", "real32", "logical", "string") and a.name in self.locals_of_body \
+            and all(isinstance(x, Num) or (isinstance(x, Var) and x.name in self.vtypes and self.vtypes[x.name].rank == 0) for x in a.args)
+
     def places_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` single out or inout places inside it: elements of an array, fields, elements of an
         array of records? They are passed by address, so whether two are the same place is settled when the call runs."""
@@ -2226,6 +2239,9 @@ class Compiler:
             if self.root_name(a) != root:
                 continue
             pt = self.param_type(typ)
+            if intent == "in" and self.plain_element(a):          # call two(@a[1], a[2]): the same element only if the subscripts agree
+                self.alias_ins.add(id(a))
+                continue
             if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in ("int", "int32", "real", "real32", "logical", "string"):
                 return False
             if id(a) in self.entry_infos or self.field_entry(a):
@@ -2275,7 +2291,7 @@ class Compiler:
             base = d.type[:-1]
             if d.dims is not None or d.allocatable or d.const:
                 return None
-            if base in KINDS or base in ("string", "complex"):
+            if base in KINDS or base in ("string", "complex", "file"):
                 return Type(base, 0, True)
             return Type("record", 0, True, base) if base in self.records else None
         if d.type in self.ifaces:
@@ -3213,8 +3229,8 @@ class Compiler:
             return
         if name in FILEFUNCS:
             kinds = [self.types[id(a)] for a in e.args]
-            want = ("string", "string") if name == "open" else ("file",)
-            if len(kinds) not in ((2,) if name == "open" else (0, 1)) \
+            want = ("string", "string") if name in ("open", "try_open") else ("file",)
+            if len(kinds) not in ((2,) if name in ("open", "try_open") else (0, 1)) \
                     or any(t.kind != w or t.rank != 0 or t.optional or isinstance(a, NamedArg) for t, a, w in zip(kinds, e.args, want)):
                 self.refuse(f"{name}() of anything but what it takes", e)
             return
@@ -3240,8 +3256,6 @@ class Compiler:
         elif name in ELEMENTAL2:
             if len(e.args) != 2 or any(r != 0 for r in ranks) and not self.each_element_ok(e):
                 self.refuse(f"{name}() of anything but two single values (or arrays of one rank)", e)
-            if name == "modulo" and self.unit.ieee:
-                self.refuse("modulo() in a file that says `use ieee`", e)
         elif name in ARRAY_FUNCTIONS:
             self.check_array_function(e, ranks)
         elif name == "norm2":
@@ -4277,6 +4291,8 @@ class Compiler:
                     self.after_call.append(store)
             elif pt.rank == 0:
                 out.append(self.typed(a, pt, f"argument '{pname}'"))
+                if id(a) in self.alias_ins:                               # its address, to compare with the out or inout ones
+                    places[n] = "&" + self.lvalue(a)
             else:
                 v = self.value(a)
                 out.append(v.atom)
@@ -4287,7 +4303,7 @@ class Compiler:
         places = [(n, a, p) for n, (a, p) in enumerate(zip(args, places)) if p is not None]
         for n, a, p in places:                                        # two places of one variable passed by address are one place when their addresses are
             for m, b, q in places:
-                if m != n and self.root_name(a) == self.root_name(b):
+                if m != n and self.root_name(a) == self.root_name(b) and f.params[n][2] != "in":
                     name = a.name if not isinstance(a, FieldAccess) else self.dotted(a)
                     checks.append((n, f'if ((const void *){p} == (const void *){q}) rt_fail({self.line}, '
                                       f'"\'{name}\' {alias % f.params[n][2]}");'))
@@ -5235,6 +5251,12 @@ class Compiler:
             vals = [self.value(a) for a in e.args]
             ok = self.tmp("bool", "true")
             return V(Type("file"), self.tmp("rt_file", f"rt_open({vals[0].atom}, {vals[1].atom}, true, {line}, &{ok})"))
+        if name == "try_open":                                   # a file, or null when it cannot be opened (a bad mode still stops)
+            vals = [self.value(a) for a in e.args]
+            ot = Type("file", 0, True)
+            res = self.tmp(cscalar(ot), "{0}")
+            self.emit(f"{res}.v = rt_open({vals[0].atom}, {vals[1].atom}, false, {line}, &{res}.has);")
+            return V(ot, res)
         if name == "read_line":
             ot = Type("string", 0, True)
             res = self.tmp(cscalar(ot), "{0}")
