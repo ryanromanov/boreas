@@ -42,12 +42,15 @@ def check(path):
                 return "different", f"build {built.stderr.strip()[:60]!r}, interpreter {want.returncode} {want.stderr.strip()[:60]!r}"
             m = re.search(r"yet: (.*?)( \(line \d+\))?$", built.stderr.strip().split("\n")[-1])
             return "refused", re.sub(r"'[^']*'", "'..'", m.group(1))[:70] if m else built.stderr.strip()[:80]
+        here, there = os.path.join(work, "i"), os.path.join(work, "c")     # each in a directory of its own: a file one run
+        os.mkdir(here)                                                     # writes is not there for the other
+        os.mkdir(there)
         try:
-            want = run([sys.executable, "-m", "boreas", path], work)
+            want = run([sys.executable, "-m", "boreas", path], here)
         except subprocess.TimeoutExpired:
             return "skipped", None                         # the interpreter itself did not finish
         try:
-            got = run([exe], work, timeout=120)
+            got = run([exe], there, timeout=120)
         except subprocess.TimeoutExpired:
             return "different", "the compiled program did not finish"
         if (got.stdout, got.stderr, got.returncode) != (want.stdout, want.stderr, want.returncode):
