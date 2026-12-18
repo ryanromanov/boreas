@@ -361,6 +361,13 @@ BUILTIN_MISTAKES = {
     "sum of logicals": ("println(sum([true, true]))", "sum(): needs numbers, got logicals"),
     "norm2 of ints": ("println(norm2([1, 2]))", "norm2() needs an array of reals, got ints"),
     "maxloc of logicals": ("println(maxloc([true, false]))", "maxloc() needs numbers or strings that can be ordered, got logicals"),
+    "sum of an empty array of logicals": ("logical[0] :: m\n  println(sum(m))", "sum(): needs numbers, got logicals"),
+    "product of a logical variable": ("logical[2] :: m = [true, false]\n  println(product(m))", "product(): needs numbers, got logicals"),
+    "maxval of a logical matrix by rows": ("logical[2, 2] :: m = true\n  println(maxval(m, 1))", "maxval(): needs numbers, got logicals"),
+    "minval of texts": ('string[2] :: w = ["a", "b"]\n  println(minval(w))', "minval(): needs numbers, got strings"),
+    "count of an empty int array": ("int[0] :: v\n  println(count(v))", "count() needs an array of logicals, got ints"),
+    "norm2 of an int variable": ("int[2] :: v = [3, 4]\n  println(norm2(v))", "norm2() needs an array of reals, got ints"),
+    "minloc of a logical variable": ("logical[2] :: m = [true, false]\n  println(minloc(m))", "minloc() needs numbers or strings that can be ordered, got logicals"),
     "tf of a number": ("println(tf(1))", "tf(): needs a logical, got int"),
     "epsilon of an int": ("println(epsilon(1))", "epsilon() needs a real"),
     "huge of a string": ('println(huge("a"))', "huge() needs an integer or a real, got string"),
@@ -381,7 +388,6 @@ BUILTIN_MISTAKES = {
     "a select expression with a bad case": ('int :: n = 1\n  int :: r = select case n\n    case "a" -> 1\n    case default -> 2\n  end select', 'case value "a" is string, but the select value is int'),
 }
 ALLOWED_BUILTINS = {
-    "an empty array of logicals": "logical[0] :: m\n  println(sum(m))",
     "a variable array is not looked into": "logical[2] :: m = [true, false]\n  println(count(m))",
     "a range of case values": "int :: n = 1\n  select case n\n  case 1, 2:3\n    println(1)\n  case default\n    println(0)\n  end select",
     "a const case value": "const int :: k = 1\n  int :: n = 1\n  select case n\n  case k\n    println(1)\n  case default\n    println(0)\n  end select",
@@ -394,8 +400,8 @@ ALLOWED_BUILTINS = {
 
 class BuiltinArgumentTests(unittest.TestCase):
     """A built-in given the wrong number of arguments, or an argument of a kind it never takes, stops the interpreter at that
-    line. `boreas check` reports it first, in the interpreter's words. Arrays that might be empty are not looked into (the
-    interpreter finds nothing wrong with the elements of an empty one)."""
+    line. `boreas check` reports it first, in the interpreter's words. The kind of an array's elements is a mistake by type, also for an
+    empty array (whose elements the interpreter would never look at)."""
     def program(self, body):
         return "program t\n  " + body + "\nend program\n"
 
