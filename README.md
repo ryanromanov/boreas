@@ -1023,7 +1023,7 @@ anything runs, a write into a constant or an `in` parameter (assigning to it, pa
 `remove` on it), a whole variable passed as `out` or `inout` and again in the same call, a field or function that an
 interface does not list, a record that does not fit the interface it is stored in, and a `do ... in` loop with the wrong
 number of variables, a built-in given the wrong number of arguments or a single value of a kind it never takes
-(`upper(3)`, `size(x)` for a number `x`, `max(1, "a")`, `merge(1, 2, 5)`, a literal array such as `sum([true, true])`), and a
+(`upper(3)`, `size(x)` for a number `x`, `max(1, "a")`, `merge(1, 2, 5)`, an array of a kind it never takes, such as `sum(flags)` of logicals or `count(v)` of numbers, also when the array is empty), and a
 `select case` on a real or an array, or with a case value of another type or a name that is not a constant, and maps and sets used as something they are not (an operator or comparison on one, a key or member of the wrong kind, indexing a set, `add` on a map, a set stored in a map, a map literal with wrong keys or values, `values()` of a map of sets). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. (A narrowing between
 whole-number widths is allowed here, as it is when running, and checked against the value then.) Errors print as `file:line:col: message`
 (column 1 when the error has no column) and the exit status is 1; a clean file prints

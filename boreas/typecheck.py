@@ -926,7 +926,7 @@ class Checker:
                 and args[0].kind in ("int", "real", "logical", "string") and not args[0].optional:
             problem = f"{name}() needs an array, got {args[0].kind}"
         if problem is None:
-            problem = self.literal_elements_problem(name, arg_nodes) or self.scalar_problem(name, args) \
+            problem = self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
                 or self.collection_builtin(name, args)
         if problem:
             self.error(problem, e, len(name))
@@ -964,14 +964,17 @@ class Checker:
                 return f"merge(): both values must have the same type, got {kinds[0]} and {kinds[1]}"
         return None
 
-    def literal_elements_problem(self, name, arg_nodes):
-        """What is wrong with the elements of a written-out array given to a reduction. Only a literal with at least one
-        plain item is looked at: a variable's array may be empty, and then the interpreter finds nothing to object to."""
-        if not arg_nodes or not isinstance(arg_nodes[0], ArrayLit) or not arg_nodes[0].items \
-                or any(isinstance(i, Gen) for i in arg_nodes[0].items):
+    def element_kind_problem(self, name, arg_nodes):
+        """What is wrong with the kind of the elements of an array given to a reduction (sum of logicals, count of numbers, ...):
+        a mistake by type, before running, also when the array is empty (the interpreter would find no element to object to)."""
+        if not arg_nodes:
             return None
-        kinds = {self.type_of_node(i).kind if self.type_of_node(i).known and self.type_of_node(i).rank == 0
-                 and not self.type_of_node(i).optional else None for i in arg_nodes[0].items}
+        if isinstance(arg_nodes[0], ArrayLit) and arg_nodes[0].items and not any(isinstance(i, Gen) for i in arg_nodes[0].items):
+            kinds = {self.type_of_node(i).kind if self.type_of_node(i).known and self.type_of_node(i).rank == 0
+                     and not self.type_of_node(i).optional else None for i in arg_nodes[0].items}
+        else:                                   # any other array whose element kind is known
+            t = self.type_of_node(arg_nodes[0])
+            kinds = {t.kind if t.known and t.rank >= 1 and not t.optional else None}
         if len(kinds) != 1 or None in kinds:
             return None
         kind = kinds.pop()
