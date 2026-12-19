@@ -829,6 +829,94 @@ class ArrayRankMistakeTests(unittest.TestCase):
                 run_bor(self.program(defs, body))
 
 
+VALUE_DEFS = """record pt
+  int :: x = 0
+end record
+
+record bag
+  map[string, int] :: m
+  set[string] :: s
+end record
+
+function two() -> (real :: a, real :: b)
+  return 1.5, 2.5
+end function
+
+function pair() -> (int :: a, string :: b)
+  return 1, "x"
+end function
+"""
+VALUE_MISTAKES = {
+    'select int/string': ('', '  int :: n = 1\n  println(select case n\n    case 1 -> n\n    case default -> "x"\n  end select)', 'the arms of a select expression have different types (int and string)'),
+    'select string/logical, logical never taken': ('', '  int :: n = 1\n  println(select case n\n    case 1 -> "a"\n    case default -> true\n  end select)', 'the arms of a select expression have different types (logical and string)'),
+    'select real/string': ('', '  int :: n = 2\n  println(select case n\n    case 1 -> 1.5\n    case default -> "x"\n  end select)', 'the arms of a select expression have different types (real and string)'),
+    'null into int': ('', '  int :: n\n  n = null', "cannot assign null to int (declare it 'int?' to allow null)"),
+    'null decl': ('', '  int :: n = null', "cannot assign null to int (declare it 'int?' to allow null)"),
+    'null into string': ('', '  string :: w\n  w = null', "cannot assign null to string (declare it 'string?' to allow null)"),
+    'null into record': ('', '  pt :: p\n  p = null', "cannot assign null to pt (declare it 'pt?' to allow null)"),
+    'null field': ('', '  pt :: p\n  p.x = null', "cannot assign null to int (declare it 'int?' to allow null)"),
+    'null element': ('', '  int[3] :: a\n  a[1] = null', "cannot assign null to int (declare it 'int?' to allow null)"),
+    'null return': ('function f() -> int\n  return null\nend function', '  println(f())', "function f: cannot assign null to int (declare it 'int?' to allow null)"),
+    'null argument': ('function g(int :: k) -> int\n  return k\nend function', '  println(g(null))', "argument 'k': cannot assign null to int (declare it 'int?' to allow null)"),
+    'null map entry': ('', '  map[string, int] :: m\n  m["a"] = null', "a value of 'm': cannot assign null to int (declare it 'int?' to allow null)"),
+    'null in map literal': ('', '  map[string, int] :: m\n  m = {"a": null}', "'m': a value of the map literal: cannot assign null to int (declare it 'int?' to allow null)"),
+    'null as constructor value': ('', '  pt :: p\n  p = pt(null)', "field 'x' of pt: cannot assign null to int (declare it 'int?' to allow null)"),
+    'int into file': ('', '  file :: f = 3', 'cannot assign int to file'),
+    'file into int': ('', '  file :: f = open("/dev/null", "read")\n  int :: n\n  n = f', 'cannot assign file to int'),
+    'string into file': ('', '  file :: f\n  f = "x"', 'cannot assign string to file'),
+    'set into map field': ('', '  bag :: b\n  set[string] :: s\n  b.m = s', "'b.m': expected a map[string, int], got a set[string]"),
+    'map into set field': ('', '  bag :: b\n  map[string, int] :: m\n  b.s = m', "'b.s': expected a set[string], got a map[string, int]"),
+    'int into map field': ('', '  bag :: b\n  b.m = 3', "'b.m': expected a map[string, int], got a int"),
+    'return set as map': ('function bad() -> map[string, int]\n  set[string] :: s\n  return s\nend function', '  map[string, int] :: m\n  m = bad()', 'function bad: expected a map[string, int], got a set[string]'),
+    'return int as set': ('function bad() -> set[string]\n  return 4\nend function', '  set[string] :: s\n  s = bad()', 'function bad: expected a set[string], got a int'),
+    'add int to set entry': ('', '  map[string, set[string]] :: g\n  set[string] :: s\n  g["a"] = s\n  call add(@g["a"], 3)', "the set 'g' has string members, got int"),
+    'add to int entry': ('', '  map[string, int] :: g\n  g["a"] = 1\n  call add(@g["a"], 3)', "add needs a set, but 'g' is a int"),
+    'remove wrong key from map entry': ('', '  map[string, set[int]] :: g\n  set[int] :: s\n  g["a"] = s\n  call remove(@g["a"], "x")', "the set 'g' has int members, got string"),
+    'array member': ('', '  set[string] :: s\n  s = {[1, 2]}', 'a member must be a single integer or string, not an array'),
+    'array key': ('', '  map[string, int] :: m\n  m = {[1, 2]: 3}', 'a key must be a single integer or string, not an array'),
+    'record member': ('', '  pt :: p\n  set[string] :: s\n  s = {p}', 'a member must be a single integer or string, not a pt'),
+    'null member': ('', '  set[string] :: s\n  s = {null}', 'a member must be a single integer or string, not a null'),
+    'set member': ('', '  set[string] :: s\n  set[string] :: u\n  s = {u}', 'a member must be a single integer or string, not a set'),
+    'reals into ints': ('', '  int :: a\n  int :: b\n  (a, b) = two()', 'cannot assign real to int'),
+    'second into int': ('', '  int :: a\n  int :: b\n  (a, b) = pair()', 'cannot assign string to int'),
+    'string into real': ('', '  real :: a\n  real :: b\n  (_, a) = pair()', 'cannot assign string to real'),
+}
+ALLOWED_VALUES = {
+    'select all string': ('', '  int :: n = 1\n  println(select case n\n    case 1 -> "a"\n    case default -> "b"\n  end select)'),
+    'null into optional': ('', '  int? :: n\n  n = null\n  println(n)'),
+    'null into optional record': ('', '  pt? :: p = null\n  println(present(p))'),
+    'optional with value into int': ('', '  int? :: k = 3\n  int :: n\n  n = k\n  println(n)'),
+    'add to set entry': ('', '  map[string, set[string]] :: g\n  set[string] :: s\n  g["a"] = s\n  call add(@g["a"], "z")\n  println(g)'),
+    'good literals': ('', '  set[string] :: s = {"a", "b"}\n  map[string, int] :: m = {"a": 1}\n  println(s, m)'),
+    'int into real': ('', '  real :: a\n  string :: b\n  (a, b) = pair()\n  println(a, b)'),
+    'skip the bad one': ('', '  real :: a\n  real :: b\n  (a, b) = two()\n  println(a, b)'),
+}
+
+
+class ValueMistakeTests(unittest.TestCase):
+    """null stored where it cannot be held, a file mixed with another kind, the wrong map or set for a field or a result, a set
+    member of the wrong kind added to a map's entry, a member or key that is not a single value, a result unpacked into a
+    variable that cannot hold it, and select expression arms of different kinds (also when the odd arm never runs): reported
+    by `boreas check` first, in the interpreter's words (a result at its return)."""
+    def program(self, defs, body):
+        return VALUE_DEFS + defs + "\nprogram t\n" + body + "\nend program t\n"
+
+    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+        for name, (defs, body, message) in VALUE_MISTAKES.items():
+            with self.subTest(name):
+                source = self.program(defs, body)
+                self.assertIn(message, [e[2] for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_nothing_that_is_allowed_is_reported(self):
+        for name, (defs, body) in ALLOWED_VALUES.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(defs, body))], [])
+                run_bor(self.program(defs, body))
+
+
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
   return 1
 end function

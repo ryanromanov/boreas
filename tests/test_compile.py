@@ -1141,7 +1141,6 @@ class RefusalTests(unittest.TestCase):
             self.refused(prog(body), text)
         for body, text in MAP_REFUSED:
             self.refused(prog(body, MAP_DEFS), text)
-        self.refused(prog("  int :: n\n  real :: x\n  (x, n) = strs(4)", MULTI_DEFS), "a conversion from real to int")
         self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  println(floor(z))'), "floor() of a complex number")
         self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  allocatable complex[] :: v\n  allocate v[2]\n  println(sum(v))'), "may be empty")
         self.refused(prog('  println(argument(0))'), "argument() of anything but a literal position")
