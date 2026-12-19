@@ -536,11 +536,36 @@ class Checker:
                 self.expr(arm.value, env)
             self.check_select(e.subject, [arm.values for arm in e.arms], e)
             ts = {self.types[id(arm.value)] for arm in e.arms if id(arm.value) in self.types}
+            kinds = {t.kind for t in ts if self.plain(t) and t.kind in TAKES_SCALAR}
+            if all(self.plain(self.types.get(id(arm.value), UNKNOWN)) and self.types[id(arm.value)].kind in TAKES_SCALAR
+                   for arm in e.arms) and len(kinds) > 1 and not all(k in T.NUMBERS for k in kinds):
+                # every arm must fit, also one that never runs (the interpreter looks only at the arm it takes)
+                self.error(f"the arms of a select expression have different types ({' and '.join(sorted(kinds))})", e)
+                return UNKNOWN
             if len(ts) == 1 and next(iter(ts)).known:
                 return next(iter(ts))
             if ts and all(t.known and t.is_number and t.rank == 0 and not t.optional for t in ts):
                 kind = self.one_kind([arm.value for arm in e.arms], "arms of the select expression", e)
                 return Type(kind, 0) if kind is not None else UNKNOWN
+            return UNKNOWN
+        if k is CollLit:
+            for c in children(e):
+                self.expr(c, env)
+            for key in e.keys:
+                kt = self.type_of_node(key)
+                what = None
+                if kt.known and not kt.optional and kt.rank > 0:
+                    what = "an array"
+                elif self.plain(kt) and kt.kind in ("map", "set"):
+                    what = f"a {kt.kind}"
+                elif kt.known and kt.kind == "null":
+                    what = "a null"
+                elif self.plain(kt) and kt.kind == "record" and self.record_def(kt.name) is not None:
+                    name = self.record_def(kt.name).name
+                    what = ("an " if name[0] in "aeiou" else "a ") + name
+                if what:
+                    self.error(f"a {'key' if e.kind == 'map' else 'member'} must be a single integer or string, not {what}", e)
+                    break
             return UNKNOWN
         if k is IsType:
             self.expr(e.subject, env)
@@ -852,7 +877,7 @@ class Checker:
             return self.key_problem(c.args[0], args[1], f"a {c.kind}", "keys" if c.kind == "map" else "members")
         return None
 
-    def check_collection_call(self, s):
+    def check_collection_call(self, s, env):
         """`call add(@seen, "x")` and `call remove(@age, "ann")`, in the order the interpreter looks at them."""
         from .printer import expr as show
         what = "a set" if s.name == "add" else "a map or a set"
@@ -869,7 +894,8 @@ class Checker:
             return self.error(f"'@' marks what the call changes; the {noun} is not changed: remove the '@'", s)
         first = s.args[0]
         t = self.type_of_node(first)
-        if isinstance(first, Var) and self.plain(t):
+        entry = isinstance(first, Apply) and self.entry_of(first, env) is not None          # g["a"] of a map g
+        if (isinstance(first, Var) or entry) and self.plain(t):
             name = first.name
             wanted = ("set",) if s.name == "add" else ("map", "set")
             if t.kind in self.PLAIN + ("map", "set") and t.kind not in wanted:
@@ -929,7 +955,7 @@ class Checker:
         vt = self.type_of_node(value_node)
         want = mt.args[1]
         if want in self.PLAIN:
-            if self.plain(vt) and vt.kind in self.PLAIN:
+            if self.plain(vt) and (vt.kind in self.PLAIN or vt.kind == "null"):
                 return self.assign_problem(Type(want), vt)
             return None
         if want in ARRAY_VALUES and vt.known and not vt.optional:
@@ -1363,6 +1389,13 @@ class Checker:
         """Why `value` cannot be stored in `target` (a message like the interpreter's), or None when it can, or when the
         checker is not sure (anything but numbers, text and logicals)."""
         simple = T.NUMBERS + ("string", "logical")
+        if value.known and value.kind == "null" and self.plain(target):
+            typ = target.kind if target.kind in T.SCALAR_KINDS else \
+                self.record_def(target.name).name if target.kind == "record" and self.record_def(target.name) else None
+            return f"cannot assign null to {typ} (declare it '{typ}?' to allow null)" if typ else None
+        if self.plain(target) and self.plain(value) and "file" in (target.kind, value.kind) and target.kind != value.kind \
+                and target.kind in T.SCALAR_KINDS and value.kind in T.SCALAR_KINDS:
+            return f"cannot assign {value.kind} to {target.kind}"
         if self.plain(target) and self.plain(value) and "record" in (target.kind, value.kind) or \
                 self.plain(target) and target.kind == "interface" and self.plain(value) and value.kind in T.SCALAR_KINDS:
             def shown(t):                                   # how the interpreter's type_of names it
@@ -1552,6 +1585,17 @@ class Checker:
                         if problem:
                             self.error(f"loop variable '{v}' takes the {part} of the map, but {problem}", s)
                             break
+        if isinstance(s, MultiAssign) and isinstance(s.value, Apply) and s.value.name in self.scope.funcs \
+                and s.value.name not in env:             # each result is stored as a single assignment would store it
+            f = self.scope.funcs[s.value.name]
+            if isinstance(f.ret, ResultList) and len(f.ret.types) == len(s.targets):
+                scope = self.interp.scopes.get(id(f), self.scope)
+                for (target, _), typ in zip(s.targets, f.ret.types):
+                    problem = self.assign_problem(self.type_of_node(target), parse(typ, scope)) \
+                        if target is not None and isinstance(typ, str) else None
+                    if problem:
+                        self.error(problem, s)
+                        break
         if isinstance(s, Call) and s.receiver is None and s.name in self.scope.funcs and s.name not in env \
                 and not self.scope.funcs[s.name].is_sub:
             self.error(f"'{s.name}' is a function; use it in an expression", s)
@@ -1581,7 +1625,7 @@ class Checker:
             self.check_each(s)
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.name not in env \
                 and s.name not in self.scope.funcs:
-            self.check_collection_call(s)
+            self.check_collection_call(s, env)
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.args and s.name not in env:
             t = self.types.get(id(s.args[0]))
             kind = self.fixed.get(root_name(s.args[0])) if self.write_name(s.args[0]) else None
@@ -1630,7 +1674,7 @@ class Checker:
             self.convert(s.value, self.type_of_node(s.target))
             tt = self.type_of_node(s.target)
             entry = self.entry_of(s.target, env)
-            who = self.write_name(s.target) if isinstance(s.target, Var) else None
+            who = self.write_name(s.target) if isinstance(s.target, (Var, FieldAccess)) else None
             problem = None
             if entry is not None:
                 inner = self.entry_problem(entry, tt, s.value)
@@ -1657,6 +1701,9 @@ class Checker:
                 and not hasattr(self.func.ret, "types"):
             ret = parse(self.func.ret, self.scope)
             self.convert(s.value, ret)
+            inner = self.collection_problem(ret, s.value, self.type_of_node(s.value))
+            if inner:
+                return self.error(f"function {self.func.name}: {inner}", s)
             problem = self.assign_problem(ret, self.type_of_node(s.value)) or self.conform_problem(ret, self.type_of_node(s.value))
             if problem:
                 self.error(f"function {self.func.name}: {problem}", s)
