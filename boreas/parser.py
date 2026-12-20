@@ -259,6 +259,7 @@ class Function:
     comments: list = field(default_factory=list)   # printed above the header by `convert`
     uses: list = field(default_factory=list)
     public: bool = False       # only meaningful inside a module
+    end_line: int = field(default=0, compare=False, repr=False)   # the line of `end function`, for `boreas check`
 @dataclass
 class Program:
     name: str
@@ -864,10 +865,10 @@ class Parser:
             body = self.block(kind)
         finally:
             self.procs.pop()
-        self.expect(kind)
+        end_line = self.expect(kind).line
         if self.tok.kind == "ident":
             self.next()
-        f = Function(name, params, ret, body, is_sub, uses=uses)
+        f = Function(name, params, ret, body, is_sub, uses=uses, end_line=end_line)
         modes = {n: intent for _, n, intent in params}
         if self.module_checks:
             self.module_checks[-1].append((f, modes))

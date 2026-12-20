@@ -917,6 +917,53 @@ class ValueMistakeTests(unittest.TestCase):
                 run_bor(self.program(defs, body))
 
 
+MISSING_RETURNS = {
+    'if no else': ('function f(int :: n) -> string\n  if n < 0 then\n    return "minus"\n  end if\nend function\n', 'function f must return a string', 5),
+    'empty': ('function f(int :: n) -> int\nend function\n', 'function f must return a int', 2),
+    'loop only': ('function f(int :: n) -> int\n  int :: i\n  do i = 1, n\n    return i\n  end do\nend function\n', 'function f must return a int', 6),
+    'elseif one misses': ('function f(int :: n) -> string\n  if n < 0 then\n    return "minus"\n  else if n == 0 then\n    println("zero")\n  else\n    return "plus"\n  end if\nend function\n', 'function f must return a string', 9),
+    'select no default': ('function f(int :: n) -> int\n  select case (n)\n  case 1\n    return 10\n  end select\nend function\n', 'function f must return a int', 6),
+    'select break': ('function f(int :: n) -> int\n  select case (n)\n  case 1\n    if n > 0 then\n      break\n    end if\n    return 10\n  case default\n    return 0\n  end select\nend function\n', 'function f must return a int', 11),
+    'while true exit': ('function f(int :: n) -> int\n  int :: k = 0\n  do while true\n    k = k + 1\n    if k > n then\n      exit\n    end if\n  end do\nend function\n', 'function f must return a int', 9),
+    'labelled exit': ('function f(int :: n) -> int\n  int :: j\n  outer: do while true\n    do j = 1, 3\n      exit outer\n    end do\n  end do outer\nend function\n', 'function f must return a int', 8),
+    'two results': ('function f(int :: n) -> (int, int)\n  if n > 0 then\n    return 1, 2\n  end if\nend function\n', 'function f must return 2 values: return a, b', 5),
+    'a record function': ('record box\n  int :: n = 0\n\n  function size_of(self) -> int\n    if self.n > 0 then\n      return self.n\n    end if\n  end function\nend record\n', 'function size_of must return a int', 8),
+    'a select type whose default does not return': ('interface figure\n  function area(self) -> real\nend interface\nrecord sq is figure\n  real :: s = 1.0\n  function area(self) -> real\n    return self.s\n  end function\nend record\nfunction f(figure :: x) -> real\n  select type x as q\n  case sq\n    return q.s\n  case default\n    println("other")\n  end select\nend function\n', 'function f must return a real', 17),
+    'fallthrough out of the last case': ('function f(int :: n) -> int\n  select case fallthrough (n)\n  case default\n    return 0\n  case 1\n    println("one")\n  end select\nend function\n', 'function f must return a int', 8),
+}
+RETURNING = {
+    'if else': 'function f(int :: n) -> string\n  if n < 0 then\n    return "minus"\n  else if n == 0 then\n    stop 2\n  else\n    return "plus"\n  end if\nend function\n',
+    'select default': 'function f(int :: n) -> int\n  select case (n)\n  case 1\n    return 10\n  case default\n    return 0\n  end select\nend function\n',
+    'while true': 'function f(int :: n) -> int\n  int :: k = 0\n  do while true\n    k = k + 1\n    if k > n then\n      return k\n    end if\n  end do\nend function\n',
+    'while true inner exit': 'function f(int :: n) -> int\n  int :: k = 0\n  int :: j\n  do while true\n    do j = 1, 3\n      exit\n    end do\n    return k\n  end do\nend function\n',
+    'comment after': 'function f(int :: n) -> int\n  return 1\n  ! done\nend function\n',
+    'fallthrough into a case that returns': 'function f(int :: n) -> int\n  select case fallthrough (n)\n  case 1\n    println("one")\n  case default\n    return 0\n  end select\nend function\n',
+}
+
+class MissingReturnTests(unittest.TestCase):
+    """A function that can reach its end without returning (Go's rule: its last statement is a return or stop, an `if` with an
+    `else`, a `select` with a `case default` or a `do while true` loop, each ending so throughout) is a mistake before running,
+    reported at `end function` in the interpreter's words, even when the path is never taken."""
+    def program(self, defs):
+        return defs + "\nprogram t\n  println(1)\nend program t\n"
+
+    def test_each_is_reported_at_end_function_before_anything_runs(self):
+        for name, (defs, message, line) in MISSING_RETURNS.items():
+            with self.subTest(name):
+                source = self.program(defs)
+                self.assertIn((line, message), [(e[0], e[2]) for e in check_errors(source)])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_functions_that_always_return_are_not_reported(self):
+        for name, defs in RETURNING.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(defs))], [])
+                run_bor(self.program(defs))
+
+
+
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
   return 1
 end function
