@@ -10,11 +10,12 @@ every expression the interpreter evaluates is compared with its static type (see
 import json
 import os
 import re
+from types import SimpleNamespace
 from . import types as T
 from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Deallocate, Decl, ResultList, ReturnMany, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
-                     CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, SelectType, Slice, Str, Unary, Var,
+                     CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, Break, Exit, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
-from .tree import STATEMENTS, children, statements_in, walk
+from .tree import STATEMENTS, bodies, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import INT_RANGE, LO32, HI32
 from .lexer import LangError
@@ -273,6 +274,46 @@ def placed(node, nodes):
     return node
 
 
+def ends(body):
+    """Whether running `body` surely ends in a return or a stop, never reaching its end (Go's rule of a terminating
+    statement): the last statement is a return or stop, an `if` with an `else` whose every branch ends so, a `select`
+    with a `case default` whose every case ends so (with `fallthrough`, a case may instead go on into one that does)
+    and that no `break` leaves, or a `do while true` loop that no `exit` leaves."""
+    s = next((s for s in reversed(body) if type(s).__name__ != "Comment"), None)
+    if isinstance(s, (Return, ReturnMany, Stop)):
+        return True
+    if isinstance(s, If):
+        return bool(s.orelse) and ends(s.orelse) and all(ends(b) for _, b in s.branches)
+    if isinstance(s, Select):
+        if not any(c.values is None for c in s.cases) or any(left_by(c.body, Break) for c in s.cases):
+            return False
+        done = False
+        for c in reversed(s.cases):                 # with fallthrough, a case that does not end goes on into the next
+            done = ends(c.body) or (s.flow and done)
+            if not done:
+                return False
+        return True
+    if isinstance(s, DoWhile):
+        return isinstance(s.cond, Bool) and s.cond.value is True and not left_by(s.body, Exit, s.label)
+    return False
+
+
+def left_by(body, kind, label=None):
+    """Whether a `break` (kind Break) in `body` leaves the select statement it is in, or an `exit` (kind Exit) the loop
+    labelled `label`: one not inside a nested select (for break) or loop (for an unlabelled exit)."""
+    for s in body:
+        if isinstance(s, kind) and (kind is Break or s.label is None or s.label == label):
+            return True
+        nested = isinstance(s, Select) if kind is Break else isinstance(s, (Do, DoEach, DoWhile))
+        for inner in bodies(s):
+            if nested:
+                if kind is Exit and label is not None and any(isinstance(n, Exit) and n.label == label for n in statements_in(inner)):
+                    return True
+            elif left_by(inner, kind, label):
+                return True
+    return False
+
+
 def literal_fits(v, kind):
     """Can the number literal `v` be a `kind`: a whole number one of any kind it fits in, a real one a real or complex."""
     if isinstance(v, int):
@@ -304,6 +345,10 @@ class Checker:
             if scope is not None:
                 self.func = f
                 self.procedure(f.params, f.body, scope)
+            if f.ret is not None and not f.is_sub and f.body is not None and not ends(f.body):
+                ret, self.stmt = f.ret, None
+                self.error(f"function {f.name} must return {len(ret.types)} values: return a, b" if isinstance(ret, ResultList)
+                           else f"function {f.name} must return a {ret}", SimpleNamespace(line=f.end_line))
         self.func = None
         if u.program is not None and interp.program_scope is not None:
             self.procedure([], u.program.body, interp.program_scope)
