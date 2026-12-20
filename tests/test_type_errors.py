@@ -62,10 +62,10 @@ WRONG = [
 ]
 # fine, though some of them look suspicious
 FINE = [
-    "n = 1\nr = n\nm = n\nr = m", "r = 1\nm = 7\nn = m + 1", "v = 1\nv = [1, 2, 3]\nv = n", "t = t + \"b\"",
+    "n = 1\nr = n\nm = int32(n)\nr = m", "r = 1\nm = 7\nn = m + 1", "v = 1\nv = [1, 2, 3]\nv = n", "t = t + \"b\"",
     "println(n == r, m < n, t < \"b\", ok == ok, n /= m)", "println(f(1), f(m), f(r), f(v))",
     "call s(@n)\ncall opt(1)\ncall opt(1, 2)\ncall opt(1, null)", "println(cmplx(1.0, 2.0) * 2)",
-    "real32 :: s = r\nint8 :: b = n\nint64 :: c = m", "println(floor(r) + n, max(n, r), sum([1, 2.5]))",
+    "real32 :: s = real32(r)\nint8 :: b = int8(n)\nint64 :: c = m", "println(floor(r) + n, max(n, r), sum([1, 2.5]))",
     "if n > 0 and ok then\n  println(1)\nend if", "a.x = 3\nr = a.x", "println(size(v), len(t), sqrt(r), abs(n))",
     "int? :: o = null\nprintln(o ?? 0)", "do n = 1, 2.5\nend do", "println(v[n], v[m], v[1:2])",
 ]
@@ -962,6 +962,63 @@ class MissingReturnTests(unittest.TestCase):
                 self.assertEqual([e[2] for e in check_errors(self.program(defs))], [])
                 run_bor(self.program(defs))
 
+
+
+NARROWING_DEFS = """record pt
+  int8 :: b = 0
+  real32 :: s = 0.0
+end record
+function f8(int8 :: x) -> int8
+  return x
+end function
+"""
+NARROWINGS = {      # name: (definitions, body, message)
+    'int into int8': ("", "  int :: n = 5\n  int8 :: b\n  b = n", "cannot assign int to int8 without a conversion: write int8(n)"),
+    'int16 into int8': ("", "  int16 :: h = 5\n  int8 :: b = h", "cannot assign int16 to int8 without a conversion: write int8(h)"),
+    'int into int32': ("", "  int :: n = 5\n  int32 :: k = n * 2", "cannot assign int to int32 without a conversion: write int32(n * 2)"),
+    'size into int32': ("", "  int[3] :: v = [1, 2, 3]\n  int32 :: k = size(v)", "write int32(size(v))"),
+    'real into real32': ("", "  real :: x = 1.5\n  real32 :: s\n  s = x", "cannot assign real to real32 without a conversion: write real32(x)"),
+    'argument': ("", "  int :: n = 5\n  println(f8(n))", "argument 'x': cannot assign int to int8 without a conversion: write int8(n)"),
+    'result': ("function g(int :: n) -> int8\n  return n\nend function\n", "  println(g(1))", "function g: cannot assign int to int8 without a conversion"),
+    'one of several results': ("function g(int :: n) -> (int8, int)\n  return n, n\nend function\n", "  println(1)",
+                               "function g: cannot assign int to int8 without a conversion"),
+    'record field': ("", "  real :: x = 1.5\n  pt :: p = pt(0, x)", "field 's' of pt: cannot assign real to real32 without a conversion"),
+    'map entry': ("", "  int :: n = 5\n  map[string, int8] :: m\n  m[\"a\"] = n", "cannot assign int to int8 without a conversion"),
+    'array': ("", "  real[2] :: d = [1.5, 2.5]\n  real32[2] :: s = d", "cannot assign real to real32 without a conversion: write real32(d)"),
+    'unpacked result': ("function g() -> (int, real)\n  return 1, 2.5\nend function\n", "  int8 :: a\n  real32 :: b\n  (a, b) = g()",
+                        "cannot assign int to int8 without a conversion: write int8(...)"),
+}
+NOT_NARROWINGS = {   # name: (definitions, body)
+    'literals': ("", "  int8 :: b = 100\n  int8 :: c = -2 * 50\n  real32 :: s = 0.1\n  real32[3] :: v = [0.1, 0.2, 0.3]\n  int8[2] :: w = [1, -2]\n  println(b, c, s, v, w, f8(3))"),
+    'widening': ("", "  int8 :: b = 1\n  int16 :: h = b\n  int :: n = h\n  real32 :: s = 0.5\n  real :: x = s\n  println(n, x)"),
+    'literal arithmetic keeps the width': ("", "  int8 :: b = 1\n  int16 :: h = 2\n  real32 :: s = 0.5\n  b = b + 1\n  h = 2 * h\n  s = s * 2.0\n  println(b, h, s)"),
+    'written conversions': ("", "  int :: n = 5\n  real :: x = 1.5\n  int8 :: b = int8(n)\n  real32 :: s = real32(x)\n  pt :: p = pt(int8(n), real32(x))\n  println(b, s, p, f8(int8(n)))"),
+    'nan and infinity': ("", "  real32 :: s = nan()\n  real32 :: t = -infinity()\n  println(s, t)"),
+    'an optional value (left to the run-time check for now)': ("", "  int32? :: k = to_integer(\"5\")\n  println(k)"),
+}
+
+
+class NarrowingTests(unittest.TestCase):
+    """A whole number stored in a narrower one, or a real in a real32, needs the conversion written out (`int8(n)`,
+    `real32(x)`), as in Go and Swift; widening and number literals do not."""
+    def program(self, defs, body):
+        return NARROWING_DEFS + defs + "\nprogram t\n" + body + "\nend program t\n"
+
+    def test_each_narrowing_is_reported_before_running(self):
+        for name, (defs, body, message) in NARROWINGS.items():
+            with self.subTest(name):
+                source = self.program(defs, body)
+                got = [e[2] for e in check_errors(source)]
+                self.assertTrue(any(message in g for g in got), got)
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(message, str(caught.exception))
+
+    def test_widening_literals_and_conversions_are_fine(self):
+        for name, (defs, body) in NOT_NARROWINGS.items():
+            with self.subTest(name):
+                self.assertEqual([e[2] for e in check_errors(self.program(defs, body))], [])
+                run_bor(self.program(defs, body))
 
 
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int

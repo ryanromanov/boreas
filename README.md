@@ -72,10 +72,16 @@ by their size:
 - **`integer` is now `int`.** Older programs that say `integer :: n` get an error that names the new spellings;
   `python3 tools/rename_integer.py FILE...` rewrites them (`--int32` keeps the old 32-bit meaning, for a program
   that relied on it, such as a hash that wraps).
-- **Mixing widths widens** to the bigger one; an integer next to a real gives that real. Assigning to
-  a narrower integer works when the value fits (`int8 :: b = 100`) and is an error when it does not.
-  A real never goes into an integer without `int(x)`, `int32(x)`, ...; a `real` rounds into a
-  `real32` on assignment.
+- **Mixing widths widens** to the bigger one; an integer next to a real gives that real. Storing goes the same
+  way: a value goes quietly into a kind at least as wide (`int8` into `int`, `real32` into `real`). Storing into a
+  narrower one needs the conversion written out, as in Go and Swift, so the place where a value might not fit, or is
+  rounded, shows: `int8 :: b = int8(n)` for an `int` `n`, `real32 :: s = real32(x)` for a `real` `x` ("cannot assign
+  int to int8 without a conversion: write int8(n)" otherwise, before the program runs). The conversion checks the
+  value: `int8(300)` stops with "does not fit in int8". Number literals need none (`int8 :: b = 100`,
+  `real32 :: s = 0.1`, `[1, 2, 3]`), nor do `nan()` and `infinity()`; an optional value (`int32? :: k =
+  to_integer(s)`) is still checked only when it is stored, for now. A real never goes into an integer without
+  `int(x)`, `int32(x)`, ... `boreas convert` writes these conversions where Fortran makes them silently
+  (`n = int32(size(v))`).
 - **`real32` is real single precision**: every operation is rounded to 24 bits, so the results match
   Fortran's `real`. A real literal next to a `real32` is a `real32` (`x * 2.0`), as in Fortran.
   Values print with the shortest text that reads back (`0.1`, not `0.10000000149`).
@@ -90,7 +96,7 @@ by their size:
   the range), `real32(x)`, `real64(x)` / `real(x)`. `huge`, `epsilon` and `tiny` work for every kind.
 - Single precision is slower than double: each result is rounded and tagged with its width.
 - **Whole numbers from reals.** `floor`, `ceiling` and `nint` give an `int` for a `real` and an `int32` for a `real32`
-  (the width follows the argument, as `sqrt` does), so `floor(1.0e10)` is fine and `int32 :: n = floor(1.0e10)` stops
+  (the width follows the argument, as `sqrt` does), so `floor(1.0e10)` is fine and `int32 :: n = int32(floor(1.0e10))` stops
   with "does not fit in int32". A NaN or an answer beyond 64 bits is an error. For a 32-bit result from a `real`,
   write `int32(floor(x))`.
 - **Real overflow is an error too.** `1.0e308 * 10.0` stops the program ("too large for a real") unless the file
@@ -1028,8 +1034,8 @@ number of variables, a built-in given the wrong number of arguments or a single 
 (`upper(3)`, `size(x)` for a number `x`, `max(1, "a")`, `merge(1, 2, 5)`, an array of a kind it never takes, such as `sum(flags)` of logicals or `count(v)` of numbers, also when the array is empty), an argument a built-in never accepts (`iand(1.0, 2)`, `hypot()`, `cshift(v, 1.5)`, a mask of numbers for `pack`, `back=` that is not a logical, a `dim` written out beyond the array's dimensions, a negative or array width or count written out, a `scientific` style other than "fortran"), `stop` with a code that is not a whole number, `where` on something other than an array of logicals, a generator, section or text index that is not a whole number, and a wrapping operator (`+%`, `-%`, `*%`) on reals; and a record or interface used in a way it never allows: a constructor given too few or too many values, a field name it does not have or a value its field cannot hold (`point(z = 1.0)`, `point("a", 2.0)`), the wrong record or a number where a record or interface is wanted, an operator on records (`p == q`, `-p`), a field of a number or of a whole array, a field set on a function's result, a set field indexed like a map, a subroutine the record does not have (`call c.shrink()`), and an interface declared optional or allocatable; and a name used in a way it never allows: an `@` mark on a plain variable or missing on an out or inout parameter or a module variable, a name declared again (a parameter, an imported name), allocate or `allocated()` of an array that is not allocatable, `return 1` in a subroutine or a bare `return` in a function, a procedure parameter used as a value, a map loop variable that cannot hold the key or value, `call` of a function or a subroutine used in an expression, a value written out passed as out or inout, `sqrt[x]` or named arguments to a function, a function that returns an array or several results applied to each element of an array, and a constant array as a case value; and an array of the wrong rank, or a single value where an array is declared, given as an argument, returned, or stored in a map of arrays (`total([1.0, 2.0])` for a `real[,]` parameter, `return 5` from a function declared `-> int[]`), and an array inside an array literal (`[m, 5]` with `m` a matrix) or inside a matrix literal, and a
 `select case` on a real or an array, or with a case value of another type or a name that is not a constant, and maps and sets used as something they are not (an operator or comparison on one, a key or member of the wrong kind, indexing a set, `add` on a map, a set stored in a map, a map literal with wrong keys or values, `values()` of a map of sets, the wrong map or set stored in a record's field or returned, an array, record or `null` as a key or member, a member of the wrong kind added to a map's entry); `null` stored where it cannot be held (`int :: n = null`, `return null` from a function declared `-> int`); a file stored as another kind, or another kind as a file; a result unpacked into a variable that cannot hold it (`(a, b) = f()` with real results and int variables); and a `select` expression whose arms are of different kinds (`case 1 -> n` beside `case default -> "x"`), even when the odd arm never runs; and a function that can reach its end without returning, as in Go: its last statement must be a `return` or `stop`, an `if` with an
 `else`, a `select case` with a `case default`, or a `do while true` loop with no `exit`, each ending that way throughout (`function f must
-return a int`, at `end function`). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. (A narrowing between
-whole-number widths is allowed here, as it is when running, and checked against the value then.) Errors print as `file:line:col: message`
+return a int`, at `end function`); and a whole number stored in a narrower one, or a `real` in a `real32`, without
+the conversion written out (`int8 :: b = n`; see Number kinds). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. Errors print as `file:line:col: message`
 (column 1 when the error has no column) and the exit status is 1; a clean file prints
 nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}]}`.
 

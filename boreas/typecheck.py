@@ -1009,7 +1009,7 @@ class Checker:
         want = mt.args[1]
         if want in self.PLAIN:
             if self.plain(vt) and (vt.kind in self.PLAIN or vt.kind == "null"):
-                return self.assign_problem(Type(want), vt)
+                return self.assign_problem(Type(want), vt, value_node)
             return None
         if want in ARRAY_VALUES and vt.known and not vt.optional:
             from .interp import describe_array_type
@@ -1358,7 +1358,7 @@ class Checker:
                     if vt.kind != "interface":
                         return f"{label} is an array of shape {fmt_shape([d.value for d in field.dims])}, got {got}"
                 return None
-            problem = self.assign_problem(ft, vt) or self.conform_problem(ft, vt)
+            problem = self.assign_problem(ft, vt, node) or self.conform_problem(ft, vt)
             return f"{label}: {problem}" if problem else None
         for field, a in zip(rdef.fields, pos):
             problem = value_problem(field, a)
@@ -1438,9 +1438,60 @@ class Checker:
         problems = conformance(rdef, idef)
         return f"{rdef.name} cannot be used as {idef.name}: {problems[0]}" if problems else None
 
-    def assign_problem(self, target, value):
+    @classmethod
+    def constant(cls, e):
+        """Whether `e` is made only of number literals (`100`, `-1`, `2 * 50`, `[1, 2, 3]`, `nan()`, `-infinity()`): such a value is stored in a
+        narrower kind without a conversion, as in Go and Swift, and checked against the value."""
+        if type(e) is Num:
+            return True
+        if type(e) is Apply and e.name in ("nan", "infinity") and not e.args and not e.bracket:
+            return True                                  # exact in a real32 too
+        if type(e) is Apply and e.name == "reshape" and not e.bracket and e.args and all(cls.constant(a) for a in e.args):
+            return True                                  # a matrix of literals written as reshape([...], [2, 2])
+        if type(e) is Unary:
+            return cls.constant(e.operand)
+        if type(e) is Binary:
+            return e.op in ("+", "-", "*", "/", "**") and cls.constant(e.left) and cls.constant(e.right)
+        if type(e) is ArrayLit:
+            return all(cls.constant(x) for x in e.items)
+        if type(e) is MatrixLit:
+            return all(cls.constant(x) for row in e.rows for x in row)
+        return False
+
+    def narrowing_problem(self, target, value, node):
+        """A whole number stored in a narrower one (`int` in an `int8`), or a `real` in a `real32`, without a conversion:
+        the value might not fit or would be rounded, so it is written out (`int8(n)`, `real32(x)`), as in Go and Swift.
+        Widening is quiet; so is a value made only of number literals (`node`, None when there is no expression), and,
+        for now, an optional value (`int32? :: k = to_integer(s)`), since a conversion stops on null."""
+        if not (target.known and value.known) or target.kind == value.kind or (node is not None and self.constant(node)):
+            return None
+        if value.rank > 0 and target.rank == 0:
+            return None
+        if value.optional:            # int32(x) stops on null, so an optional is left to the run-time check for now
+            return None
+        if (target.kind in T.INTEGERS and value.kind in T.INTEGERS and self.WIDTH[target.kind] < self.WIDTH[value.kind]) \
+                or (target.kind == "real32" and value.kind == "real"):
+            if node is not None and hasattr(self, "narrowings"):       # `boreas convert` writes the conversion in
+                self.narrowings[id(node)] = target.kind
+            shown = "..."
+            if node is not None:
+                from .printer import expr as text
+                try:
+                    shown = text(node)
+                except Exception:
+                    pass
+            if len(shown) > 40:
+                shown = "..."
+            return f"cannot assign {value.kind} to {target.kind} without a conversion: write {target.kind}({shown})"
+        return None
+
+    def assign_problem(self, target, value, node=False):
         """Why `value` cannot be stored in `target` (a message like the interpreter's), or None when it can, or when the
-        checker is not sure (anything but numbers, text and logicals)."""
+        checker is not sure (anything but numbers, text and logicals). Where a value is stored, `node` is its expression
+        (None when there is none, as for a function's result): then a narrowing without a conversion is a problem too."""
+        if node is not False:
+            problem = self.assign_problem(target, value)
+            return problem or self.narrowing_problem(target, value, node)
         simple = T.NUMBERS + ("string", "logical")
         if value.known and value.kind == "null" and self.plain(target):
             typ = target.kind if target.kind in T.SCALAR_KINDS else \
@@ -1625,6 +1676,11 @@ class Checker:
                 if problem:
                     self.error(f"function {self.func.name} must return {problem}", s)
                     break
+                problem = self.narrowing_problem(parse(typ, self.scope), self.type_of_node(v), v) \
+                    if isinstance(s, ReturnMany) and isinstance(typ, str) else None
+                if problem:
+                    self.error(f"function {self.func.name}: {problem}", s)
+                    break
         if isinstance(s, (Assign, Decl)):
             v = s.value if isinstance(s, Assign) else s.init
             if isinstance(v, Var) and v.name in self.procs:
@@ -1644,7 +1700,7 @@ class Checker:
             if isinstance(f.ret, ResultList) and len(f.ret.types) == len(s.targets):
                 scope = self.interp.scopes.get(id(f), self.scope)
                 for (target, _), typ in zip(s.targets, f.ret.types):
-                    problem = self.assign_problem(self.type_of_node(target), parse(typ, scope)) \
+                    problem = self.assign_problem(self.type_of_node(target), parse(typ, scope), None) \
                         if target is not None and isinstance(typ, str) else None
                     if problem:
                         self.error(problem, s)
@@ -1737,7 +1793,7 @@ class Checker:
                 inner = self.collection_problem(tt, s.value, self.type_of_node(s.value))
                 if inner:
                     return self.error(f"'{who}': {inner}", s)
-            problem = self.assign_problem(tt, self.type_of_node(s.value)) \
+            problem = self.assign_problem(tt, self.type_of_node(s.value), s.value) \
                 or self.conform_problem(tt, self.type_of_node(s.value))
             if problem:
                 self.error(problem, s)
@@ -1746,7 +1802,7 @@ class Checker:
             inner = self.collection_problem(env.get(s.name, UNKNOWN), s.init, self.type_of_node(s.init))
             if inner:
                 return self.error(f"'{s.name}': {inner}", s)
-            problem = self.assign_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init)) \
+            problem = self.assign_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init), s.init) \
                 or self.conform_problem(env.get(s.name, UNKNOWN), self.type_of_node(s.init))
             if problem:
                 self.error(problem, s)
@@ -1757,7 +1813,7 @@ class Checker:
             inner = self.collection_problem(ret, s.value, self.type_of_node(s.value))
             if inner:
                 return self.error(f"function {self.func.name}: {inner}", s)
-            problem = self.assign_problem(ret, self.type_of_node(s.value)) or self.conform_problem(ret, self.type_of_node(s.value))
+            problem = self.assign_problem(ret, self.type_of_node(s.value), s.value) or self.conform_problem(ret, self.type_of_node(s.value))
             if problem:
                 self.error(f"function {self.func.name}: {problem}", s)
         elif isinstance(s, Select) and not isinstance(s, SelectType):
@@ -1840,7 +1896,7 @@ class Checker:
             elif ptype.rank == 0 and atype.rank > 0:
                 continue                                   # a function of single values runs once per element
             else:
-                problem = self.assign_problem(ptype, atype) or self.conform_problem(ptype, atype)
+                problem = self.assign_problem(ptype, atype, a) or self.conform_problem(ptype, atype)
                 if problem:
                     self.error(f"argument '{pname}': {problem}", node)
 

@@ -18,6 +18,7 @@ from .kinds import round32
 from .printer import to_source
 from .callmarks import fill_marks
 from .matrixlit import matrixify
+from .conversions import add_conversions
 from .tree import rewrite, walk
 from .fformat import FormatError, parse_format, render, substitute
 
@@ -5738,6 +5739,7 @@ def convert_free(src, label, before=()):
     unit, trailing, findings = parse_fortran(src)
     fill_marks(unit)                       # Fortran does not mark the arguments a call changes
     matrixify(unit)                        # reshape of plain numbers becomes a [1, 2; 3, 4] literal
+    add_conversions(unit)                  # Fortran narrows quietly (n = size(v)); Boreas writes int32(size(v))
     findings = list(before) + findings
     trailing = [f"TODO(convert): {msg}" for _, kind, msg in before if kind == "todo"] + list(trailing)
     todos = sum(1 for f in findings if f[1] == "todo")

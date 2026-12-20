@@ -119,7 +119,7 @@ class FixtureTests(unittest.TestCase):
         text, findings = convert(src)
         self.assertEqual(todos(findings), [])
         self.assertIn("do i_i = 1, 2", text)
-        self.assertIn("@i = max(1, 3)", text)
+        self.assertIn("@i = int32(max(1, 3))", text)
 
     def test_variables_named_like_module_words_are_renamed(self):
         src = "program p\n  integer :: use\ninteger :: public\n  use = 1\n  public = 2\n  print *, use + public\nend program\n"

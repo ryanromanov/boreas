@@ -69,7 +69,7 @@ class ConvertTests(unittest.TestCase):
             "  print *, ichar('A'), char(66), command_argument_count()\nend program\n")
         self.assertEqual(todos(findings), [])
         self.assertIn("arg = argument(1)", text)
-        self.assertIn("r = random()", text)
+        self.assertIn("r = real32(random())", text)
         self.assertIn("println(iachar(\"A\"), achar(66), argument_count())", text)
         self.assertNotIn("random_init", text)
 

@@ -103,7 +103,7 @@ int :: j
 allocate m[2, 3]
 do j = 1, 3
   do i = 1, 2
-    m[i, j] = 10 * i + j
+    m[i, j] = int32(10 * i + j)
   end do
 end do
 println(m)
