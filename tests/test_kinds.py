@@ -49,6 +49,16 @@ class IntegerWidthTests(unittest.TestCase):
         fails(self, "  int32 :: n = 2147483647\n  println(1 + n)", "does not fit in int32")
         self.assertEqual(one("int32(5) + 3000000000"), "3000000005")           # too big for 32 bits: the 64-bit int wins
 
+    def test_a_literal_next_to_an_int8_or_int16_takes_that_width(self):
+        self.assertEqual(run("  int8 :: b = 100\n  int16 :: h = 1000\n  int8[3] :: v = [1, 2, 3]\n"
+                             "  println(b + 1, h * 3, max(b, 5), v + 1, [b, 1], b + 300)"),
+                         ["101 3000 100 [2, 3, 4] [100, 1] 400"])        # 300 does not fit in 8 bits: the int wins
+        fails(self, "  int8 :: b = 127\n  println(b + 1)", "127 + 1: 128 does not fit in int8")
+        fails(self, "  int8 :: b = 100\n  println(b * 2 / 4)", "100 * 2: 200 does not fit in int8")    # at the multiplication
+        fails(self, "  int16 :: h = 30000\n  println(2 * h)", "2 * 30000: 60000 does not fit in int16")
+        self.assertEqual(run("  int8 :: a = 127\n  int16 :: b = 32767\n  println(a +% 1, b +% 1, a *% 2)"),
+                         ["-128 -32768 -2"])                              # wrapping happens at the operand's width
+
     def test_the_largest_integer_is_fine(self):
         self.assertEqual(one("2147483647"), "2147483647")
         self.assertEqual(one("2147483646 + 1"), "2147483647")

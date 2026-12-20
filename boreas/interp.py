@@ -77,6 +77,21 @@ def _is_int32(v):
     return type(v) is Int32 or (type(v) is Array and bool(v.data) and type(v.data[0]) is Int32)
 
 
+NARROW_CLASSES = (Int8, Int16, Int32)          # narrowest first
+
+
+def _narrow_int(v):
+    """The class of an int8, int16 or int32 value (or array of them), or None: a whole-number literal next to it takes
+    that width, if it fits."""
+    t = type(v.data[0]) if type(v) is Array and v.data else type(v)
+    return t if t in NARROW_CLASSES else None
+
+
+def _fits(cls, n):
+    lo, hi = INT_RANGE[TYPE_NAMES[cls]]
+    return lo <= n <= hi
+
+
 def _is_literal(e):
     return type(e) is Num or (type(e) is Unary and type(e.operand) is Num)
 
@@ -2379,8 +2394,10 @@ class Interp:
             return [self.as_kind(t.kind, v, lit) for v, lit in zip(values, flags)]
         if not values or any(type_of(v) not in NUMERIC for v in values):
             return values
-        if any(type(v) is Int32 for v in values):
-            values = [Int32(v) if type(v) is int and lit and LO32 <= v <= HI32 else v for v, lit in zip(values, flags)]
+        narrow = [type(v) for v in values if type(v) in NARROW_CLASSES]
+        if narrow:
+            cls = max(narrow, key=NARROW_CLASSES.index)
+            values = [cls(v) if type(v) is int and lit and _fits(cls, v) else v for v, lit in zip(values, flags)]
         if any(type(v) is Real32 for v in values):
             values = [SINGLE_LITERALS.get(v) or single_literal(v) if type(v) is float and lit else v
                       for v, lit in zip(values, flags)]
@@ -2715,10 +2732,10 @@ class Interp:
             right = SINGLE_LITERALS.get(right) or single_literal(right)
         elif type(left) is float and _is_literal(e.left) and _is_real32(right):
             left = SINGLE_LITERALS.get(left) or single_literal(left)
-        elif type(right) is int and _is_literal(e.right) and _is_int32(left) and LO32 <= right <= HI32:
-            right = Int32(right)                  # a whole-number literal next to an int32 is an int32 (as in Fortran)
-        elif type(left) is int and _is_literal(e.left) and _is_int32(right) and LO32 <= left <= HI32:
-            left = Int32(left)
+        elif type(right) is int and _is_literal(e.right) and _narrow_int(left) and _fits(_narrow_int(left), right):
+            right = _narrow_int(left)(right)      # a whole-number literal next to an int32 is an int32 (int8, int16 too)
+        elif type(left) is int and _is_literal(e.left) and _narrow_int(right) and _fits(_narrow_int(right), left):
+            left = _narrow_int(right)(left)
         return left, right
 
     def negate(self, x):
@@ -3105,8 +3122,10 @@ class Interp:
                 raise LangError(f"line {e.line}: '{e.name}' is a subroutine; use 'call {e.name}(...)'")
             return self.call_function(f, args, e.line, e)
         if e.name in BUILTINS or e.name in ELEMENTAL:
-            if any(_is_int32(a) for a in args):       # as in a binary operation: a literal next to an int32 is an int32
-                args = [Int32(a) if type(a) is int and _is_literal(n) and LO32 <= a <= HI32 else a
+            narrow = [_narrow_int(a) for a in args if _narrow_int(a)]
+            if narrow:                                # as in a binary operation: a literal next to an int32 is an int32
+                cls = max(narrow, key=NARROW_CLASSES.index)
+                args = [cls(a) if type(a) is int and _is_literal(n) and _fits(cls, a) else a
                         for a, n in zip(args, e.args)]
             if any(_is_real32(a) for a in args):      # ... and a real literal next to a real32 is a real32
                 args = [SINGLE_LITERALS.get(a) or single_literal(a) if type(a) is float and _is_literal(n) else a

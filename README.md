@@ -66,7 +66,9 @@ by their size:
   hashes and random-number generators that rely on it: `seed = (seed *% 1103515245) +% 12345`
   with `int32 :: seed`. Everything else is checked.
 - **A whole-number literal next to an `int32` is an `int32`**, as `2.0` next to a `real32` is a `real32`: `n + 1` and
-  `seed *% 1103515245` keep their 32 bits. A literal that does not fit in 32 bits stays an `int`.
+  `seed *% 1103515245` keep their 32 bits. The same goes for `int8` and `int16`: with `int8 :: b`, `b + 1` is an `int8`,
+  so `b * 2` stops as soon as the product does not fit in 8 bits, and `b +% 1` wraps at 8 bits. A literal that does not
+  fit in the width stays an `int` (`b + 300`).
 - **`integer` is now `int`.** Older programs that say `integer :: n` get an error that names the new spellings;
   `python3 tools/rename_integer.py FILE...` rewrites them (`--int32` keeps the old 32-bit meaning, for a program
   that relied on it, such as a hash that wraps).

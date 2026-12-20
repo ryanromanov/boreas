@@ -18,6 +18,8 @@ from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case
 from .tree import STATEMENTS, bodies, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import INT_RANGE, LO32, HI32
+
+NARROW_INTS = ("int8", "int16", "int32")    # narrowest first: a whole-number literal next to one takes its width
 from .lexer import LangError
 from .interp import article_for
 
@@ -651,10 +653,10 @@ class Checker:
             rt = Type("real32", rt.rank)
         elif lt.kind == "real" and self.is_literal(e.left) and rt.kind == "real32":
             lt = Type("real32", lt.rank)
-        elif rt.kind == "int" and self.int32_literal(e.right) and lt.kind == "int32":
-            rt = Type("int32", rt.rank)                      # a whole-number literal next to an int32 is an int32
-        elif lt.kind == "int" and self.int32_literal(e.left) and rt.kind == "int32":
-            lt = Type("int32", lt.rank)
+        elif rt.kind == "int" and lt.kind in NARROW_INTS and self.int_literal(e.right, lt.kind):
+            rt = Type(lt.kind, rt.rank)                      # a whole-number literal next to an int32 is an int32 (int8, int16 too)
+        elif lt.kind == "int" and rt.kind in NARROW_INTS and self.int_literal(e.left, rt.kind):
+            lt = Type(rt.kind, lt.rank)
         if lt.kind == "null" or rt.kind == "null":
             return LOGICAL if op in ("==", "/=") else UNKNOWN
         self.check_operands(e, lt, rt)
@@ -672,11 +674,12 @@ class Checker:
         return UNKNOWN
 
     @staticmethod
-    def int32_literal(e):
-        """Is `e` a whole-number literal (or its negative) that fits in 32 bits?"""
+    def int_literal(e, kind="int32"):
+        """Is `e` a whole-number literal (or its negative) that fits in `kind` (int8, int16 or int32)?"""
         n = e.value if type(e) is Num else (-e.operand.value if type(e) is Unary and e.op == "-" and type(e.operand) is Num
                                             else None)
-        return isinstance(n, int) and not isinstance(n, bool) and LO32 <= n <= HI32
+        lo, hi = INT_RANGE[kind]
+        return isinstance(n, int) and not isinstance(n, bool) and lo <= n <= hi
 
     @staticmethod
     def is_literal(e):
@@ -773,8 +776,10 @@ class Checker:
             return UNKNOWN
         name = e.name
         scope = self.scope
-        if name not in env and any(a.kind == "int32" for a in args):     # as in a binary operation
-            args = [Type("int32", a.rank) if a.kind == "int" and self.int32_literal(n) else a
+        narrow = [a.kind for a in args if a.kind in NARROW_INTS]
+        if name not in env and narrow:                   # as in a binary operation: the widest narrow width given
+            k = max(narrow, key=NARROW_INTS.index)
+            args = [Type(k, a.rank) if a.kind == "int" and self.int_literal(n, k) else a
                     for a, n in zip(args, arg_nodes)]
         if name not in env and any(a.kind == "real32" for a in args):
             args = [Type("real32", a.rank) if a.kind == "real" and self.is_literal(n) else a
