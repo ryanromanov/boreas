@@ -20,7 +20,7 @@ from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
 from .interp import conformance
-from .kinds import INT_BITS
+from .kinds import INT_BITS, INT_RANGE
 from .tree import bodies, is_node, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
@@ -3336,7 +3336,7 @@ class Compiler:
         if ka == kb:
             return ka
         for lit, other, kl, ko in ((a, b, ka, kb), (b, a, kb, ka)):
-            if isinstance(lit, Num) and (kl, ko) in (("real", "real32"), ("int", "int32")):
+            if isinstance(lit, Num) and (kl, ko) in (("real", "real32"), ("int", "int32"), ("int", "int16"), ("int", "int8")):
                 return ko
         return None
 
@@ -3464,8 +3464,8 @@ class Compiler:
             return f"rt_r32({atom}, {self.line})"
         if to == "int" and kind == "int32":
             return f"((int64_t){atom})"
-        if to == "int32" and kind == "int":                    # only a literal next to an int32 (the checker says so)
-            return f"((int32_t){atom})"
+        if to in ("int8", "int16", "int32") and kind == "int":     # only a literal next to one (the checker says so)
+            return f"(({CSCALAR[to]}){atom})"
         raise NotCompiled(f"a conversion from {kind} to {to}")
 
     def narrow(self, atom, kind, to, line, what=""):
@@ -3487,8 +3487,10 @@ class Compiler:
             if number is not None and v.t.rank == 0:
                 raw = self.last_raw[id(a)].t.kind
                 signed = -number.value if number is not a and a.op == "-" else number.value
-                if "int32" in kinds and raw == "int" and -2 ** 31 <= signed < 2 ** 31:
-                    v = V(Type("int32"), self.tmp("int32_t", f"((int32_t){v.atom})"))
+                narrow = [k for k in ("int32", "int16", "int8") if k in kinds]     # the widest narrow width given
+                lo, hi = INT_RANGE[narrow[0]] if narrow else (0, -1)
+                if narrow and raw == "int" and lo <= signed <= hi:
+                    v = V(Type(narrow[0]), self.tmp(CSCALAR[narrow[0]], f"(({CSCALAR[narrow[0]]}){v.atom})"))
                 elif "real32" in kinds and raw == "real":
                     v = V(Type("real32"), self.tmp("float", f"rt_r32({self.last_raw[id(a)].atom}, {line})"))
             out.append(v)
