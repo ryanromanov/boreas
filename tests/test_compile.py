@@ -46,6 +46,49 @@ def prog(body, defs=""):
     return defs + "program t\n" + body + "\nend program\n"
 
 
+# optional items and null written in array and matrix literals: printed, stored, or used (where an absent one stops)
+NULL_LITERAL_CASES = {
+    'matrix size k set': ('', '  int? :: k = 3\n  println(size([1, 2; k, 4]))'),
+    'matrix size k absent': ('', '  int? :: k\n  println("start")\n  println(size([1, 2; k, 4]))'),
+    'matrix sum real k': ('', '  real? :: k = 2.5\n  println(sum([1.0, 2.0; k, 4.0]))'),
+    'matrix stored k set': ('', '  int? :: k = 3\n  int[2, 2] :: m = [1, 2; k, 4]\n  println(m)'),
+    'matrix stored k absent': ('', '  int? :: k\n  int[2, 2] :: m = [1, 2; k, 4]\n  println(m)'),
+    'matrix assigned k absent': ('', '  int? :: k\n  int[2, 2] :: m\n  m = [1, 2; k, 4]\n  println(m)'),
+    'matrix wrong shape k absent': ('', '  int? :: k\n  int[3, 2] :: m\n  m = [1, 2; k, 4]'),
+    'matrix printed k set': ('', '  int? :: k = 3\n  println([1, 2; k, 4])'),
+    'matrix printed k absent': ('', '  int? :: k\n  println([1, 2; k, 4])'),
+    'print null': ('', '  println([1, null])'),
+    'print null string': ('', '  println(["a", null, "b"])'),
+    'print null logical': ('', '  println([true, null])'),
+    'print null and k': ('', '  int? :: k = 5\n  println([null, k, 3])'),
+    'print null real': ('', '  println([1.5, null])'),
+    'size null': ('', '  println(size([1, null]))'),
+    'stored null': ('', '  int[2] :: a = [1, null]\n  println(a)'),
+    'assigned null': ('', '  int[2] :: a\n  a = [1, null]'),
+    'null in matrix': ('', '  println(size([1, null; 3, 4]))'),
+    'null in sum': ('', '  println(sum([1, null]))'),
+    'real matrix print absent': ('', '  real? :: k\n  println([1.5, 2.0; k, 4.0])'),
+    'real matrix print set': ('', '  real? :: k = 0.1\n  println([1.5, 2.0; k, 4.0])'),
+    'null in printed matrix': ('', '  println([1, 2; null, 4])'),
+    'int32 null': ('', '  int32 :: a = 7\n  println([a, null])'),
+    'logical matrix': ('', '  logical? :: b\n  println([true, b; false, true])'),
+    'string null stored': ('', '  string[2] :: w = ["a", null]'),
+    'string k printed': ('', '  string? :: k\n  println(["a", k, null])'),
+    'string null size': ('', '  println(size(["a", null]))'),
+    'matrix 1 col': ('', '  int? :: k = 1\n  println([k; 2; 3])'),
+    'matrix 1 row': ('', '  int? :: k\n  println([k, 2, 3; 4, 5, 6])'),
+    'order of items': ('function f(int :: n) -> int\n  println("f", n)\n  return n\nend function\n\n', '  int? :: k\n  println([f(1), k; f(2), null])'),
+}
+
+
+@unittest.skipUnless(HAVE_CC, "needs a C compiler")
+class NullLiteralTests(unittest.TestCase):
+    def test_optional_and_null_items_of_literals_are_the_interpreters(self):
+        for name, (defs, body) in NULL_LITERAL_CASES.items():
+            with self.subTest(name):
+                same_as_interpreter(self, prog(body, defs))
+
+
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
 # one program per case: each stops with an error, or prints, at the very ends of the integer ranges
 def lowest(kind, name="a"):

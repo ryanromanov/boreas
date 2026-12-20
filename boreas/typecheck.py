@@ -645,6 +645,9 @@ class Checker:
             kind = self.one_kind(list(leaves(items)), "items of the array literal", None)
             return Type(kind, rank) if kind is not None else UNKNOWN
         kinds = {(t.kind, t.name) for t in ts}
+        if len(kinds) == 2 and ("null", "") in kinds and all(t.rank == 0 for t in ts) \
+                and next(k for k in kinds if k[0] != "null")[0] in ("int", "int32", "real", "real32", "logical", "string"):
+            kinds.discard(("null", ""))                     # [1, null]: the kind of the other items (null has no kind)
         if len(kinds) == 1 and all(t.rank in (0, 1) for t in ts):
             kind, name = next(iter(kinds))
             return Type(kind, rank, False, name)

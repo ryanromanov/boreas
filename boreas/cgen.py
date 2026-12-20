@@ -1214,7 +1214,7 @@ class Compiler:
                     if s.init is not None:
                         self.check_coll_value(s.init, t, s)
                     continue
-                if s.init is not None and t.rank == 1 and not t.optional and not isrec(t):
+                if s.init is not None and t.rank in (1, 2) and not t.optional and not isrec(t):
                     self.opt_literal(s.init, t.kind)              # int[2] :: a = [k, 1]
                 if s.init is not None:
                     self.opt_ok.add(id(s.init))
@@ -1610,7 +1610,7 @@ class Compiler:
             self.fits(s.value, self.nested_type(self.entry_map(root, True).args[1]).kind, "the array element", s)
             return
         tt = self.vars_type(root.name, body, f)
-        if isinstance(root, Var) and tt is not None and tt.rank == 1 and not tt.optional and not isrec(tt):
+        if isinstance(root, Var) and tt is not None and tt.rank in (1, 2) and not tt.optional and not isrec(tt):
             self.opt_literal(s.value, tt.kind)                    # a = [k, 1]
         if tt is not None and tt.kind in COLLECTIONS:
             if isinstance(root, Apply):                  # age["ann"] = 31
@@ -2689,7 +2689,7 @@ class Compiler:
         t0 = self.types.get(id(e))
         if t0 is not None and (t0.optional or t0.kind == "null") and id(e) not in self.opt_ok:
             self.refuse("an optional value (or null) where a plain value is needed", e)
-        if kind is ArrayLit and id(e) not in self.lit_stored:   # [k, 1] used anywhere else: an absent item stops it at once
+        if kind in (ArrayLit, MatrixLit) and id(e) not in self.lit_stored:   # [k, 1] used anywhere else: an absent item stops it at once
             self.opt_literal(e, "hold")
         self.check_small(e)
         if kind is Str:
@@ -3127,7 +3127,8 @@ class Compiler:
         """`["a", name, first + "!"]`: at least one item, every one a single text that is certainly there."""
         t = self.types.get(id(e))
         return bool(e.items) and t is not None and t.kind == "string" and t.rank == 1 and all(
-            (x := self.types.get(id(item))) is not None and x.kind == "string" and x.rank == 0 and (not x.optional or id(e) in self.opt_lits)
+            (x := self.types.get(id(item))) is not None and x.kind in ("string", "null") and x.rank == 0
+            and (not absent_ok(x) or id(e) in self.opt_lits)
             for item in e.items)                         # (an optional one only where it is stored or printed: see opt_literal)
 
     def check_dynamic_literal(self, e):
@@ -3944,8 +3945,7 @@ class Compiler:
         shape = f"{rows}, {cols}, 1" if rank == 2 else f"{rows}, 1, 1"
         self.emit(f"rt_alloc_{kind}(&{res}, {rank}, {shape}, {self.line});")
         values = [self.lit_item(e, x, kind) for x in items]       # in order, then stored
-        if isinstance(e, ArrayLit):
-            self.lit_hold_check(e)
+        self.lit_hold_check(e)
         for n, atom in enumerate(values):
             pos = n if rank == 1 else (n // cols) + (n % cols) * rows
             self.emit(f"{res}.data[{pos}] = {atom};")
@@ -3955,12 +3955,15 @@ class Compiler:
         """An item of the array literal `e` as a value of `kind`. An optional one (in a literal that is stored or printed) is
         held with its flag (in `lit_has`), and is the zero value when absent."""
         xt = self.types[id(x)]
-        if id(e) not in self.opt_lits or not xt.optional:
+        if id(e) not in self.opt_lits or not absent_ok(xt):
             return self.scalar(x, kind)
+        zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
+        if xt.kind == "null":                                     # `null` written in the literal: never there
+            self.lit_has.setdefault(id(e), []).append("false")
+            return zero
         v = self.raw(x)
         held = self.tmp(cscalar(v.t), v.atom)
         self.lit_has.setdefault(id(e), []).append(f"{held}.has")
-        zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
         return f"({held}.has ? {self.cast(held + '.v', xt.kind, kind) if kind != 'string' else held + '.v'} : {zero})"
 
     def lit_hold_check(self, e):
@@ -3969,9 +3972,12 @@ class Compiler:
         if self.opt_lits.get(id(e)) != "hold":
             return
         flags = iter(self.lit_has.pop(id(e), []))
-        for n, x in enumerate(e.items, 1):
-            if self.types[id(x)].optional:
-                self.emit(f'if (!{next(flags)}) rt_fail({self.line}, "an array cannot hold null: item {n} of the array literal '
+        cols = len(e.rows[0]) if isinstance(e, MatrixLit) else 0
+        for n, x in enumerate(lit_items(e), 1):
+            if absent_ok(self.types[id(x)]):
+                where = f"row {(n - 1) // cols + 1}, item {(n - 1) % cols + 1} of the matrix literal" if cols else \
+                    f"item {n} of the array literal"
+                self.emit(f'if (!{next(flags)}) rt_fail({self.line}, "an array cannot hold null: {where} '
                           f'has no value (check with present() or use ?\\?)");')
 
     def lit_null_check(self, e, line):
@@ -4540,19 +4546,21 @@ class Compiler:
         if use != "hold":
             self.lit_stored.add(id(e))
         t = self.types.get(id(e))
-        if not (isinstance(e, ArrayLit) and e.items and t is not None and t.rank == 1 and not t.optional
+        if not (isinstance(e, (ArrayLit, MatrixLit)) and lit_items(e) and t is not None and not t.optional
+                and t.rank == (1 if isinstance(e, ArrayLit) else 2)
                 and t.kind in ("int", "int32", "real", "real32", "logical", "string")):
             return
-        its = [self.types.get(id(x)) for x in e.items]
-        if any(isinstance(x, Gen) or xt is None or xt.rank != 0 for x, xt in zip(e.items, its)) or not any(xt.optional for xt in its):
+        items = lit_items(e)
+        its = [self.types.get(id(x)) for x in items]
+        if any(isinstance(x, Gen) or xt is None or xt.rank != 0 for x, xt in zip(items, its)) or not any(absent_ok(xt) for xt in its):
             return
-        if any((xt.kind == "string") != (t.kind == "string") or xt.kind == "complex" for xt in its):
+        if any(xt.kind != "null" and ((xt.kind == "string") != (t.kind == "string") or xt.kind == "complex") for xt in its):
             return
         if use != "print" and ((t.kind in WHOLE and use in WHOLE and WHOLE.index(use) < WHOLE.index(t.kind))
                                or (t.kind == "real" and use == "real32")):
             return          # (an item that does not fit would be the interpreter's error before a later absent one)
         self.opt_lits[id(e)] = use
-        self.opt_ok.update(id(x) for x, xt in zip(e.items, its) if xt.optional)
+        self.opt_ok.update(id(x) for x, xt in zip(items, its) if absent_ok(xt))
 
     def may_be_null(self, node, message):
         """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with the
@@ -6652,11 +6660,14 @@ class Compiler:
             if self.opt_lits.get(id(a)) == "print":            # [k, 1]: every item worked out (held), then written one by one
                 kind = self.types[id(a)].kind
                 items = []
-                for x in a.items:
+                for x in lit_items(a):
                     xt = self.types[id(x)]
+                    if xt.kind == "null":
+                        items.append((xt, None))
+                        continue
                     v = self.raw(x) if xt.optional else V(Type(kind), self.scalar(x, kind))
                     items.append((xt, self.tmp(cscalar(v.t), v.atom) if xt.optional or kind != "string" else v.atom))
-                parts.append(("optlit", kind, items))
+                parts.append(("optlit", kind, (items, len(a.rows[0]) if isinstance(a, MatrixLit) else 0)))
                 continue
             v = V(self.types[id(a)], self.coll_value(a, self.types[id(a)])) if isinstance(a, CollLit) else self.value(a)
             if v.t.optional:
@@ -6679,16 +6690,23 @@ class Compiler:
                 self.emit("rt_write_sep();")
             if kind == "null":
                 self.emit('rt_write_str("null");')
-            elif kind == "optlit":
+            elif kind == "optlit":                     # a matrix literal is written by rows: [[1, 2], [3, 4]]
+                items, cols = atom
                 self.emit("fputc('[', rt_out);")
-                for n, (xt, held) in enumerate(atom):
-                    if n:
+                for n, (xt, held) in enumerate(items):
+                    if cols and n % cols == 0:
+                        self.emit(f'fputs("{", " if n else ""}[", rt_out);')
+                    elif n:
                         self.emit('fputs(", ", rt_out);')
-                    if xt.optional:
+                    if xt.kind == "null":
+                        self.emit('rt_write_str("null");')
+                    elif xt.optional:
                         val = f"{held}.v" if rank == "string" else self.cast(f"{held}.v", xt.kind, rank)
                         self.emit(f'if ({held}.has) {WRITERS[rank]}({val}); else rt_write_str("null");')
                     else:
                         self.emit(f"{WRITERS[rank]}({held});")
+                    if cols and n % cols == cols - 1:
+                        self.emit("fputc(']', rt_out);")
                 self.emit("fputc(']', rt_out);")
             elif rank == 0:
                 self.emit(f"{'w_' + kind[4:] if kind.startswith('rec:') else WRITERS[kind]}({atom});")
@@ -7181,6 +7199,16 @@ def is_clang(cc):
         except OSError:
             _CLANG[cc] = False
     return _CLANG[cc]
+
+
+def lit_items(e):
+    """The items of an array or matrix literal, in reading order."""
+    return list(e.items) if isinstance(e, ArrayLit) else [x for row in e.rows for x in row]
+
+
+def absent_ok(t):
+    """An item of an array literal that may have no value: an optional one, or `null` written there."""
+    return t is not None and (t.optional or t.kind == "null")
 
 
 def c_flags(cc=None):
