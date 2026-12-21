@@ -662,8 +662,11 @@ class Checker:
         self.check_operands(e, lt, rt)
         if lt.is_number and rt.is_number and e.op not in ("and", "or"):    # both sides are converted to the wider kind
             kind = promote(lt.kind, rt.kind)
-            for node in (e.left, e.right):
+            for node, t in ((e.left, lt), (e.right, rt)):
                 self.convert(node, Type(kind), literal=self.is_literal(node))
+                problem = self.division_problem(Type(kind), t, node) if op != "**" or node is e.left else None
+                if problem:                                  # (a whole-number power stays whole: x ** (n / 2))
+                    self.error(problem)
         rank = self.broadcast(lt, rt)
         if op in ("==", "/=", "<", "<=", ">", ">=", "and", "or"):
             return Type("logical", rank)
@@ -1458,6 +1461,33 @@ class Checker:
             return all(cls.constant(x) for row in e.rows for x in row)
         return False
 
+    def divides_whole(self, e):
+        """Whether the whole number `e` comes from a division of whole numbers, directly or through + - * (`(a + b) / 2`,
+        `a / b * 3`). What a function or a written conversion gives (`real(a / b)`, `mod(a / b, 2)`) does not count."""
+        if type(e) is Unary:
+            return self.divides_whole(e.operand)
+        if type(e) is Binary and e.op in ("+", "-", "*", "/"):
+            t = self.type_of_node(e)
+            return t.known and t.kind in T.INTEGERS and (e.op == "/" or self.divides_whole(e.left) or self.divides_whole(e.right))
+        return False
+
+    def division_problem(self, target, value, node):
+        """A division of whole numbers whose result becomes a real (`real :: avg = total / count`): the fraction is
+        already gone by then, which is seldom meant, so what is meant is written out."""
+        if node is None or not (target.known and value.known) or target.kind not in T.REALS + ("complex",) \
+                or value.kind not in T.INTEGERS or not self.divides_whole(node):
+            return None
+        kind = "real32" if target.kind == "real32" else "real"
+        if hasattr(self, "narrowings"):                      # `boreas convert` keeps what Fortran does: real(a / b)
+            self.narrowings[id(node)] = kind
+        from .printer import expr as text
+        shown = text(node)
+        advice = f"write {kind}({shown}) if that is meant" if len(shown) <= 40 else f"write {kind}(...) around it if that is meant"
+        if type(node) is Binary and node.op == "/" and len(shown) <= 40:
+            right = text(node.right) if not isinstance(node.right, Binary) else f"({text(node.right)})"
+            advice = f"write {kind}({text(node.left)}) / {right} to keep it, or {kind}({shown}) to drop it"
+        return f"dividing whole numbers drops the fraction before the result becomes a {target.kind}: {advice}"
+
     def narrowing_problem(self, target, value, node):
         """A whole number stored in a narrower one (`int` in an `int8`), or a `real` in a `real32`, without a conversion:
         the value might not fit or would be rounded, so it is written out (`int8(n)`, `real32(x)`), as in Go and Swift.
@@ -1491,7 +1521,7 @@ class Checker:
         (None when there is none, as for a function's result): then a narrowing without a conversion is a problem too."""
         if node is not False:
             problem = self.assign_problem(target, value)
-            return problem or self.narrowing_problem(target, value, node)
+            return problem or self.narrowing_problem(target, value, node) or self.division_problem(target, value, node)
         simple = T.NUMBERS + ("string", "logical")
         if value.known and value.kind == "null" and self.plain(target):
             typ = target.kind if target.kind in T.SCALAR_KINDS else \
@@ -1676,7 +1706,8 @@ class Checker:
                 if problem:
                     self.error(f"function {self.func.name} must return {problem}", s)
                     break
-                problem = self.narrowing_problem(parse(typ, self.scope), self.type_of_node(v), v) \
+                rt, vt = parse(typ, self.scope), self.type_of_node(v)
+                problem = self.narrowing_problem(rt, vt, v) or self.division_problem(rt, vt, v) \
                     if isinstance(s, ReturnMany) and isinstance(typ, str) else None
                 if problem:
                     self.error(f"function {self.func.name}: {problem}", s)

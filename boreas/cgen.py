@@ -1465,9 +1465,12 @@ class Compiler:
                    "real32": ("real32", "int", "int32")}   # (no narrowing: its error would be checked at the store)
     WHERE_MATHS = ("sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh")
 
+    WHERE_CONVERSIONS = ("int8", "int16", "int32", "int64", "int", "real32", "real64", "real")
+
     def where_expr_ok(self, e, node):
         """Inside a `where` the interpreter puts an error of an operator on the line of the whole `where`, but one of an array
-        subscript or a math function on its own line, so only expressions made of those (and variables and literals) are compiled."""
+        subscript or a math function on its own line, so only expressions made of those (and variables, literals and conversions,
+        whose errors are on the line of the `where` too: see `elemental`) are compiled."""
         for n in walk(e):
             k = type(n)
             if k in (Var, Num, Bool, Str, Unary, Binary, Slice):
@@ -1475,7 +1478,7 @@ class Compiler:
             if k is Apply and n.bracket and not n.chain and n.name in self.vtypes and self.vtypes[n.name] is not None \
                     and self.vtypes[n.name].rank > 0 and self.vtypes[n.name].kind in self.FITS:
                 continue
-            if k is Apply and not n.bracket and not n.chain and n.name in self.WHERE_MATHS and len(n.args) == 1 and n.name not in self.vtypes \
+            if k is Apply and not n.bracket and not n.chain and n.name in self.WHERE_MATHS + self.WHERE_CONVERSIONS and len(n.args) == 1 and n.name not in self.vtypes \
                     and self.fn(n.name) is None:
                 continue
             self.refuse("an expression inside where that is not numbers, subscripts and math functions", node)
@@ -4808,6 +4811,8 @@ class Compiler:
 
     def elemental(self, name, x, kind, was_int, line):
         """The C expression of the one-argument function `name` of the single value `x` (of `kind`), and its result kind."""
+        if self.where_top and name in self.WHERE_CONVERSIONS:           # the interpreter names the line of the `where`
+            line = self.where_top
         if kind == "complex":
             if name == "abs":
                 return "real", f"rt_cx_abs({x}, {line})"
@@ -4831,7 +4836,7 @@ class Compiler:
                 return "real32", f"fabsf({x})"
             return "real", f"fabs({x})"
         if name == "real32":
-            return "real32", self.cast(x, kind, "real32")
+            return "real32", f"rt_r32({x}, {line})" if kind == "real" else self.cast(x, kind, "real32")
         if name in ("floor", "ceiling", "nint"):             # a whole number stays as it is; a real gives an int (an int32 for a real32)
             if kind in ("int", "int32"):
                 return kind, x
