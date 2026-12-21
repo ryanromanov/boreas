@@ -22,7 +22,7 @@ end subroutine
 
 subroutine relay(out int :: k, out real32 :: x)
   call set(@k)
-  @x = k * 0.5
+  @x = real32(k * 0.5)
   @k = k + 1
 end subroutine
 

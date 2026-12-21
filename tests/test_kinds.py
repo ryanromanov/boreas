@@ -82,12 +82,12 @@ class IntegerWidthTests(unittest.TestCase):
 
     def test_mixing_widths_gives_the_wider(self):
         self.assertEqual(run("  int8 :: a = 100\n  int16 :: b = 300\n  println(a + b)"), ["400"])
-        fails(self, "  int8 :: a = 100\n  int16 :: b = 300\n  int8 :: c\n  c = a + b", "does not fit in int8")
+        fails(self, "  int8 :: a = 100\n  int16 :: b = 300\n  int8 :: c\n  c = int8(a + b)", "does not fit in int8")
         self.assertEqual(run("  int64 :: a = 2147483647\n  println(a + 1)"), ["2147483648"])
 
     def test_assigning_between_widths_checks_the_value(self):
-        self.assertEqual(run("  int :: a = 5\n  int32 :: n\n  n = a\n  println(n)"), ["5"])
-        fails(self, "  int :: a = 5000000000\n  int32 :: n\n  n = a", "does not fit in int32")
+        self.assertEqual(run("  int :: a = 5\n  int32 :: n\n  n = int32(a)\n  println(n)"), ["5"])
+        fails(self, "  int :: a = 5000000000\n  int32 :: n\n  n = int32(a)", "does not fit in int32")
 
     def test_integer_division_truncates_for_every_width(self):
         self.assertEqual(one("-7 / 2, 7 / -2, int64(-7) / 2"), "-3 -3 -3")
@@ -187,7 +187,7 @@ class Real32Tests(unittest.TestCase):
         self.assertEqual(run("  real32 :: x = 16777216.0\n  println(real(x + 1))"), ["16777216.0"])
 
     def test_real64_rounds_into_real32_and_back_widens(self):
-        self.assertEqual(run("  real :: d = 0.1\n  real32 :: x\n  x = d\n  println(x == 0.1, real(x) == d)"), ["true false"])
+        self.assertEqual(run("  real :: d = 0.1\n  real32 :: x\n  x = real32(d)\n  println(x == 0.1, real(x) == d)"), ["true false"])
 
     def test_printing_uses_the_shortest_text_that_reads_back(self):
         self.assertEqual(one("real32(0.1), real32(1.0), real32(3.14159265), real32(1.0e10), real32(1.5e-7)"),
@@ -222,7 +222,7 @@ class Real32Tests(unittest.TestCase):
         fails(self, "  real32 :: x\n  x = 1.0e39", "too large for real32")
 
     def test_single_arithmetic_that_overflows_is_an_error(self):
-        fails(self, "  real32 :: x = huge(1.0e0)\n  real32 :: y = 10.0\n  println(x * y)", "too large for real32")
+        fails(self, "  real32 :: x = huge(real32(1.0))\n  real32 :: y = 10.0\n  println(x * y)", "too large for real32")
 
     def test_default_is_zero(self):
         self.assertEqual(run("  real32 :: x\n  println(x)"), ["0.0"])

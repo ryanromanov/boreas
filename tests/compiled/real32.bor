@@ -16,7 +16,7 @@ program singles
   real32 :: y = 100.0
   real32 :: z = 1.0e5
   real :: d = 0.1
-  real32 :: from_real = d
+  real32 :: from_real = real32(d)
   int :: big = 16777217
   real32[4] :: v = [1.5, 2.5, 100.0, 0.1]
   real32[2, 2] :: m = [1.0, 2.0; 3.0, 4.5]

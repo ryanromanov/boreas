@@ -54,8 +54,8 @@ class OverflowTests(unittest.TestCase):
         self.assertEqual(run_bor("use ieee\nprogram t\n  println(1.0e308 * 10.0)\nend program\n"), ["Infinity"])
 
     def test_floor_ceiling_and_nint_must_fit(self):
-        fails(self, "  int32 :: n = floor(1.0e10)", "does not fit in int32")
-        fails(self, "  int32 :: n = nint(3.0e9)", "does not fit in int32")
+        fails(self, "  int32 :: n = int32(floor(1.0e10))", "does not fit in int32")
+        fails(self, "  int32 :: n = int32(nint(3.0e9))", "does not fit in int32")
         fails(self, "  println(nint(1.0e20))", "does not fit in 64 bits")
         fails(self, "  println(floor(nan()))", "no whole number")
         self.assertEqual(show("  int64 :: n = floor(1.0e10)\n  println(n, floor(-2.5), ceiling(2.1), nint(2.5))"),
