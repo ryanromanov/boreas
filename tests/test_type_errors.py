@@ -1021,6 +1021,73 @@ class NarrowingTests(unittest.TestCase):
                 run_bor(self.program(defs, body))
 
 
+DIVISION_DEFS = """record pt
+  real :: x = 0.0
+end record
+subroutine show(real :: x)
+  println(x)
+end subroutine
+"""
+DIVISION_DECLS = "  int :: a = 7\n  int :: b = 2\n  int[2] :: v = [7, 9]\n  real :: x = 1.5\n  real32 :: s\n  complex :: z\n  real[2] :: w\n  map[string, real] :: m\n"
+DIVISIONS = {       # statement: what the message advises
+    "x = a / b": "write real(a) / b to keep it, or real(a / b) to drop it",
+    "real :: avg = a / b": "write real(a) / b to keep it, or real(a / b) to drop it",
+    "x = (a + b) / (b + 1)": "write real(a + b) / (b + 1) to keep it, or real((a + b) / (b + 1)) to drop it",
+    "x = a / b * 3": "write real(a / b * 3) if that is meant",
+    "x = a / b * 1.0": "write real(a) / b to keep it",
+    "x = x + 1 / 2": "write real(1) / 2 to keep it",
+    "s = a / b": "write real32(a) / b to keep it, or real32(a / b) to drop it",
+    "z = a / b": "becomes a complex: write real(a) / b to keep it",
+    "w = v / 2": "write real(v) / 2 to keep it",
+    "call show(a / b)": "argument 'x': dividing whole numbers",
+    "pt :: q = pt(a / b)": "field 'x' of pt: dividing whole numbers",
+    "m[\"a\"] = a / b": "a value of 'm': dividing whole numbers",
+    "println(x > a / b)": "write real(a) / b to keep it",
+}
+WHOLE_DIVISIONS = ["a = a / b", "println(a / b)", "x = 1.0 * a / b", "x = real(a / b)", "x = real(a) / b", "x = x ** (a / b)", "x = a * x",
+                   "x = a", "x = mod(a, b)", "x = v[a / b - 2]", "x = x / b", "println(a / b == 3)"]
+
+
+class WholeDivisionTests(unittest.TestCase):
+    """A division of whole numbers whose result becomes a real (`real :: avg = total / count`) has lost its fraction by
+    then: what is meant is written out. Whole-number division that stays whole, and other mixing, is fine."""
+    def program(self, statement):
+        return DIVISION_DEFS + "program t\n" + DIVISION_DECLS + "  " + statement + "\nend program t\n"
+
+    def test_a_whole_division_that_becomes_a_real_is_reported(self):
+        for statement, advice in DIVISIONS.items():
+            with self.subTest(statement):
+                source = self.program(statement)
+                got = [e[2] for e in check_errors(source)]
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("dividing whole numbers drops the fraction before the result becomes a", got[0])
+                self.assertIn(advice, got[0])
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertIn(got[0], str(caught.exception))
+
+    def test_a_result_is_reported_too(self):
+        for ret, value in (("real", "n / 2"), ("(real, int)", "n / 2, n / 2")):
+            source = f"function half(int :: n) -> {ret}\n  return {value}\nend function\nprogram t\n  println(1)\nend program t\n"
+            got = [e[:1] + (e[2],) for e in check_errors(source)]
+            self.assertEqual(got, [(2, "function half: dividing whole numbers drops the fraction before the result becomes a real: "
+                                       "write real(n) / 2 to keep it, or real(n / 2) to drop it")])
+
+    def test_what_stays_whole_or_is_written_out_is_fine(self):
+        for statement in WHOLE_DIVISIONS:
+            with self.subTest(statement):
+                self.assertEqual(check_errors(self.program(statement)), [])
+                run_bor(self.program(statement))
+
+    def test_convert_writes_out_what_fortran_does(self):
+        from boreas.fortran import convert
+        text = convert("program t\n  integer :: i = 7, n = 2\n  real :: x\n  double precision :: d\n  x = i / n\n  d = 1.5d0 * (i / n)\n"
+                       "  print *, x, d\nend program\n", "t.f90")[0]
+        self.assertIn("x = real32(i / n)", text)
+        self.assertIn("d = 1.5 * real(i / n)", text)
+        self.assertEqual(run_bor(text), ["3.0 4.5"])
+
+
 COLLECTION_DEFS = """function takes_map(map[string, int] :: m) -> int
   return 1
 end function

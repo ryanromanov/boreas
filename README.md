@@ -82,6 +82,11 @@ by their size:
   to_integer(s)`) is still checked only when it is stored, for now. A real never goes into an integer without
   `int(x)`, `int32(x)`, ... `boreas convert` writes these conversions where Fortran makes them silently
   (`n = int32(size(v))`).
+- **A division of whole numbers does not quietly become a real.** `total / count` of two `int`s is whole-number
+  division: 7 / 2 is 3. Where that result would then turn into a real (`real :: avg = total / count`, `x * (i / n)`,
+  `x + 1 / 2`), the fraction is already lost, so it is a mistake before the program runs. Write `real(total) / count`
+  to keep the fraction, or `real(total / count)` to drop it on purpose (`boreas convert` writes the second, which is
+  what Fortran does). Other mixing is fine: `x * i` turns `i` into a real first, and `x ** (n / 2)` keeps a whole power.
 - **`real32` is real single precision**: every operation is rounded to 24 bits, so the results match
   Fortran's `real`. A real literal next to a `real32` is a `real32` (`x * 2.0`), as in Fortran.
   Values print with the shortest text that reads back (`0.1`, not `0.10000000149`).
@@ -1035,7 +1040,8 @@ number of variables, a built-in given the wrong number of arguments or a single 
 `select case` on a real or an array, or with a case value of another type or a name that is not a constant, and maps and sets used as something they are not (an operator or comparison on one, a key or member of the wrong kind, indexing a set, `add` on a map, a set stored in a map, a map literal with wrong keys or values, `values()` of a map of sets, the wrong map or set stored in a record's field or returned, an array, record or `null` as a key or member, a member of the wrong kind added to a map's entry); `null` stored where it cannot be held (`int :: n = null`, `return null` from a function declared `-> int`); a file stored as another kind, or another kind as a file; a result unpacked into a variable that cannot hold it (`(a, b) = f()` with real results and int variables); and a `select` expression whose arms are of different kinds (`case 1 -> n` beside `case default -> "x"`), even when the odd arm never runs; and a function that can reach its end without returning, as in Go: its last statement must be a `return` or `stop`, an `if` with an
 `else`, a `select case` with a `case default`, or a `do while true` loop with no `exit`, each ending that way throughout (`function f must
 return a int`, at `end function`); and a whole number stored in a narrower one, or a `real` in a `real32`, without
-the conversion written out (`int8 :: b = n`; see Number kinds). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. Errors print as `file:line:col: message`
+the conversion written out (`int8 :: b = n`), or a division of whole numbers whose result becomes a real
+(`real :: avg = total / count`; see Number kinds for both). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. Errors print as `file:line:col: message`
 (column 1 when the error has no column) and the exit status is 1; a clean file prints
 nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}]}`.
 
