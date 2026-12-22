@@ -1678,6 +1678,9 @@ class Compiler:
                     self.refuse("an assignment to part of an array of texts", s)
                 if vt is None or vt.kind != "string" or vt.rank not in ((0, 1) if isinstance(root.args[0], Slice) else (0,)) or vt.optional and not held:
                     self.refuse("a value that is not text stored in an element of an array of texts", s)
+            elif isinstance(s.value, Binary) and s.value.op == "??" and self.nested_get(s.value.left) \
+                    and self.nested_type(self.coll_type(s.value.left.args[0]).args[1]) == Type("string", 1):
+                pass                                                     # get(m, k) ?? []: a copy of the entry, or the fallback
             elif vt is None or vt.kind != "string" or vt.rank not in (0, 1) or vt.optional and not held:        # one text fills every element
                 self.refuse("a value that is not text or an array of texts stored in an array of texts", s)
         elif tt is not None and tt.kind == "string" and (not tt.optional or isinstance(root, Apply)) and (held or not self.is_optional_value(s.value)):
@@ -2938,6 +2941,8 @@ class Compiler:
                 self.check_dynamic_literal(e)
             elif kind is ArrayLit and self.text_literal(e):
                 pass
+            elif not items and self.types[id(e)].known:
+                pass                                         # `[]`: it has the kind of the place it goes to
             elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
                      or isinstance(x, Gen) for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
@@ -3163,7 +3168,7 @@ class Compiler:
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
         together; the literal's length is only known when it has run."""
         lt = self.types.get(id(e))
-        if lt is None or lt.kind not in CKINDS or lt.rank != 1 or lt.optional:
+        if lt is None or lt.kind not in (*CKINDS, "string") or lt.rank != 1 or lt.optional:
             self.refuse("an array literal with a generator or an array in it whose type is not known", e)
 
         def widens(kind):                  # (every item that is not a number written out has the literal's kind: see one_kind)
@@ -3181,9 +3186,9 @@ class Compiler:
                     continue
                 t = self.types.get(id(x))
                 written = literal_number(x) is not None and t is not None and t.rank == 0
-                if t is None or t.rank > 1 or t.optional or t.kind not in CKINDS \
+                if t is None or t.rank > 1 or t.optional or t.kind not in (*CKINDS, "string") \
                         or not (widens(t.kind) or written):
-                    self.refuse("an array literal with items that are not numbers or logicals of one kind", e)
+                    self.refuse("an array literal with items that are not numbers, logicals or texts of one kind", e)
 
         items(e.items)
 
@@ -3192,7 +3197,8 @@ class Compiler:
         if isinstance(node, MatrixLit):
             return True
         if isinstance(node, ArrayLit):
-            return all(not isinstance(x, Gen) and self.types.get(id(x)) is not None and self.types[id(x)].rank == 0 for x in node.items)
+            return bool(node.items) and all(not isinstance(x, Gen) and self.types.get(id(x)) is not None and self.types[id(x)].rank == 0
+                                            for x in node.items)
         return isinstance(node, Var) and node.name in self.fixed_arrays
 
     def check_system_function(self, e):
@@ -4053,6 +4059,9 @@ class Compiler:
         self.temps.append((f"vec_{kind}", vec))
         self.splice(e.items, vec, kind)
         res = self.tmp_array(kind, 1)
+        if kind == "string":
+            self.emit(f"rt_vec_to_string(&{res}, &{vec}, {line});")
+            return V(Type(kind, 1), res)
         self.emit(f"rt_alloc_{kind}(&{res}, 1, {vec}.n, 1, 1, {line});")
         self.emit(f"if ({vec}.n) memcpy({res}.data, {vec}.p, (size_t){vec}.n * sizeof({res}.data[0]));")
         return V(Type(kind, 1), res)
@@ -4068,7 +4077,8 @@ class Compiler:
                 continue
             v = self.value(x)
             k = self.loop_var()
-            self.emit(f"for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) rt_push_{kind}(&{vec}, {self.cast(self.elem(v, k), v.t.kind, kind)}, {self.line});")
+            self.emit(f"for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) rt_push_{kind}(&{vec}, "
+                      f"{f'{v.atom}.data[{k}]' if kind == 'string' else self.cast(self.elem(v, k), v.t.kind, kind)}, {self.line});")
 
     def generator(self, g, vec, kind):
         """`(value do i = lo, hi, step)`: the bounds are worked out (in that order) and checked, then the body runs for each i,
