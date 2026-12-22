@@ -100,8 +100,6 @@ program workarounds
   map[string, int] :: b
   map[string, set[string]] :: groups
   map[string, int[]] :: lists
-  string :: key
-  int :: value
   logical :: same
 
   a["x"] = 1
