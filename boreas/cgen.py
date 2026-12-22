@@ -6,7 +6,7 @@ that uses anything outside the subset is refused as a whole, with a message that
 partial code is ever written. Every operation is emitted as three-address code (each part into a temporary, in source
 order), so the order of evaluation, and of any output or error, is the interpreter's.
 
-The subset so far: `int`, `int32`, `real`, `real32` and `logical` values and arrays of them (up to three dimensions, element by
+The subset so far: `int`, `int32`, `int16`, `int8`, `real`, `real32` and `logical` values and arrays of them (up to three dimensions, element by
 element or whole), `if`, `do`, `do while`, `exit`, `cycle`, `stop`, `return`, `print`/`println`, and functions and
 subroutines whose parameters are single values or arrays, passed `in` or (subroutines) `inout`."""
 import os
@@ -19,7 +19,7 @@ from dataclasses import fields as dataclass_fields
 from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, CollLit, Comment, Cycle, Deallocate, Decl, Do, DoEach, DoWhile, MapType, SetType, Exit, FieldAccess, If, IsType,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
-from .interp import NEED_NULL, conformance
+from .interp import NEED_NULL, TEXT, conformance, text_null
 from .kinds import INT_BITS, INT_RANGE
 from .tree import bodies, is_node, statements_in, walk
 from .typecheck import infer
@@ -27,8 +27,9 @@ from .types import Type, NULL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KINDS = ("int", "int32", "int8", "int16", "real", "real32", "logical")
-SMALL = {"int8": 8, "int16": 16}                       # the 8- and 16-bit whole numbers: checked like int32, but nothing else is compiled for them yet
+SMALL = {"int8": 8, "int16": 16}                       # the 8- and 16-bit whole numbers
 WHOLE = ("int8", "int16", "int32", "int")             # every whole-number kind, narrowest first
+NUMERIC = WHOLE + ("real", "real32")
 CKINDS = KINDS + ("complex",)                          # the kinds of a declared value; complex opts in where it is handled
 CMATH = ["sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"]    # in the order of rt_cm_names
 COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product", "dot_product", "matmul", "transpose", "reshape", "size",
@@ -113,7 +114,7 @@ NULL_INDEX = "array index must be integer"
 NULL_CONDITION = "condition must be logical, got null"
 NULL_SELECT = "select case needs an integer, string or logical value, got null"
 NULL_LOOP = "a do loop bound cannot be null; check with present() or use ??"     # the conversions an optional value may be given to (it must be present)
-PLAIN_FIELD = ("int", "int32", "real", "real32", "logical", "string")
+PLAIN_FIELD = (*KINDS, "string")
 
 
 class NotCompiled(Exception):
@@ -676,7 +677,7 @@ class Compiler:
         element of an array field), or None."""
         from .interp import PURE_BUILTINS, coerce, Array
         owner = self.interp.owner.get(id(rdef)) if rdef is not None else None
-        if owner is None or not isinstance(fd.type, str) or fd.type not in ("int", "int32", "real", "real32", "logical", "string", "complex"):
+        if owner is None or not isinstance(fd.type, str) or fd.type not in (*KINDS, "string", "complex"):
             return None
         for n in walk(fd.init):
             k = type(n)
@@ -708,8 +709,8 @@ class Compiler:
                 out.append(f"rt_str_new({c_string(x)}, {len(x)}, 0)")
             elif fd.type == "int" and type(x) is int:
                 out.append(f"INT64_C({x})")
-            elif fd.type == "int32" and isinstance(x, int):
-                out.append(f"((int32_t){int(x)})")
+            elif fd.type in ("int32", *SMALL) and isinstance(x, int):
+                out.append(f"(({CSCALAR[fd.type]}){int(x)})")
             elif fd.type == "real" and type(x) is float and x == x and abs(x) < 1e300:
                 out.append(repr(x))
             elif fd.type == "real32" and isinstance(x, float) and x == x and abs(x) <= 3.4028234663852886e38:
@@ -769,7 +770,7 @@ class Compiler:
                 return [f"memset(&{path}, 0, sizeof {path});"]
             inner = self.fill(f"{path}.v", typ[:-1], x)
             return None if inner is None else [f"{path}.has = true;"] + inner
-        if typ in ("int", "int32", "real", "real32", "logical"):
+        if typ in KINDS:
             lit = self.c_literal(typ, x)
             return None if lit is None else [f"{path} = {lit};"]
         if typ == "string":
@@ -833,8 +834,8 @@ class Compiler:
         if isinstance(v, int):
             if fd.type == "int" and -2 ** 63 < v < 2 ** 63:
                 return f"INT64_C({v})"
-            if fd.type == "int32" and -2 ** 31 <= v < 2 ** 31:
-                return f"((int32_t){v})"
+            if fd.type in ("int32", *SMALL) and INT_RANGE[fd.type][0] <= v <= INT_RANGE[fd.type][1]:
+                return f"(({CSCALAR[fd.type]}){v})"
             if fd.type == "real" and abs(v) < 2 ** 53:
                 return f"{float(v)!r}"
             if fd.type == "real32" and abs(v) < 2 ** 24:
@@ -1195,6 +1196,9 @@ class Compiler:
                 self.may_be_null(s.subject, NULL_SELECT)
                 self.check_select(s.subject, [c.values for c in s.cases], s)
                 continue
+            if kind is Allocate:
+                for d in s.dims:                                  # allocate a[k] with `k` optional: it must hold a value
+                    self.may_be_null(d, "array extents must be non-negative integers")
             if kind in (Allocate, Deallocate):
                 if s.name not in self.allocs_of(body, f):
                     self.refuse(f"'{s.name}' is not an allocatable array", s)
@@ -1461,8 +1465,8 @@ class Compiler:
             assigns.append((a, pre, i))
         self.multi[id(s)] = assigns
 
-    WHERE_WIDEN = {"real": ("real", "int", "int32", "real32"), "int": ("int", "int32"), "complex": ("complex", "int", "int32", "real", "real32"),
-                   "real32": ("real32", "int", "int32")}   # (no narrowing: its error would be checked at the store)
+    WHERE_WIDEN = {"real": NUMERIC, "int": WHOLE, "int32": ("int32", "int16", "int8"), "int16": ("int16", "int8"),
+                   "complex": (*NUMERIC, "complex"), "real32": ("real32", *WHOLE)}   # (no narrowing: its error would be checked at the store)
     WHERE_MATHS = ("sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh")
 
     WHERE_CONVERSIONS = ("int8", "int16", "int32", "int64", "int", "real32", "real64", "real")
@@ -1504,8 +1508,7 @@ class Compiler:
             tt, vt = self.types.get(id(st.target)), self.types.get(id(st.value))
             if tt is None or vt is None or tt.rank < 1 or tt.optional or vt.optional or tt.kind not in self.FITS \
                     or vt.rank not in (0, tt.rank) or (vt.kind not in self.WHERE_WIDEN.get(tt.kind, (tt.kind,)) and not (
-                        tt.kind == "int32" and vt.kind == "int" and isinstance(st.value, Num) and isinstance(st.value.value, int)
-                        and abs(st.value.value) < 2 ** 31) and not (
+                        tt.kind in WHOLE and vt.kind == "int" and self.literal_fits(st.value, tt.kind)) and not (
                         tt.kind == "real32" and vt.kind == "real" and isinstance(v := literal_number(st.value), float)
                         and abs(v) <= 3.4028234663852886e38)):   # (one too large stops on the line of the `where`)
                 self.refuse("an assignment inside where that is not numbers, logicals or texts of an array", st)
@@ -1626,12 +1629,22 @@ class Compiler:
                 self.coll_ok_nodes.add(id(root))
                 self.check_coll_value(s.value, tt, s)
             return
-        if tt is not None and (tt.optional or self.is_optional_value(s.value)):
+        vt = self.types.get(id(s.value))
+        gt = tt if tt is not None else self.types.get(id(root))            # (a module's variable: what the checker says)
+        held = gt is not None and not gt.optional and (tt is None or tt.rank > 0 or isinstance(root, Apply)) and vt is not None \
+            and vt.optional and vt.rank == 0 and vt.kind in self.FITS.get(gt.kind, ())
+        if held:                                              # a[i] = k, a = k with `k` optional: it must hold a value
+            self.may_be_null(s.value, f"cannot assign null to {gt.kind} (declare it '{gt.kind}?' to allow null)")
+        elif tt is not None and (tt.optional or self.is_optional_value(s.value)):
             if isinstance(root, Apply):
-                self.refuse("a subscript on an optional value", s)
+                if tt.kind == "string" and tt.rank == 0 and vt is not None and vt.kind == "string" and vt.optional:
+                    self.may_be_null(s.value, "cannot assign null to string (declare it 'string?' to allow null)")
+                elif tt.kind != "string" or tt.rank != 0 or self.is_optional_value(s.value):
+                    self.refuse("a subscript on an optional value", s)
             if tt.rank > 0 and not tt.optional:
                 self.refuse("an array given a value that may be absent", s)
-            self.check_store(s.value, tt, s)
+            if not isinstance(root, Apply):                          # (part of an optional text: below, as for a plain one)
+                self.check_store(s.value, tt, s)
         elif isrec(tt):
             if isinstance(root, Apply):
                 if tt.rank != 1 or not self.record_element(root):
@@ -1650,11 +1663,11 @@ class Compiler:
             if isinstance(root, Apply):                                  # one element: some text; a section: some text or an array of texts
                 if len(root.args) != 1 or isinstance(root.args[0], NamedArg):
                     self.refuse("an assignment to part of an array of texts", s)
-                if vt is None or vt.kind != "string" or vt.rank not in ((0, 1) if isinstance(root.args[0], Slice) else (0,)) or vt.optional:
+                if vt is None or vt.kind != "string" or vt.rank not in ((0, 1) if isinstance(root.args[0], Slice) else (0,)) or vt.optional and not held:
                     self.refuse("a value that is not text stored in an element of an array of texts", s)
-            elif vt is None or vt.kind != "string" or vt.rank not in (0, 1) or vt.optional:        # one text fills every element
+            elif vt is None or vt.kind != "string" or vt.rank not in (0, 1) or vt.optional and not held:        # one text fills every element
                 self.refuse("a value that is not text or an array of texts stored in an array of texts", s)
-        elif tt is not None and tt.kind == "string" and not tt.optional and not self.is_optional_value(s.value):
+        elif tt is not None and tt.kind == "string" and (not tt.optional or isinstance(root, Apply)) and (held or not self.is_optional_value(s.value)):
             vt = self.types.get(id(s.value))
             if isinstance(root, Apply):                                  # s[i] = "x", s[lo:hi] = "..."
                 a = root.args[0] if len(root.args) == 1 else None
@@ -1664,7 +1677,7 @@ class Compiler:
                     self.refuse("an assignment to part of a text that is an out parameter", s)
                 for x in ([a.lo, a.hi] if isinstance(a, Slice) else [a]):
                     xt = self.types.get(id(x)) if x is not None else None
-                    if x is not None and (xt is None or xt.rank != 0 or xt.kind not in ("int", "int32")):
+                    if x is not None and (xt is None or xt.rank != 0 or xt.kind not in WHOLE):
                         self.refuse("a text index that is not a whole number", s)
             if vt is None or vt.kind != "string" or vt.rank != 0:
                 self.refuse("a value that is not text stored in a text", s)
@@ -1691,9 +1704,9 @@ class Compiler:
         return t is not None and (t.optional or t.kind == "null")
 
     def coalesce_ok(self, e):
-        """`a ?? b`: `a` optional, and `b` of the same kind (or a literal number for a real or int32: converted as stored)."""
+        """`a ?? b`: `a` optional, and `b` of the same kind (or a literal number for a real or a narrow whole number: converted as stored)."""
         lt, rt = self.types[id(e.left)], self.types[id(e.right)]
-        if base_name(lt) != base_name(rt) and not (isinstance(e.right, Num) and lt.kind in ("real", "real32", "int32")
+        if base_name(lt) != base_name(rt) and not (literal_number(e.right) is not None and lt.kind in ("real", "real32", "int32", *SMALL)
                                                     and rt.kind in ("int", "real")):
             return False
         return self.types[id(e)].kind == lt.kind
@@ -1741,8 +1754,8 @@ class Compiler:
         if t is None or t.kind != "record" or t.name != name or t.rank not in ((0, 1) if rank == 1 else (0,)):
             self.refuse(f"a value that is not a {name}", node)
 
-    FITS = {"complex": ("int", "int32", "real", "real32", "complex"), "int": ("int", "int32"), "int32": ("int", "int32"), "real": ("int", "int32", "real", "real32"),
-            "real32": ("int", "int32", "real", "real32"), "logical": ("logical",), "string": ("string",)}
+    FITS = {"complex": (*NUMERIC, "complex"), **{k: WHOLE for k in WHOLE}, "real": NUMERIC,
+            "real32": NUMERIC, "logical": ("logical",), "string": ("string",)}
 
     def check_result(self, value, typ, node, many=False):
         """`value` can be given back as a result declared `typ` (one of a function's several results when `many`, or its only one)."""
@@ -1908,7 +1921,7 @@ class Compiler:
             self.proc_errors[id(a)] = f"{where} is {want}, but '{a.name}' is {sig}"
         self.skip.add(id(a))
 
-    ELEMENT_KINDS = ("int", "int32", "real", "real32", "logical", "complex")
+    ELEMENT_KINDS = CKINDS
 
     def elementwise_ok(self, f, args):
         """Is this a call of a function that takes single numbers or logicals, given an array of them (or several of one shape) in some place?
@@ -2185,7 +2198,7 @@ class Compiler:
         self.key_ok(vt, a.args[0], s, self.named(vt, a))
         if how == "element":
             it = self.types.get(id(a.chain[0]))
-            if it is None or it.rank != 0 or it.optional or it.kind not in ("int", "int32"):
+            if it is None or it.rank != 0 or it.optional or it.kind not in WHOLE:
                 self.refuse("an element subscript that is not a whole number", s)
         if how == "value" and want == "string" and intent == "out":
             self.refuse("a record or text passed as out", s)
@@ -2232,7 +2245,7 @@ class Compiler:
         written out (looked at again to find its address, as the interpreter does, with nothing to work out twice)."""
         t = self.vtypes.get(a.name) if isinstance(a, Apply) else None
         return t is not None and a.bracket and a.chain is None and t.rank == len(a.args) and not t.optional and a.name not in self.allocs \
-            and t.kind in ("int", "int32", "real", "real32", "logical", "string") and a.name in self.locals_of_body \
+            and t.kind in (*KINDS, "string") and a.name in self.locals_of_body \
             and all(isinstance(x, Num) or (isinstance(x, Var) and x.name in self.vtypes and self.vtypes[x.name].rank == 0) for x in a.args)
 
     def places_of_one_variable(self, args, root, params):
@@ -2245,7 +2258,7 @@ class Compiler:
             if intent == "in" and self.plain_element(a):          # call two(@a[1], a[2]): the same element only if the subscripts agree
                 self.alias_ins.add(id(a))
                 continue
-            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in ("int", "int32", "real", "real32", "logical", "string"):
+            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*KINDS, "string"):
                 return False
             if id(a) in self.entry_infos or self.field_entry(a):
                 return False
@@ -2435,10 +2448,10 @@ class Compiler:
         kt = self.types.get(id(node))
         want = ct.args[0]
         if who is not None and kt is not None and kt.rank == 0 and kt.optional \
-                and (kt.kind in ("int", "int32") if want == "int" else kt.kind == "string"):
+                and (kt.kind in WHOLE if want == "int" else kt.kind == "string"):
             self.may_be_null(node, f"{who} has {want} {'members' if ct.kind == 'set' else 'keys'}, got null")
             return
-        if kt is None or kt.rank != 0 or kt.optional or not (kt.kind in ("int", "int32") if want == "int" else kt.kind == "string"):
+        if kt is None or kt.rank != 0 or kt.optional or not (kt.kind in WHOLE if want == "int" else kt.kind == "string"):
             self.refuse(f"a key that is not {'text' if want == 'string' else 'a whole number'}", where)
 
     def value_ok(self, ct, node, where):
@@ -2450,11 +2463,11 @@ class Compiler:
             if nt.kind == "set":
                 self.check_coll_value(node, nt, where)
             elif vt is None or vt.rank != nt.rank or vt.optional or not (
-                    vt.kind == nt.kind or (nt.kind == "real" and vt.kind in ("int", "int32"))):
+                    vt.kind == nt.kind or (nt.kind == "real" and vt.kind in WHOLE)):
                 self.refuse(f"a value that is not what the map holds ({want})", where)
             return
         ok = vt is not None and vt.rank == 0 and not vt.optional and (
-            vt.kind in ("int", "int32") if want == "int" else vt.kind in ("int", "int32", "real") if want == "real" else vt.kind == want)
+            vt.kind in WHOLE if want == "int" else vt.kind in (*WHOLE, "real") if want == "real" else vt.kind == want)
         if not ok:
             self.refuse(f"a value that is not what the map holds ({want})", where)
 
@@ -2466,7 +2479,7 @@ class Compiler:
                 self.refuse(f"a {e.kind} literal where a {target.kind} is needed", where)
             for k in e.keys:                                 # an optional key: present, or the interpreter's message
                 kt, want = self.types.get(id(k)), target.args[0]
-                if kt is not None and kt.rank == 0 and kt.optional and (kt.kind in ("int", "int32") if want == "int" else kt.kind == "string"):
+                if kt is not None and kt.rank == 0 and kt.optional and (kt.kind in WHOLE if want == "int" else kt.kind == "string"):
                     self.opt_ok.add(id(k))                   # (checked once every key is worked out: see coll_value)
                     continue
                 self.key_ok(target, k, where)
@@ -2507,7 +2520,7 @@ class Compiler:
         parts = [x for sub in e.chain for x in ([sub.lo, sub.hi, sub.step] if isinstance(sub, Slice) else [sub])]
         for x in parts:                                                            # `m["a"][2:3]`: a section of the entry
             it = self.types.get(id(x)) if x is not None else None
-            if x is not None and (it is None or it.rank != 0 or it.kind not in ("int", "int32")):
+            if x is not None and (it is None or it.rank != 0 or it.kind not in WHOLE):
                 self.refuse("an array subscript that is not a whole number", e)
         self.key_ok(em, e.args[0], e, self.named(em, e))
 
@@ -2519,7 +2532,7 @@ class Compiler:
             self.refuse("a chained subscript of a map field", where)
         for x in e.chain:
             it = self.types.get(id(x))
-            if it is None or it.rank != 0 or it.kind not in ("int", "int32"):
+            if it is None or it.rank != 0 or it.kind not in WHOLE:
                 self.refuse("an array subscript that is not a whole number", where)
         self.key_ok(em, e.args[0], where, self.named(em, e))
 
@@ -2596,7 +2609,7 @@ class Compiler:
             st = self.types[id(src)] = self.lit_coll_type(src, True)
             self.check_coll_value(src, st, s)
             kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
-        elif st is not None and st.rank >= 1 and st.kind in ("int", "int32", "real", "real32", "logical", "string"):
+        elif st is not None and st.rank >= 1 and st.kind in (*KINDS, "string"):
             kinds_ = [st.kind]
         else:
             self.refuse("a do ... in loop over anything but a map or set variable or an array of numbers or texts", s)
@@ -2646,7 +2659,7 @@ class Compiler:
         from .types import parse
         def key(x):
             t = self.types.get(id(x))
-            return None if t is None or t.rank != 0 else "int" if t.kind in ("int", "int32") else "string" if t.kind == "string" else None
+            return None if t is None or t.rank != 0 else "int" if t.kind in WHOLE else "string" if t.kind == "string" else None
         keys = {key(k) for k in e.keys}
         if not e.keys or len(keys) != 1 or None in keys:
             return None
@@ -2655,9 +2668,9 @@ class Compiler:
         vals = set()
         for x in e.values:
             t = self.types.get(id(x))
-            if t is None or t.rank != 0 or t.optional or t.kind not in ("int", "int32", "real", "logical", "string"):
+            if t is None or t.rank != 0 or t.optional or t.kind not in (*WHOLE, "real", "logical", "string"):
                 return None
-            vals.add("int" if t.kind == "int32" else t.kind)
+            vals.add("int" if t.kind in WHOLE else t.kind)
         val = vals.pop() if len(vals) == 1 else "real" if vals == {"int", "real"} and not strict else None
         return None if val is None else parse(MapType(keys.pop(), val))
 
@@ -2694,7 +2707,6 @@ class Compiler:
             self.refuse("an optional value (or null) where a plain value is needed", e)
         if kind in (ArrayLit, MatrixLit) and id(e) not in self.lit_stored:   # [k, 1] used anywhere else: an absent item stops it at once
             self.opt_literal(e, "hold")
-        self.check_small(e)
         if kind is Str:
             if not all(0 < ord(ch) < 128 for ch in e.value):
                 self.refuse("text with a character outside ASCII", e)
@@ -2768,7 +2780,7 @@ class Compiler:
             if e.args is not None:                      # one element of an array field: the subscript is a whole number
                 self.null_subscripts(e.args)            # (r.v[k?])
                 at = self.types.get(id(e.args[0]))
-                if at is None or at.rank != 0 or at.kind not in ("int", "int32"):
+                if at is None or at.rank != 0 or at.kind not in WHOLE:
                     self.refuse("an array field subscript that is not a whole number", e)
             if t.kind == "interface" and self.dotted(e) is None:
                 self.refuse("an interface field of a computed value", e)
@@ -2814,8 +2826,8 @@ class Compiler:
             operands = (e.operand,) if kind is Unary else (e.left, e.right)
             if any(self.is_optional_value(x) for x in operands):             # which operators take an optional operand
                 kinds_ = {self.types[id(x)].kind for x in operands}
-                numeric = all(self.types[id(x)].kind in ("int", "int32", "real", "real32") for x in operands)
-                withcx = all(self.types[id(x)].kind in ("int", "int32", "real", "real32", "complex") for x in operands)
+                numeric = all(self.types[id(x)].kind in NUMERIC for x in operands)
+                withcx = all(self.types[id(x)].kind in (*NUMERIC, "complex") for x in operands)
                 if kind is Unary:
                     ok = e.op in ("-", "not") and self.types[id(e.operand)].kind != "null"
                 elif e.op == "??":
@@ -2878,16 +2890,17 @@ class Compiler:
                 and len(e.args) >= 2 and not any(isinstance(a, NamedArg) for a in e.args):
             for a in e.args:                                   # min(k?, 2): all worked out, then present, or the message
                 at = self.types.get(id(a))
-                if at is not None and at.optional and at.rank == 0 and at.kind in ("int", "int32", "real", "real32"):
+                if at is not None and at.optional and at.rank == 0 and at.kind in NUMERIC:
                     self.opt_ok.add(id(a))
         if kind is Apply and not e.bracket and e.name == "text" and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
             if at is not None and at.optional and at.rank == 0 and at.kind in (*KINDS, "string", "complex"):     # text(x?): "null" when absent
                 self.opt_ok.add(id(e.args[0]))
-        if kind is Apply and e.bracket and not e.chain and e.name in self.vtypes and self.vtypes[e.name] is not None \
-                and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS:
-            self.null_subscripts(e.args)
+        if kind is Apply and e.bracket and not e.chain and (
+                self.vtypes[e.name] is not None and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS
+                if e.name in self.vtypes else self.scope is not None and e.name in self.scope.consts and self.scope.consts[e.name][2]):
+            self.null_subscripts(e.args)                    # (an array of this procedure, or a module's)
         if kind is Apply and e.bracket and not e.chain and len(e.args) == 1 and self.text_name(e.name):
             if not isinstance(e.args[0], Slice):                # w[k?]: present, or the interpreter's message
                 self.may_be_null(e.args[0], f"the index of '{e.name}' must be an integer")
@@ -2923,7 +2936,7 @@ class Compiler:
                     if len(e.args) != 1 or isinstance(e.args[0], NamedArg):
                         self.refuse("a part of an array of texts", e)
                     xt = self.types.get(id(e.args[0]))
-                    if not isinstance(e.args[0], Slice) and (xt is None or xt.rank != 0 or xt.kind not in ("int", "int32")):
+                    if not isinstance(e.args[0], Slice) and (xt is None or xt.rank != 0 or xt.kind not in WHOLE):
                         self.refuse("a subscript that is not a whole number", e)
                 elif rt is not None and rt.kind == "string":                  # s[i] or s[lo:hi] of a text variable
                     a = e.args[0] if len(e.args) == 1 else None
@@ -2931,7 +2944,7 @@ class Compiler:
                         self.refuse("a part of a text written any other way than s[i] or s[lo:hi]", e)
                     for x in ([a.lo, a.hi] if isinstance(a, Slice) else [a]):
                         xt = self.types.get(id(x)) if x is not None else None
-                        if x is not None and (xt is None or xt.rank != 0 or xt.kind not in ("int", "int32")):
+                        if x is not None and (xt is None or xt.rank != 0 or xt.kind not in WHOLE):
                             self.refuse("a text index that is not a whole number", e)
             elif e.name in self.records:
                 self.visible(e.name, e)
@@ -2980,64 +2993,6 @@ class Compiler:
             return
         if not self.kind_ok(t):
             self.refuse(f"an expression of type {t if t is not None else 'unknown'}", e)
-
-    SMALL_FUNCTIONS = {"int8", "int16", "int32", "int64", "real", "real32", "real64", "abs", "size", "huge", "mod", "modulo", "max", "min", *BITFUNCS}      # (built-in ones that take or give an int8 or int16)
-
-    def check_small(self, e):
-        """An `int8` or `int16` is compiled only in the forms below (the rest of the compiler knows whole numbers as `int` and `int32`
-        and would give a wrong answer, or none, for these): variables and elements, + - * / and the comparisons, +% -% *%, a
-        conversion with int8() ... real64(), abs, size and huge, mod, modulo, max and min of single values, the bit functions, an array literal of one kind, and the arguments of the procedures
-        the program defines. Anything else with one is refused."""
-        kind = type(e)
-        kids = []
-        if kind is Unary:
-            kids = [e.operand]
-        elif kind is Binary:
-            kids = [e.left, e.right]
-        elif kind is Apply:
-            for a in e.args:
-                a = a.value if isinstance(a, NamedArg) else a
-                kids += [x for x in ((a.lo, a.hi, a.step) if isinstance(a, Slice) else (a,)) if x is not None]
-        elif kind is ArrayLit:
-            kids = list(e.items)
-        elif kind is MatrixLit:
-            kids = [x for row in e.rows for x in row]
-        elif kind is FieldAccess:
-            kids = [e.base] + [x for x in (e.args or []) if not isinstance(x, (Slice, NamedArg))]
-        elif kind is Gen:
-            return                                              # (its items are what the literal sees)
-        if kind not in (Unary, Binary, Apply, ArrayLit, MatrixLit, FieldAccess, Var, Gen, Num, Str, Bool):
-            return
-        small = lambda x: (t := self.types.get(id(x))) is not None and t.kind in SMALL
-        t = self.types.get(id(e))
-        if not (small(e) or any(small(x) for x in kids)):
-            return
-        if t is not None and t.optional:
-            self.refuse(f"an optional {t.kind}", e)
-        what = f"{[self.types[id(x)].kind for x in [e] + kids if small(x)][0]} in "
-        if kind is Var:
-            return
-        if kind is Unary and e.op in ("-", "+"):
-            return
-        if kind is Binary and e.op in ("+", "-", "*", "/", "==", "/=", "<", "<=", ">", ">=", "+%", "-%", "*%"):
-            if e.op in ("+%", "-%", "*%") and not all(self.types[id(x)].kind in WHOLE for x in (e.left, e.right)):
-                self.refuse(f"{what}the operator '{e.op}' next to anything but whole numbers", e)
-            return
-        if kind is Apply and e.bracket:
-            if any(small(x) for x in kids):
-                self.refuse(f"{what}a subscript", e)
-            if small(e):                                        # an element or a section of an array of them
-                return
-        if kind is Apply and not e.bracket:
-            if e.name in self.SMALL_FUNCTIONS and self.fn(e.name) is None and e.name not in self.records:
-                return
-            f = self.fn(e.name)
-            if f is not None and not any(self.types[id(x)].rank > 0 for x in kids):
-                return
-        if kind is ArrayLit and t is not None and t.kind in SMALL and all(
-                (small(x) and self.types[id(x)].kind == t.kind or literal_number(x) is not None) and self.types[id(x)].rank == 0 for x in e.items):
-            return
-        self.refuse(f"{what}{'the operator ' + repr(e.op) if kind in (Unary, Binary) else 'a call of ' + e.name + '()' if kind is Apply and not e.bracket else 'this kind of expression'}", e)
 
     def check_constructor(self, e):
         """`point(1.0, 2.0)` / `point(x = 1.0)`: only the calls that cannot go wrong at run time (every field given
@@ -3091,7 +3046,7 @@ class Compiler:
             self.opt_ok.add(id(e.args[0]))
         kinds = [self.types[id(a)].kind if self.types.get(id(a)) is not None and self.types[id(a)].rank == 0 else None for a in e.args]
         shapes = {"trim": ["string"], "upper": ["string"], "lower": ["string"], "len": ["string"], "len_trim": ["string"],
-                  "repeat": ["string", ("int", "int32")], "contains": ["string", "string"], "starts_with": ["string", "string"],
+                  "repeat": ["string", WHOLE], "contains": ["string", "string"], "starts_with": ["string", "string"],
                   "ends_with": ["string", "string"], "index": ["string", "string"],
                   "to_integer": ["string"], "to_real": ["string"], "to_logical": ["string"], "adjustl": ["string"],
                   "adjustr": ["string"], "iachar": ["string"], "scan": ["string", "string"], "verify": ["string", "string"],
@@ -3105,8 +3060,8 @@ class Compiler:
         """text, tf, right, left, fixed, scientific, general: single values of the kinds each one takes."""
         name, args = e.name, e.args
         kinds = [self.types[id(a)].kind if self.types.get(id(a)) is not None and self.types[id(a)].rank == 0 else None for a in args]
-        ints, numbers = ("int", "int32"), ("int", "int32", "real", "real32")
-        shown = ("int", "int32", "real", "real32", "logical", "string")
+        ints, numbers = WHOLE, NUMERIC
+        shown = (*KINDS, "string")
         if name == "text" and len(args) == 1 and not isinstance(args[0], NamedArg) and self.types.get(id(args[0])) is not None:
             at = self.types[id(args[0])]                     # text(z), text(a): written as println writes them
             if (at.rank == 0 and at.kind == "complex" or 1 <= at.rank <= 3 and at.kind in (*KINDS, "string", "complex")):
@@ -3126,9 +3081,9 @@ class Compiler:
         if not 1 <= len(ts) <= 2 or any(t.rank != 0 or (t.optional and id(a) not in self.opt_ok) for a, t in zip(e.args, ts)) \
                 or any(isinstance(a, NamedArg) for a in e.args):
             self.refuse("cmplx() of anything but one or two single numbers", e)
-        if len(ts) == 2 and not all(t.kind in ("int", "int32", "real", "real32") for t in ts):
+        if len(ts) == 2 and not all(t.kind in NUMERIC for t in ts):
             self.refuse("cmplx() of two values that are not real numbers", e)
-        if len(ts) == 1 and ts[0].kind not in ("int", "int32", "real", "real32", "complex"):
+        if len(ts) == 1 and ts[0].kind not in (*NUMERIC, "complex"):
             self.refuse("cmplx() of something that is not a number", e)
 
     def text_literal(self, e):
@@ -3143,7 +3098,7 @@ class Compiler:
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
         together; the literal's length is only known when it has run."""
         lt = self.types.get(id(e))
-        if lt is None or lt.kind not in ("int", "int32", "real", "real32", "logical", "complex") or lt.rank != 1 or lt.optional:
+        if lt is None or lt.kind not in CKINDS or lt.rank != 1 or lt.optional:
             self.refuse("an array literal with a generator or an array in it whose type is not known", e)
 
         def widens(kind):                  # (every item that is not a number written out has the literal's kind: see one_kind)
@@ -3155,13 +3110,13 @@ class Compiler:
                     self.gen_ok.add(id(x))
                     for part in (x.lo, x.hi, x.step):
                         pt = self.types.get(id(part)) if part is not None else None
-                        if part is not None and (pt is None or pt.rank != 0 or pt.optional or pt.kind not in ("int", "int32")):
+                        if part is not None and (pt is None or pt.rank != 0 or pt.optional or pt.kind not in WHOLE):
                             self.refuse("a generator whose bounds are not whole numbers", e)
                     items(x.body)
                     continue
                 t = self.types.get(id(x))
                 written = literal_number(x) is not None and t is not None and t.rank == 0
-                if t is None or t.rank > 1 or t.optional or t.kind not in ("int", "int32", "real", "real32", "logical", "complex") \
+                if t is None or t.rank > 1 or t.optional or t.kind not in CKINDS \
                         or not (widens(t.kind) or written):
                     self.refuse("an array literal with items that are not numbers or logicals of one kind", e)
 
@@ -3180,10 +3135,10 @@ class Compiler:
         name, ts = e.name, [self.types[id(a)] for a in e.args]
         if any(t.rank != 0 or (t.optional and id(a) not in self.opt_ok) for a, t in zip(e.args, ts)):   # (bessel_jn(n, x?): checked)
             self.refuse(f"{name}() of an array or an optional value", e)
-        whole = lambda t: t.kind in ("int", "int32")
+        whole = lambda t: t.kind in WHOLE
         if name in BESSEL:
             need = 2 if name in ("bessel_jn", "bessel_yn") else 1
-            if len(ts) != need or not all(t.kind in ("int", "int32", "real") for t in ts) or (need == 2 and not whole(ts[0])):
+            if len(ts) != need or not all(t.kind in (*WHOLE, "real") for t in ts) or (need == 2 and not whole(ts[0])):
                 self.refuse(f"{name}() with arguments that are not a whole-number order and a real number", e)
         elif name == "exists":
             if len(ts) != 1 or ts[0].kind != "string":
@@ -3221,12 +3176,12 @@ class Compiler:
             return
         if name in MORETEXT:
             ts = [self.types[id(a)] for a in e.args]
-            whole = lambda t: t.kind in ("int", "int32") and t.rank == 0 and not t.optional
+            whole = lambda t: t.kind in WHOLE and t.rank == 0 and not t.optional
             plain = lambda t: t.kind == "string" and t.rank == 0 and not t.optional
             if name == "random":
                 ok = not ts
             elif name == "achar":                             # (an optional one: present, or the interpreter's message)
-                ok = len(ts) == 1 and (whole(ts[0]) or ts[0].kind in ("int", "int32") and ts[0].rank == 0)
+                ok = len(ts) == 1 and (whole(ts[0]) or ts[0].kind in WHOLE and ts[0].rank == 0)
             elif name == "join":
                 ok = len(ts) == 2 and ts[0].kind == "string" and ts[0].rank == 1 and not ts[0].optional and plain(ts[1])
             else:                                          # field(text, piece, extra)
@@ -3274,7 +3229,7 @@ class Compiler:
             if e.args:
                 self.refuse(f"{name}() with arguments", e)
         elif name in FLOATTESTS:
-            if len(e.args) != 1 or self.types[id(e.args[0])].kind not in ("int", "int32", "real", "real32"):
+            if len(e.args) != 1 or self.types[id(e.args[0])].kind not in NUMERIC:
                 self.refuse(f"{name}() of anything but a number or an array of numbers", e)
         elif name in BITFUNCS:
             if len(e.args) != BITFUNCS[name] or any(r != 0 for r in ranks) and not self.each_element_ok(e):
@@ -3322,7 +3277,7 @@ class Compiler:
     def number_pick(self, e):
         """max or min of two or more numbers where some are arrays (all of one rank), taken element by element."""
         ts = [self.types.get(id(a)) for a in e.args]
-        if len(ts) < 2 or any(t is None or t.optional or t.kind not in ("int", "int32", "real", "real32") for t in ts) \
+        if len(ts) < 2 or any(t is None or t.optional or t.kind not in NUMERIC for t in ts) \
                 or any(self.is_optional_value(a) for a in e.args):
             return False
         return len({t.rank for t in ts if t.rank > 0}) == 1
@@ -3336,15 +3291,24 @@ class Compiler:
             return len(ts) == 3 and ts[0].kind == ts[1].kind == "string" and ts[2].kind == "logical"
         return 2 <= len(ts) and all(t.kind == "string" for t in ts) and sum(t.rank > 0 for t in ts) <= 3
 
+    @staticmethod
+    def literal_fits(e, kind):
+        """Is `e` a whole number written out (`5`, `-5`) that a value of the whole-number `kind` can hold?"""
+        v = literal_number(e)
+        lo, hi = INT_RANGE[kind]
+        return type(v) is int and lo <= v <= hi
+
     def merge_kind(self, e):
         """The kind merge(a, b, mask) gives, or None when a and b differ (a real literal next to a real32 is a real32, a
-        whole-number literal next to an int32 an int32, as anywhere in a call)."""
+        whole-number literal next to a narrower whole number one of that width, as anywhere in a call)."""
         a, b = e.args[0], e.args[1]
         ka, kb = self.types[id(a)].kind, self.types[id(b)].kind
         if ka == kb:
             return ka
         for lit, other, kl, ko in ((a, b, ka, kb), (b, a, kb, ka)):
-            if isinstance(lit, Num) and (kl, ko) in (("real", "real32"), ("int", "int32"), ("int", "int16"), ("int", "int8")):
+            if isinstance(lit, Num) and (kl, ko) == ("real", "real32"):
+                return ko
+            if kl == "int" and ko in WHOLE and self.literal_fits(lit, ko):
                 return ko
         return None
 
@@ -3367,7 +3331,7 @@ class Compiler:
         out = self.types[id(e)]
         if name == "reshape":
             if len(e.args) != 2 or not isinstance(e.args[1], ArrayLit) or ranks[0] < 1 or not 1 <= out.rank <= MAX_RANK \
-                    or ts[1].kind not in ("int", "int32") or any(isinstance(x, Gen) or self.types[id(x)].rank != 0 for x in e.args[1].items):
+                    or ts[1].kind not in WHOLE or any(isinstance(x, Gen) or self.types[id(x)].rank != 0 for x in e.args[1].items):
                 self.refuse("reshape() of anything but an array and a shape written out as a list of whole numbers (at most three)", e)
         elif name == "transpose":
             if len(e.args) != 1 or ranks[0] != 2:
@@ -3397,16 +3361,16 @@ class Compiler:
                 self.refuse("pack() of anything but an array and a mask of logicals", e)
         elif name == "spread":
             if len(e.args) != 3 or not 0 <= ranks[0] < MAX_RANK or ranks[1] != 0 or ranks[2] != 0 or ts[0].kind == "string" \
-                    or any(t.kind not in ("int", "int32") for t in ts[1:]):
+                    or any(t.kind not in WHOLE for t in ts[1:]):
                 self.refuse("spread() of anything but a value or array, a dimension and a number of copies", e)
         elif name == "findloc":
-            same = lambda k: "i" if k in ("int", "int32") else "r" if k in ("real", "real32") else k
+            same = lambda k: "i" if k in WHOLE else "r" if k in ("real", "real32") else k
             if not 2 <= len(e.args) <= 4 or not 1 <= ranks[0] <= MAX_RANK or ranks[1] != 0 or ts[1].optional \
                     or same(ts[0].kind) != same(ts[1].kind):
                 self.refuse("findloc() of anything but an array and one value of the same sort", e)
             self.check_loc_options(e, e.args[2:], ts[2:], ranks)
         elif name == "cshift":
-            if len(e.args) not in (2, 3) or ranks[0] not in (1, 2) or ranks[1] != 0 or ts[1].kind not in ("int", "int32"):
+            if len(e.args) not in (2, 3) or ranks[0] not in (1, 2) or ranks[1] != 0 or ts[1].kind not in WHOLE:
                 self.refuse("cshift() of anything but a vector or matrix and a whole-number shift", e)
             if len(e.args) == 3 and not (isinstance(e.args[2], Num) and isinstance(e.args[2].value, int)):
                 self.refuse("cshift() with a dimension that is not a literal", e)
@@ -3520,7 +3484,7 @@ class Compiler:
         target = self.conv.get(id(e))
         if v.t.optional or v.t.kind == "null":
             return v
-        if exact and target is not None and target.kind == "real32" and v.t.kind in ("int", "int32"):
+        if exact and target is not None and target.kind == "real32" and v.t.kind in WHOLE:
             return v
         if target is not None and target.kind != v.t.kind:
             if v.t.rank == 0:
@@ -3892,7 +3856,7 @@ class Compiler:
         if op == "**":                                       # a real32 base, to a whole number or to a real32
             if lk != "real32":
                 raise NotCompiled("a real32 power whose base is not a real32", line)
-            if rk in ("int", "int32"):
+            if rk in WHOLE:
                 return f"rt_spow_i({la}, (int64_t){ra}, {line})"
             return f"rt_spow_f({la}, {ra}, {line})"
         # worked out in double precision (exact for two singles, as is a whole number), then rounded to single once
@@ -3920,8 +3884,8 @@ class Compiler:
             if ro is not None and ro.t.rank == 0:
                 rk, ra = ro.t.kind, ro.atom
             code = lambda k: 2 if k == "complex" else 1 if k in WHOLE else 0
-            ia = f"(int64_t){la}" if lk in ("int", "int32") else "0"
-            ib = f"(int64_t){ra}" if rk in ("int", "int32") else "0"
+            ia = f"(int64_t){la}" if lk in WHOLE else "0"
+            ib = f"(int64_t){ra}" if rk in WHOLE else "0"
             return f"rt_cx_pow({x}, {y}, {code(lk)}, {code(rk)}, {ia}, {ib}, {line})"
         raise NotCompiled(f"the operator '{op}' on a complex number", line)
 
@@ -4287,7 +4251,7 @@ class Compiler:
                 if pt.kind == "interface" and intent != "out":
                     self.check_assigned(lv, getattr(a, "name", None), isinstance(a, Apply))
                 ref = "&" + lv
-                if pt.kind in ("int", "int32", "real", "real32", "logical", "string") and info is None:
+                if pt.kind in (*KINDS, "string") and info is None:
                     places[n] = ref
                 if intent == "out" and pt.kind == "record":                 # it starts with only the defaults given
                     rn = pt.name
@@ -4537,7 +4501,7 @@ class Compiler:
             t = self.vtypes[name]
             return t is not None and t.kind == "string" and t.rank == 0
         slot = self.scope.consts.get(name) if self.scope is not None and name not in self.locals_of_body else None
-        return slot is not None and slot[0] == "string" and not slot[2]
+        return slot is not None and slot[0] in TEXT and not slot[2]
 
     def null_call(self, e):
         """`mod(k?, 3)`, `left(s, k?)`: every argument worked out in order, then the interpreter's checks in its order (an
@@ -4580,7 +4544,7 @@ class Compiler:
         t = self.types.get(id(e))
         if not (isinstance(e, (ArrayLit, MatrixLit)) and lit_items(e) and t is not None and not t.optional
                 and t.rank == (1 if isinstance(e, ArrayLit) else 2)
-                and t.kind in ("int", "int32", "real", "real32", "logical", "string")):
+                and t.kind in (*KINDS, "string")):
             return
         items = lit_items(e)
         its = [self.types.get(id(x)) for x in items]
@@ -4675,10 +4639,18 @@ class Compiler:
             return self.call_function(self.fn(e.name), e.args, line)
         return self.builtin(e)
 
+    def text_base(self, name):
+        """The text of the variable `name` as a C place, for `name[i]` or `name[lo:hi]` (an optional one must hold a value)."""
+        t, atom = self.vars[name][:2]
+        if not t.optional:
+            return atom
+        self.emit(f"if (!{atom}.has) rt_fail({self.line}, {c_string(text_null(name))});")
+        return f"{atom}.v"
+
     def string_part(self, e):
         """`s[i]` (one character) or `s[lo:hi]` (either end may be left off) of a text variable."""
         line = self.line
-        base = self.vars[e.name][1]
+        base = self.text_base(e.name)
         a = e.args[0]
         if isinstance(a, Slice) and a.step is not None:
             self.emit(f'rt_fail({line}, "a substring has no step; write {e.name}[lo:hi]");')
@@ -4707,8 +4679,8 @@ class Compiler:
         k, a, line = v.t.kind, v.atom, self.line
         if k == "string":
             return a, True
-        call = {"int": f"rt_text_int({a}, {line})", "int32": f"rt_text_int({a}, {line})", "real": f"rt_text_real({a}, {line})",
-                "real32": f"rt_text_real32({a}, {line})", "logical": f"rt_text_bool({a}, {line})"}[k]
+        call = f"rt_text_int({a}, {line})" if k in WHOLE else {
+            "real": f"rt_text_real({a}, {line})", "real32": f"rt_text_real32({a}, {line})", "logical": f"rt_text_bool({a}, {line})"}[k]
         return self.tmp_str(call), False
 
     def format_function(self, e):
@@ -4865,7 +4837,7 @@ class Compiler:
         if name == "real32":
             return "real32", f"rt_r32({x}, {line})" if kind == "real" else self.cast(x, kind, "real32")
         if name in ("floor", "ceiling", "nint"):             # a whole number stays as it is; a real gives an int (an int32 for a real32)
-            if kind in ("int", "int32"):
+            if kind in WHOLE:
                 return kind, x
             op = ("floor", "ceiling", "nint").index(name)
             if kind == "real32":
@@ -5068,7 +5040,7 @@ class Compiler:
             return V(Type("int", 0 if r == 1 else r - 1), self.tmp("int64_t", "0")) if r == 1 else \
                 V(Type("int", r - 1), self.tmp_array("int", r - 1))
         if name == "findloc":
-            if a.t.kind in ("int", "int32"):
+            if a.t.kind in WHOLE:
                 want = self.cast(vals[1].atom, vals[1].t.kind, "int")
                 same = lambda idx: f"((int64_t){self.elem(a, idx)} == {want})"
             elif a.t.kind == "logical":
@@ -5206,8 +5178,9 @@ class Compiler:
         if ints:
             ia, ib = (self.cast(v.atom, v.t.kind, "int") for v in vals)
             if out in SMALL:
-                if name != "modulo":
-                    raise NotCompiled(f"{name}() of {out}", line)
+                if name != "modulo":                  # (worked out as an int, then checked to fit)
+                    r = f"rt_sign_int({ia}, {ib}, false, {line})" if name == "sign" else f"rt_dim_int({ia}, {ib}, 64, {line})"
+                    return V(Type(out), self.tmp(CSCALAR[out], f'rt_narrow{INT_BITS[out]}({r}, {line}, "{name}()")'))
                 return V(Type(out), self.tmp(CSCALAR[out], f"(({CSCALAR[out]})rt_modulo({ia}, {ib}, {line}))"))
             if out == "int32":
                 if name == "sign":
@@ -5215,7 +5188,7 @@ class Compiler:
                 if name == "dim":
                     return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_dim_int({ia}, {ib}, 32, {line}))"))
                 return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_modulo({ia}, {ib}, {line}))"))
-            mixed = "int32" in kinds              # (the interpreter then words an overflow another way)
+            mixed = kinds != ["int", "int"]       # (the interpreter then words an overflow another way)
             if name == "sign":
                 return V(Type("int"), self.tmp("int64_t", f"rt_sign_int({ia}, {ib}, {'true' if mixed else 'false'}, {line})"))
             if name == "dim":
@@ -5363,7 +5336,7 @@ class Compiler:
             return V(Type("real"), self.tmp("double", f"sqrt(rt_fsum_result(&{f}, {line}))"))
         if name in FLOATTESTS:
             v = vals[0]
-            test = (lambda x: f"((void)({x}), false)") if v.t.kind in ("int", "int32") else (lambda x: f"{name}({x})")
+            test = (lambda x: f"((void)({x}), false)") if v.t.kind in WHOLE else (lambda x: f"{name}({x})")
             if v.t.rank == 0:
                 return V(Type("logical"), self.tmp("bool", test(v.atom)))
             res, k = self.array_like(v, "logical"), self.loop_var()          # element by element
@@ -5434,7 +5407,7 @@ class Compiler:
             self.emit("}")
             return V(Type(kind, arrays[0].t.rank), res)
         if name == "int" and len(atoms) == 1:
-            if kinds[0] in ("int", "int32"):
+            if kinds[0] in WHOLE:
                 return V(Type("int"), self.cast(atoms[0], kinds[0], "int"))
             return V(Type("int"), self.tmp("int64_t", f"rt_trunc_int({self.cast(atoms[0], kinds[0], 'real')}, {line})"))
         raise NotCompiled(f"the function '{name}' with {len(atoms)} arguments", line)
@@ -5589,8 +5562,8 @@ class Compiler:
         wide = self.tmp("rt_i128", "1" if name == "product" else "0")   # exact, then checked once, like the interpreter
         op = "*" if name == "product" else "+"
         self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {wide} = {wide} {op} (rt_i128){x};")
-        limit = "INT64_MIN, INT64_MAX" if kind == "int" else "INT32_MIN, INT32_MAX"
-        self.emit(f'rt_check_range({wide}, {limit}, "{name}", {1 if kind == "int" else 32}, {line});')
+        bits = INT_BITS[kind]
+        self.emit(f'rt_check_range({wide}, INT{bits}_MIN, INT{bits}_MAX, "{name}", {1 if kind == "int" else bits}, {line});')
         return self.tmp(ct, f"({ct}){wide}")
 
     def products(self, name, a, b, line):
@@ -6083,7 +6056,7 @@ class Compiler:
             return
         if isinstance(target, Apply) and target.bracket and not target.chain and target.name in self.vars \
                 and self.vars[target.name][0].kind == "string" and self.vars[target.name][0].rank == 0:   # s[i] = "x"
-            base = self.vars[target.name][1]
+            base = self.text_base(target.name)
             a = target.args[0]
             if isinstance(a, Slice) and a.step is not None:
                 self.emit(f'rt_fail({line}, "a substring has no step; write {target.name}[lo:hi]");')
@@ -6281,7 +6254,7 @@ class Compiler:
         dims = []
         for d in s.dims:
             v = self.value(d)
-            dims.append(self.tmp("int64_t", v.atom) if v.t.kind in ("int", "int32") and v.t.rank == 0 else None)
+            dims.append(self.tmp("int64_t", v.atom) if v.t.kind in WHOLE and v.t.rank == 0 else None)
         for d in dims:
             if d is None:
                 self.emit(f'rt_fail({line}, "array extents must be non-negative integers");')
@@ -7009,7 +6982,7 @@ class Compiler:
             else:
                 value = self.zero(fd.type)
             if fd.dims and isinstance(value, list):
-                ct = {"int": "int64_t", "int32": "int32_t", "real": "double", "real32": "float", "logical": "bool"}.get(fd.type)
+                ct = CSCALAR[fd.type]
                 body.append(f"{{ static const {ct} init[] = {{{', '.join(value)}}}; for (int i = 0; i < {fd.dims[0].value}; i++) {m}[i] = init[i]; }}")
             elif fd.dims:
                 body.append(f"for (int i = 0; i < {fd.dims[0].value}; i++) {m}[i] = {value};")

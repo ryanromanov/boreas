@@ -1296,7 +1296,7 @@ static inline void rt_check_range(rt_i128 v, int64_t lo, int64_t hi, const char 
     if (v < lo || v > hi) {
         char b[64];
         if (bits == 1) rt_fail(line, "%s(): integer overflow (%s does not fit in 64 bits)", name, rt_i128_text(v, b));
-        rt_fail(line, "%s(): %s does not fit in int32 (32 bits)", name, rt_i128_text(v, b));
+        rt_fail(line, "%s(): %s does not fit in int%d (%d bits)", name, rt_i128_text(v, b), bits, bits);
     }
 #else
     (void)v; (void)lo; (void)hi; (void)name; (void)bits; (void)line;
