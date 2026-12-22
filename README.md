@@ -1043,7 +1043,14 @@ return a int`, at `end function`); and a whole number stored in a narrower one, 
 the conversion written out (`int8 :: b = n`), or a division of whole numbers whose result becomes a real
 (`real :: avg = total / count`; see Number kinds for both). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. Errors print as `file:line:col: message`
 (column 1 when the error has no column) and the exit status is 1; a clean file prints
-nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}]}`.
+nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}], "warnings": [...]}`,
+the warnings in the same form.
+
+It also warns about a variable that is declared in a program or procedure and never used:
+`file:line:col: warning: 'total' is never used`. Storing into a variable, or into an element or field of it, is not a use;
+reading it, passing it to a call (also as `@x`) and being a loop's variable are. Unused parameters, constants and module
+variables are not reported. Warnings alone leave the exit status 0, and only `boreas check` shows them: running,
+building and the language server do not.
 
 Common slips from Fortran, C and Python get a message that says what to write instead: `.eq.` and `.and.`
 (write `==` and `and`), `!=` (`!` starts a comment here; write `/=`), `&&`, `||`, `%`, `^` and `//` (write `and`,

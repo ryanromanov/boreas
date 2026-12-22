@@ -225,13 +225,54 @@ class Walker:
             self.inside(s)
 
 
+def procedures_in(unit):
+    """Every function and subroutine of a linked unit: top-level ones, modules' and records'."""
+    found = [*unit.functions.values()]
+    for mod in unit.modules.values():
+        found += mod.functions.values()
+    for rec in [*unit.records.values(), *(r for m in unit.modules.values() for r in m.records.values())]:
+        found += rec.functions.values()
+    return found
+
+
+def names_used(node):
+    """The names whose value `node` (a node or a list of them) uses. Storing into a variable, or into an element or a
+    field of it, is not a use (its subscripts are); being a loop's variable or any argument of a call is."""
+    if isinstance(node, (list, tuple)):
+        for x in node:
+            yield from names_used(x)
+        return
+    if isinstance(node, (Assign, MultiAssign)):
+        for target in [node.target] if isinstance(node, Assign) else [t for t, _ in node.targets if t is not None]:
+            while isinstance(target, FieldAccess):
+                yield from names_used([target.args or [], target.chain or []])
+                target = target.base
+            yield from names_used(list(children(target)))
+        yield from names_used(node.value)
+        return
+    if isinstance(node, (Var, Apply)):
+        yield node.name
+    elif isinstance(node, Do):
+        yield node.var
+    elif isinstance(node, DoEach):
+        yield from node.vars
+    yield from names_used(list(children(node)))
+
+
+def unused_variables(unit):
+    """Every variable a procedure or the program declares and never uses, in source order, as (line, col, message, length).
+    Parameters, constants and a module's variables are left out."""
+    warnings = []
+    for body in [f.body for f in procedures_in(unit)] + ([unit.program.body] if unit.program else []):
+        used = set(names_used(body))
+        warnings += [(s.line, s.name_col or None, f"'{s.name}' is never used", len(s.name)) for s in statements_in(body)
+                     if isinstance(s, Decl) and not s.const and s.name not in used]
+    return sorted(warnings, key=lambda w: (w[0], w[1] or 0))
+
+
 def undeclared_names(unit, interp):
     """Every undeclared name in a linked unit, in source order, as (line, col, message, length)."""
-    bodies = [(f, interp.scopes[id(f)]) for f in unit.functions.values()]
-    for mod in unit.modules.values():
-        bodies += [(f, interp.scopes[id(f)]) for f in mod.functions.values()]
-    for rec in [*unit.records.values(), *(r for m in unit.modules.values() for r in m.records.values())]:
-        bodies += [(f, interp.scopes[id(f)]) for f in rec.functions.values()]
+    bodies = [(f, interp.scopes[id(f)]) for f in procedures_in(unit)]
     errors = []
     for f, scope in bodies:
         walker = Walker(scope, set(scope.consts) | {name for _, name, _ in f.params} | declared_in(f.body),

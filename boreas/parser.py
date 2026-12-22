@@ -64,6 +64,7 @@ class Decl:   # dims: list of exprs or None
     type: str; name: str; dims: object; init: object; line: int; const: bool = False
     public: bool = False       # only meaningful for a module's constants
     allocatable: bool = False  # dims are then one `:` (a Slice) per dimension: the rank
+    name_col: int = field(default=0, compare=False, repr=False)   # where the name is, for `boreas check`
 @dataclass
 class FieldAccess:    # base.field or base.field[subscripts] for an array field
     base: object; field: str; args: object; line: int
@@ -1320,6 +1321,7 @@ class Parser:
         if self.at("["):                               # real[3] :: v, real[2, 3] :: m, allocatable real[,] :: m
             dims = self.type_dims(allocatable)
         self.expect("::")
+        name_col = self.tok.col
         name = self.ident()
         if self.at("("):
             if allocatable:
@@ -1339,7 +1341,7 @@ class Parser:
         if self.at(","):
             self.error("declare one variable per line")
         self.newline()
-        return Decl(typ, name, dims, init, line, const, allocatable=allocatable)
+        return Decl(typ, name, dims, init, line, const, allocatable=allocatable, name_col=name_col)
 
     def collection_decl(self, line, const, allocatable, field=False):
         word = self.tok.text
@@ -1349,6 +1351,7 @@ class Parser:
         if self.at("?"):
             self.error(f"a {word} cannot be optional: it is always there, and may be empty")
         self.expect("::")
+        name_col = self.tok.col
         name = self.ident()
         if self.at("["):
             self.error(f"an array of {word}s is not supported: a {word} is declared on its own")
@@ -1360,7 +1363,7 @@ class Parser:
         if self.at(","):
             self.error("declare one variable per line")
         self.newline()
-        return Decl(typ, name, None, init, line, const)
+        return Decl(typ, name, None, init, line, const, name_col=name_col)
 
     def type_dims(self, allocatable):
         """The `[...]` after a type in a declaration: sizes for a fixed array (`real[2, 3]`), or only commas

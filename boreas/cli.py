@@ -5,11 +5,11 @@ import sys
 from .lexer import LangError
 from .parser import parse
 from .interp import Interp
-from .names import undeclared_names
+from .names import undeclared_names, unused_variables
 
 USAGE = """usage:
   boreas FILE.bor                    run a program
-  boreas check FILE.bor [--json]     parse and check without running; exit 1 on errors
+  boreas check FILE.bor [--json]     parse and check without running; exit 1 on errors (not on warnings)
   boreas emit-c FILE.bor [--release] print the C the compiler writes for a program
   boreas build FILE.bor -o PROGRAM [--release] [--keep]
                                      compile to a native program (the numeric part of the language so far;
@@ -30,8 +30,8 @@ def run_source(src, out=print, args=(), stdin=None):
     return Interp(parse(src), out, args, stdin).run()
 
 
-def check_errors(src):
-    """Parse, link and look for undeclared names without running. Returns a list of
+def check_source(src):
+    """Parse, link and look for mistakes without running. Returns (errors, warnings), each a list of
     (line, col, message, length). A parse or link error stops the check, so it comes alone, and
     its line and col are None when it does not carry them; its length is always None."""
     try:
@@ -43,10 +43,15 @@ def check_errors(src):
             errors = sorted(errors + type_errors(unit, interp), key=lambda err: (err[0] or 0, err[1] or 0))
         except Exception:                      # the type check never stops the check of names
             pass
-        return errors
+        return errors, unused_variables(unit)
     except LangError as e:
         m = re.match(r"line (\d+): (.*)", str(e), re.S)
-        return [(int(m.group(1)) if m else None, e.col, m.group(2) if m else str(e), None)]
+        return [(int(m.group(1)) if m else None, e.col, m.group(2) if m else str(e), None)], []
+
+
+def check_errors(src):
+    """The errors of check_source, without the warnings."""
+    return check_source(src)[0]
 
 
 def check_command(args):
@@ -60,13 +65,16 @@ def check_command(args):
             src = f.read()
     except OSError as e:
         sys.exit(f"error: {e}")
-    errors = check_errors(src)
+    errors, warnings = check_source(src)
     if as_json:
-        print(json.dumps({"file": path, "errors": [{"line": line, "col": col, "message": msg}
-                                                    for line, col, msg, _ in errors]}))
+        def listed(found):
+            return [{"line": line, "col": col, "message": msg} for line, col, msg, _ in found]
+        print(json.dumps({"file": path, "errors": listed(errors), "warnings": listed(warnings)}))
     else:
-        for line, col, msg, _ in errors:
-            print(f"{path}:{line or 1}:{col or 1}: {msg}")
+        found = [(line or 1, col or 1, msg) for line, col, msg, _ in errors]
+        found += [(line, col or 1, "warning: " + msg) for line, col, msg, _ in warnings]
+        for line, col, msg in sorted(found, key=lambda f: f[:2]):
+            print(f"{path}:{line}:{col}: {msg}")
     sys.exit(1 if errors else 0)
 
 
