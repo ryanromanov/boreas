@@ -1,4 +1,4 @@
-! An array literal with an optional item: fine when it has a value; an absent one stops the literal at once.
+! An array literal with an optional item: fine when it surely has a value; need() stops when there is none.
 function count(int[] :: a) -> int
   return size(a)
 end function
@@ -7,5 +7,5 @@ program p
   real? :: x = 1.0
   println(count([k, 1]), norm2([x, 1.0]))
   k = null
-  println(count([k, 1]))
+  println(count([need(k), 1]))
 end program

@@ -73,32 +73,32 @@ class OptionalValueTests(unittest.TestCase):
                          ["true false", "false true"])
 
     def test_arithmetic_on_null_is_an_error(self):
-        fails(self, "  int? :: n\n  println(n + 1)", "cannot be used with null")
+        fails(self, "  int? :: n\n  println(n + 1)", "line 10: 'n' may be missing (null)")
 
     def test_ordering_null_is_an_error(self):
-        fails(self, "  int? :: n\n  println(n < 1)", "cannot be used with null")
+        fails(self, "  int? :: n\n  println(n < 1)", "'n' may be missing (null)")
 
     def test_condition_on_null_is_an_error(self):
-        fails(self, "  logical? :: b\n  if b then\n    println(1)\n  end if", "got null")
+        fails(self, "  logical? :: b\n  if b then\n    println(1)\n  end if", "'b' may be missing (null)")
 
     def test_negating_null_is_an_error(self):
-        fails(self, "  int? :: n\n  println(-n)", "cannot be used with null")
+        fails(self, "  int? :: n\n  println(-n)", "'n' may be missing (null)")
 
     def test_int_conversions_of_null_are_an_error(self):
         for name in ("int", "int8", "int16", "int32", "int64"):
             with self.subTest(name):
-                fails(self, f"  real? :: x\n  println({name}(x))", f"{name}() cannot be used with null")
+                fails(self, f"  real? :: x\n  println({name}(x))", "'x' may be missing (null)")
 
     def test_a_null_do_loop_bound_is_an_error(self):
         for loop in ("do i = 1, k", "do i = k, 3", "do i = 1, 3, k"):
             with self.subTest(loop):
                 fails(self, f"  int? :: k\n  int :: i\n  {loop}\n    println(i)\n  end do",
-                      "a do loop bound cannot be null; check with present() or use ??")
+                      "'k' may be missing (null)")
 
-    def test_mod_of_null_names_the_types_not_a_division_by_zero(self):
-        for call, shown in (("mod(k, 3)", "null, int"), ("mod(7, k)", "int, null"), ("modulo(x, 2.0)", "null, real")):
+    def test_mod_of_null_is_an_error_and_not_a_division_by_zero(self):
+        for call, name in (("mod(k, 3)", "k"), ("mod(7, k)", "k"), ("modulo(x, 2.0)", "x")):
             with self.subTest(call):
-                fails(self, f"  int? :: k\n  real? :: x\n  println({call})", f"{call[:call.index('(')]}() cannot be used with {shown}")
+                fails(self, f"  int? :: k\n  real? :: x\n  println({call})", f"'{name}' may be missing (null)")
         fails(self, "  println(mod(7, 0))", "mod(7, 0): division by zero")
 
     def test_integer_widens_into_optional_real(self):
@@ -114,15 +114,15 @@ class OptionalValueTests(unittest.TestCase):
 
 class NullInArrayLiteralTests(unittest.TestCase):
     def test_an_absent_item_stops_a_literal_that_is_used(self):
-        msg = "an array cannot hold null: item 2 of the array literal has no value"
+        msg = "'k' may be missing (null)"
         fails(self, "  int? :: k\n  println(sum([1, k]))", msg)
         fails(self, "  int? :: k\n  println(size([1, k, 3]))", msg)
-        fails(self, "  real? :: x\n  println(norm2([1.0, x]))", msg)
-        fails(self, "  int? :: k\n  println(size([1, 2; k, 4]))", "row 2, item 1 of the matrix literal has no value")
+        fails(self, "  real? :: x\n  println(norm2([1.0, x]))", "'x' may be missing (null)")
+        fails(self, "  int? :: k\n  println(size([1, 2; k, 4]))", msg)
 
     def test_printed_or_stored_in_a_variable_it_is_as_before(self):
         self.assertEqual(out("  int? :: k\n  println([k, 1])"), ["[null, 1]"])
-        fails(self, "  int? :: k\n  int[2] :: a\n  a = [k, 1]", "cannot assign null to int")
+        fails(self, "  int? :: k\n  int[2] :: a\n  a = [k, 1]", "'k' may be missing (null)")
 
     def test_an_item_with_a_value_is_fine(self):
         self.assertEqual(out("  int? :: k = 3\n  println(sum([1, k]), size([k, 1]))"), ["4 2"])
@@ -133,11 +133,12 @@ class OptionalRecordTests(unittest.TestCase):
         self.assertEqual(out("  person :: p\n  println(present(p.home))"), ["false"])
 
     def test_set_and_read_an_optional_field(self):
-        self.assertEqual(out('  person :: p\n  p.home = address("Pittsburgh")\n  println(present(p.home), p.home.city)'),
+        self.assertEqual(out('  person :: p\n  p.home = address("Pittsburgh")\n  println(present(p.home), need(p.home).city)'),
                          ["true Pittsburgh"])
 
     def test_reading_through_null_is_an_error(self):
-        fails(self, "  person :: p\n  println(p.home.city)", "'p.home' is null")
+        fails(self, "  person :: p\n  println(p.home.city)", "p.home may be missing (null)")
+        fails(self, "  person :: p\n  p.home.city = \"x\"", "'p.home' is null")
 
     def test_coalesce_a_field(self):
         self.assertEqual(out('  person :: p\n  address :: a\n  a = p.home ?? address("none")\n  println(a.city)'), ["none"])
@@ -146,7 +147,7 @@ class OptionalRecordTests(unittest.TestCase):
         self.assertEqual(out('  person :: p\n  p = person("Ann", null)\n  println(present(p.home))'), ["false"])
 
     def test_value_semantics_are_kept(self):
-        body = '  person :: p\n  person :: q\n  p.home = address("A")\n  q = p\n  p.home = null\n  println(q.home.city)'
+        body = '  person :: p\n  person :: q\n  p.home = address("A")\n  q = p\n  p.home = null\n  println(need(q.home).city)'
         self.assertEqual(out(body), ["A"])
 
     def test_a_record_cannot_hold_itself_even_optionally(self):
@@ -189,7 +190,8 @@ class OptionalParameterTests(unittest.TestCase):
 
     def test_null_for_a_required_parameter(self):
         extra = "function f(int :: a) -> int\n  return a\nend function\n"
-        fails(self, "  int? :: n\n  println(f(n))", "argument 'a': cannot assign null to int", extra)
+        fails(self, "  int? :: n\n  println(f(n))", "'n' may be missing (null)", extra)
+        fails(self, "  println(f(null))", "argument 'a': cannot assign null to int", extra)
 
     def test_a_value_flows_through_to_a_required_parameter(self):
         extra = "function f(int :: a) -> int\n  return a + 1\nend function\n"

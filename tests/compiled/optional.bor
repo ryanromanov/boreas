@@ -32,7 +32,7 @@ program t
   println(p, present(p.home))
   p.home = address("Pgh", 5)
   p.score = 2.5
-  println(p, p.home.city, p.home.zip + 1, p.home ?? address())
+  println(p, need(p.home).city, need(p.home).zip + 1, p.home ?? address())
   person :: q = p
   q.home = null
   println(p, q)

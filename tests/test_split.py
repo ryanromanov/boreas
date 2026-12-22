@@ -80,7 +80,7 @@ class ToNumberTests(unittest.TestCase):
         fails(self, "  println(to_integer(3))", "needs a string")
 
     def test_a_row_of_numbers(self):
-        body = P + '  p = fields("1.5 2.0 3.7")\n  println(to_real(p[1]) + to_real(p[2]) + to_real(p[3]))'
+        body = P + '  p = fields("1.5 2.0 3.7")\n  println(need(to_real(p[1])) + need(to_real(p[2])) + need(to_real(p[3])))'
         self.assertEqual(run(body), ["7.2"])
 
 
