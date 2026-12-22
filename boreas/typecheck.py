@@ -962,7 +962,7 @@ class Checker:
         first = s.args[0]
         t = self.type_of_node(first)
         entry = isinstance(first, Apply) and self.entry_of(first, env) is not None          # g["a"] of a map g
-        name = first.name if isinstance(first, Var) or entry else self.write_name(first) if isinstance(first, FieldAccess) else None
+        name = first.name if isinstance(first, Var) or entry else self.map_name(first) if isinstance(first, FieldAccess) else None
         if name and self.plain(t):
             wanted = ("set",) if s.name == "add" else ("map", "set")
             if t.kind in self.PLAIN + ("map", "set") and t.kind not in wanted:
@@ -1343,7 +1343,7 @@ class Checker:
             if ft.kind == "map" and ft.rank == 0 and len(ft.args) == 2 and len(arg_nodes) == 1 and not isinstance(arg_nodes[0], Slice):
                 self.map_fields[id(e)] = ft
                 problem = self.key_problem(ft.args[0], self.type_of_node(arg_nodes[0]),
-                                           f"the map '{self.write_name(e) or e.field}'", node=arg_nodes[0])
+                                           f"the map '{self.map_name(e)}'", node=arg_nodes[0])
                 if problem:
                     self.error(problem, e)
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in (*SET_VALUES, *ARRAY_VALUES):
@@ -1619,6 +1619,12 @@ class Checker:
             return f"{base}.{t.field}" if base else None
         return None
 
+    def map_name(self, t):
+        """How a message names the map or set `t`: `m`, `b.m`, and `bs.m` for `bs[1].m`, as the interpreter does."""
+        if isinstance(t, FieldAccess):
+            return f"{self.map_name(t.base)}.{t.field}"
+        return getattr(t, "name", "...")
+
     def fixed_write(self, t, verb):
         """A write (`verb`: assigned, passed as inout, changed) into a constant or an `in` parameter, or into part of one."""
         name = self.write_name(t)
@@ -1853,10 +1859,11 @@ class Checker:
                 inner = self.entry_problem(entry, tt, s.value)
                 if inner:
                     return self.error(f"a value of '{s.target.name}': {inner}", s)
-            elif who is not None and (self.plain(tt) and tt.kind in ("map", "set")):
+            elif self.plain(tt) and tt.kind in ("map", "set"):
                 inner = self.collection_problem(tt, s.value, self.type_of_node(s.value))
                 if inner:
-                    return self.error(f"'{who}': {inner}", s)
+                    entry = isinstance(s.target, FieldAccess) and s.target.args is not None       # b.g["a"] = {1}: a set in a map
+                    return self.error(f"{'a value of ' if entry else ''}'{who or self.map_name(s.target)}': {inner}", s)
             problem = self.assign_problem(tt, self.type_of_node(s.value), s.value) \
                 or self.conform_problem(tt, self.type_of_node(s.value))
             if problem:

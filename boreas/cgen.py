@@ -4507,7 +4507,7 @@ class Compiler:
         """`bx.m` for the map field of `bx.m[key]`, as the interpreter names it (None when it is not names and fields)."""
         if isinstance(e, (Var, Apply)):
             return e.name
-        if isinstance(e, FieldAccess) and not e.call and not e.chain:
+        if isinstance(e, FieldAccess) and not e.call:
             base = self.shown_name(e.base)
             return None if base is None else f"{base}.{e.field}"
         return None

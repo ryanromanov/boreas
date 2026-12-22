@@ -248,7 +248,7 @@ class Optionals:
             else:
                 self.arguments(f.params[1:], e.args, known, self.c.interp.scopes.get(id(f), self.c.scope))
         elif id(e) in self.c.map_fields:
-            self.key(self.c.map_fields[id(e)], e.args[0], known, f"the map '{self.c.write_name(e) or e.field}'")
+            self.key(self.c.map_fields[id(e)], e.args[0], known, f"the map '{self.c.map_name(e)}'")
         else:
             self.value(e.args, known)
         self.value(e.chain, known)
@@ -463,7 +463,7 @@ class Optionals:
                 if s.name in ("add", "remove") and len(s.args) == 2:
                     self.value(s.args[0], known)
                     t = self.type(s.args[0])
-                    self.key(t, s.args[1], known, f"the {t.kind} '{self.c.write_name(s.args[0]) or '...'}'")
+                    self.key(t, s.args[1], known, f"the {t.kind} '{self.c.map_name(s.args[0])}'")
                 else:
                     self.value(s.args, known)
                 return

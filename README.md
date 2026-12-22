@@ -770,8 +770,8 @@ and the variable may instead be absent (`null`):
 
 ## Maps and sets
 
-A map looks values up by key; a set remembers which members it has. Keys and members are integers or strings,
-and a map's values are single values (numbers, strings, logicals). They start empty and grow by themselves:
+A map looks values up by key; a set remembers which members it has. Keys and members are whole numbers (of any
+width) or strings, and a map's values are single values (numbers, strings, logicals), sets or arrays. They start empty and grow by themselves:
 
     map[string, int] :: age
     set[string] :: seen
@@ -807,10 +807,13 @@ and a map's values are single values (numbers, strings, logicals). They start em
 - A literal builds a whole collection in one go: `age = {"ann": 31, "bob": 27}` for a map, `seen = {"x", "y"}`
   for a set, and `{}` for an empty one (it is a map or a set, whichever the variable is). A literal takes the type
   of what it is stored in, so keys and values are checked and converted as in an assignment (`{"pi": 3}` into a
-  `map[string, real]`). It works wherever a value is stored: an assignment, an argument, a result, a map value
+  `map[string, real]`): with an `int` variable `n`, a `map[string, int8]` takes `{"a": int8(n)}`, not `{"a": n}`. It works wherever a value is stored: an assignment, an argument, a result, a map value
   (`groups["fruit"] = {"apple", "pear"}`, or nested, `{"fruit": {"apple"}, "none": {}}`) and a comparison
   (`age == {}`). A key or member listed twice is an error. A literal on its own, like `println({"a": 1})`, shows
   as written. A record field cannot have one as a default (it starts empty).
+- Keys and members have the declared type too. In a `map[int8, int] :: q`, a number written out just works (`q[3]`) if it
+  fits, an `int` variable is converted by name (`q[int8(n)]`), and a narrower one widens by itself. The same goes for
+  `has`, `get`, `add` and `remove`. Reals, complex numbers and logicals cannot be keys.
 - `add` and `remove` are subroutines built in, so they are called with `call`, and mark the collection they change, like `call swap(@x, @y)`. `map` and
   `set` are not reserved: they are types only before `[` and a type name, so variables called `map` still work.
 - A map or set can be a parameter, a function result and a record field, as well as a local variable. A

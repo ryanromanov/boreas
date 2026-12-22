@@ -12,6 +12,9 @@ end record
 record small
   map[string, int8] :: m
 end record
+record gbox
+  map[int32, int[]] :: a
+end record
 function loud(int :: x) -> int
   println("loud", x)
   return x
@@ -42,6 +45,9 @@ VARS = """  map[int32, int] :: q
   int? :: o = 6
   int32? :: oj = 7
   box :: b
+  box[2] :: bs
+  small[2] :: sm
+  gbox :: x
 """
 
 
@@ -81,6 +87,9 @@ call add(@b.s, 9)
 println(b, box({1: 2, i: 3}, {3}))
 println(named(j))
 call show({1: 2}, {3, j})
+bs[1].m = {1: 1, j: 2}
+call add(@bs[2].s, 3)
+println(bs[1], bs[2])
 g = {"a": {1}, "b": {j}}
 call add(@g["a"], 5)
 println(g)
@@ -97,7 +106,9 @@ end do""")
         for body in ("q[3000000000] = 1", "println(has(q, 3000000000))", "println(get(q, 3000000000))", "call add(@s, 3000000000)",
                      "call remove(@q, 3000000000)", "call bump(@q[3000000000])", "b.m[3000000000] = 1", "s = {1, 3000000000}",
                      "b = box({3000000000: 1}, {1})", "call show({3000000000: 2}, {3})", "println(q == {3000000000: 1})",
-                     "println(too_far())", "println(too_big())", 'g["a"] = {3000000000}'):
+                     "println(too_far())", "println(too_big())", 'g["a"] = {3000000000}',
+                     "bs[1].m = {3000000000: 1}", "call add(@bs[1].s, 3000000000)", 'sm[1].m = {"a": 40000}',
+                     "x.a[3] = [1]\nx.a[3000000000][1] = 1"):
             with self.subTest(body):
                 self.same(body)
 
@@ -109,7 +120,8 @@ end do""")
     def test_a_wider_key_is_converted_by_name(self):
         for body in ("q[n] = 1", "println(q[n])", "println(has(q, n))", "println(get(q, n))", "call add(@s, n)", "call remove(@s, n)",
                      "q = {1: 1, n: 2}", "s = {1, n}", "b.m[n] = 1", "println(b.m[n])", "call add(@b.s, n)", "b.m = {n: 1}",
-                     "b = box({n: 1}, {1})", "b = box({1: 1}, {n})", "call show({1: 1}, {n})", 'g["a"] = {n}', 'g = {"a": {n}}'):
+                     "b = box({n: 1}, {1})", "b = box({1: 1}, {n})", "call show({1: 1}, {n})", 'g["a"] = {n}', 'g = {"a": {n}}',
+                     "bs[1].m = {n: 1}", "bs[1].s = {n}", "call add(@bs[1].s, n)", "call remove(@bs[1].m, n)", "bs[1].m[n] = 1"):
             with self.subTest(body):
                 self.refused(body, "got int: write int32(n)")
         for use in ("q[o] = 1", "println(has(q, o))", "call add(@s, o)", "b.m[o] = 1", "s = {o}", "q = {o: 1}"):
@@ -117,7 +129,7 @@ end do""")
                 self.refused(f"if present(o) then\n{use}\nend if", "got int: write int32(o)")
 
     def test_a_wider_value_in_a_literal_is_converted_by_name(self):
-        for body in ('m = {"a": n}', "small :: z = small({\"a\": n})", "map[string, int8] :: k = {\"a\": n}"):
+        for body in ('m = {"a": n}', 'sm[1].m = {"a": n}', "small :: z = small({\"a\": n})", "map[string, int8] :: k = {\"a\": n}"):
             with self.subTest(body):
                 self.refused(body, "cannot assign int to int8 without a conversion: write int8(n)")
         self.refused('if present(o) then\nm = {"a": o}\nend if', "write int8(o)")
