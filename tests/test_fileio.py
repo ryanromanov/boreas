@@ -66,8 +66,8 @@ class FileTests(unittest.TestCase):
 
     def test_the_terminal_is_unchanged(self):
         self.write_file("5\n")
-        body = ('  file :: f = open("PATH", "read")\n  int :: n = to_integer(read_line() ?? "")\n'
-                '  int :: m = to_integer(read_line(f) ?? "")\n  println(n, m)')
+        body = ('  file :: f = open("PATH", "read")\n  int :: n = need(to_integer(read_line() ?? ""))\n'
+                '  int :: m = need(to_integer(read_line(f) ?? ""))\n  println(n, m)')
         self.assertEqual(self.run_body(body, stdin="9\n"), ["9 5"])
 
     def test_missing_file(self):

@@ -460,6 +460,8 @@ class Checker:
             for name, t, inner in self.copies(s, scope):
                 for n in statements_in(inner):
                     over.setdefault(id(n), {})[name] = t
+        from .optionals import check_optionals
+        check_optionals(self, env, params, body)
 
     def copies(self, s, scope):
         """(name, type, statements) for each copy `s` makes: a select type's case variable inside its case, `c` of

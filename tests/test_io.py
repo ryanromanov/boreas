@@ -26,8 +26,8 @@ class ReadTests(unittest.TestCase):
 
     def test_reads_values_by_type(self):
         body = ("  allocatable string[] :: p\n  p = fields(read_line() ?? \"\")\n"
-                "  int :: n = to_integer(p[1])\n  real :: x = to_real(p[2])\n  logical :: b = to_logical(p[3])\n"
-                "  string :: s = p[4]\n  real32 :: y = real32(to_real(p[5]))\n  println(n, x, b, s, y)")
+                "  int :: n = need(to_integer(p[1]))\n  real :: x = need(to_real(p[2]))\n  logical :: b = need(to_logical(p[3]))\n"
+                "  string :: s = p[4]\n  real32 :: y = real32(need(to_real(p[5])))\n  println(n, x, b, s, y)")
         self.assertEqual(run(body, "7 2.5d0 T hello 0.1\n")[0], ["7 2.5 true hello 0.1"])
 
     def test_commas_separate_values_when_asked(self):
@@ -35,13 +35,13 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(run(body, "two, 5\n")[0], ["2 two 5"])
 
     def test_bad_input_stops_the_program(self):
-        fails(self, "  int :: n = to_integer(\"abc\")", "cannot assign null to int")
-        fails(self, "  real :: x = to_real(\"1_0\")", "cannot assign null to real")
-        fails(self, "  int :: n = to_integer(\"3.5\")", "cannot assign null to int")
+        fails(self, "  int :: n = need(to_integer(\"abc\"))", "there is no value (null)")
+        fails(self, "  real :: x = need(to_real(\"1_0\"))", "there is no value (null)")
+        fails(self, "  int :: n = to_integer(\"3.5\")", "to_integer(\"3.5\") may be missing (null)")
 
     def test_end_of_input_gives_null(self):
         self.assertEqual(run("  println(present(read_line()))", "")[0], ["false"])
-        fails(self, "  allocatable string[] :: p\n  p = fields(read_line())", "needs a string", "")
+        fails(self, "  allocatable string[] :: p\n  p = fields(read_line())", "read_line() may be missing (null)", "")
 
     def test_the_old_read_statement_is_gone(self):
         for src in ("int :: n\nread n", "int :: n\n@read n", "int :: n\nread n status n"):
@@ -97,8 +97,8 @@ class ConvertTests(unittest.TestCase):
             "program p\n  integer :: a, b, ios\n  read(*,*) a\n  read *, a, b\n  read(5,*,iostat=ios) a\n"
             "  stop 'bye'\nend program\n")
         self.assertEqual(todos(findings), [])
-        self.assertIn('read_parts = fields(read_line() ?? "", ",")\n  a = to_integer(read_parts[1])\n', text)
-        self.assertIn("  b = to_integer(read_parts[2])\n", text)
+        self.assertIn('read_parts = fields(read_line() ?? "", ",")\n  a = int32(need(to_integer(read_parts[1])))\n', text)
+        self.assertIn("  b = int32(need(to_integer(read_parts[2])))\n", text)
         self.assertIn("ios_line = read_line()", text)
         self.assertNotIn("ios =", text)
         self.assertEqual(len([f for f in findings if f[1] == "note" and f[2].startswith("read:")]), 1)
@@ -173,7 +173,7 @@ class ConvertTests(unittest.TestCase):
             "program p\n  integer :: k\n  call get(k)\n  print *, k\nend program\n")
         self.assertEqual(todos(findings), [])
         self.assertIn("subroutine get(out int32 :: n)", text)
-        self.assertIn("@n = to_integer(read_parts[1])", text)
+        self.assertIn("@n = int32(need(to_integer(read_parts[1])))", text)
 
     def test_stop_forms(self):
         text, _ = convert("program p\n  integer :: i\n  i = 1\n  if (i == 1) stop 3\n  print *, i\nend program\n")
