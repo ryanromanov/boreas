@@ -2376,14 +2376,16 @@ class Interp:
 
     def real_if_real(self, e, result):
         """The sum or product of nothing (or a matrix product with no inner dimension) is whole-number zero or one here,
-        because an empty array does not know its elements' type; when the program says the answer is a real, it is."""
+        because an empty array does not know its elements' type; when the program says the answer is a real or an int8, it is."""
         empty = (type(result) is int) or (isinstance(result, Array) and result.data and all(type(x) is int for x in result.data))
         if not empty:
             return result
         t = self.static_type(e)
-        if t is None or t.kind not in ("real", "real32"):
+        if t is None or t.kind not in ("real", "real32", "int8", "int16", "int32"):
             return result
-        make = Real32 if t.kind == "real32" else float
+        make = float if t.kind == "real" else Real32 if t.kind == "real32" else INT_CLASS[t.kind]
+        if any(x not in (0, 1) for x in (result.data if isinstance(result, Array) else [result])):
+            return result
         if isinstance(result, Array):
             return Array(result.shape, [make(x) for x in result.data])
         return make(result)
@@ -3266,6 +3268,9 @@ class Interp:
         def fix(x):
             t = type(x)
             if t is int:
+                if abs(x) >= TOO_BIG and name in ("product", "dot_product", "matmul"):
+                    raise LangError(f"{name}(): the result does not fit in {ints} ({INT_BITS[ints]} bits)" if ints is not None else
+                                    f"{name}(): integer overflow (the result does not fit in 64 bits)")
                 if ints is not None:
                     return make_int(ints, x, f"{name}()")
                 if not LO64 <= x <= HI64:
