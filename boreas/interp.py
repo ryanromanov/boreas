@@ -763,6 +763,12 @@ def _present(x):
 
 
 NEED_NULL = "need(): there is no value (null)"
+TEXT = ("string", "string?")                 # the types of a variable whose characters s[i] and s[lo:hi] name
+
+
+def text_null(name):
+    """What `name[i]` or `name[lo:hi]` says when the optional text `name` has no value."""
+    return f"'{name}' has no value (null): test it first (if present({name}) then)"
 
 
 def need_problem(what):
@@ -2510,10 +2516,10 @@ class Interp:
             return self.collection_ref(slot, t.name, t.bracket, t.args, env, line, chain=t.chain)
         if t.chain is not None:
             raise self.no_chain(t.name, line)
-        if not t.bracket and (slot[IS_ARRAY] or slot[TYPE] == "string"):
+        if not t.bracket and (slot[IS_ARRAY] or slot[TYPE] in TEXT):
             raise LangError(f"line {line}: index with brackets: write {t.name}[...], not {t.name}(...)")
         if not slot[IS_ARRAY]:
-            if slot[TYPE] == "string":
+            if slot[TYPE] in TEXT:
                 return Ref(slot, self.substring_bounds(slot, t.args, env, line, t.name), t.name)
             raise LangError(f"line {line}: '{t.name}' is not an array")
         return Ref(slot, self.subscripts(slot[VALUE], t.args, env, line, t.name), t.name)
@@ -2563,6 +2569,8 @@ class Interp:
         text = slot[VALUE]
         if text is None:
             raise LangError(f"line {line}: '{name}' is used before it is assigned")
+        if text is NULL:
+            raise LangError(f"line {line}: {text_null(name)}")
         if len(args) == 1 and not isinstance(args[0], Slice):          # s[i]: one character
             i = self.eval(args[0], env)
             if type_of(i) not in INT_RANGE:
@@ -3121,7 +3129,7 @@ class Interp:
                 raise LangError(f"line {e.line}: allocated() needs the name of an allocatable array")
             return self.allocatable(e.args[0].name, env, e.line)[VALUE] is not None
         if e.bracket:
-            if e.name in env and (env[e.name][IS_ARRAY] or env[e.name][TYPE] == "string"
+            if e.name in env and (env[e.name][IS_ARRAY] or env[e.name][TYPE] in TEXT
                                   or isinstance(env[e.name][TYPE], (MapType, SetType))):
                 v = self.read(self.resolve(e, env, e.line))
                 if v is None and isinstance(env[e.name][TYPE], IfaceType):
@@ -3139,7 +3147,7 @@ class Interp:
         if e.name in env:  # indexing or slicing
             if isinstance(env[e.name][TYPE], (MapType, SetType)):
                 return self.read(self.resolve(e, env, e.line))
-            if not env[e.name][IS_ARRAY] and env[e.name][TYPE] == "string":
+            if not env[e.name][IS_ARRAY] and env[e.name][TYPE] in TEXT:
                 return self.read(self.resolve(e, env, e.line))
             if not env[e.name][IS_ARRAY]:
                 raise LangError(f"line {e.line}: '{e.name}' is not an array")

@@ -162,6 +162,12 @@ class Optionals:
         if name in self.c.procs:
             self.arguments([(typ, None) for typ, _ in self.c.procs[name].params], args, known, scope)
         elif name in self.env:                              # subscripts, or the key of a map
+            t = self.env[name]
+            if e.bracket and t.known and t.kind == "string" and t.optional and t.rank == 0 \
+                    and name not in known and name not in self.unsure:
+                self.error(f"'{name}' may be missing (null): test it first (if present({name}) then), or copy it into a plain "
+                           f"string (string :: t = need({name}))" if name not in self.module else
+                           f"'{name}' may be missing (null): copy it into a plain string first (string :: t = need({name}))", e)
             self.value(args, known)
         elif name in scope.records:
             self.construct(scope.records[name], args, known)
