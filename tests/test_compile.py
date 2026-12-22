@@ -1258,6 +1258,10 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(same_as_interpreter(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
                                                         "    println(s)\n  end if")).stdout, "[4, 4]\n")
 
+    def test_a_value_that_surely_is_there_can_be_stored_in_a_map(self):
+        body = '  int? :: v = 5\n  map[string, int] :: m\n  m = {"q": v}\n  m["r"] = v\n  println(m)'
+        self.assertEqual(same_as_interpreter(self, prog(body)).stdout, "{q: 5, r: 5}\n")
+
     def test_what_was_refused_until_powers_and_matmul_took_every_kind(self):
         for body, out in (("  real[3] :: a = [1.0, 2.0, 3.0]\n  int[3] :: b = [1, 2, 3]\n  println(matmul(a, b))", "[14.0]\n"),
                           ("  real32 :: x = 1.0\n  int :: n = 2\n  println(n ** x)", "2.0\n")):
@@ -1283,7 +1287,6 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  f :: x\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\nend program\n", "can be itself")
-        self.refused(prog('  int? :: v = 5\n  map[string, int] :: m\n  m = {"q": v}\n  println(m)'), "a value that is not what the map holds")
         self.refused(OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\nend program\n", "through a record that may be absent")
         for body, text in FUNC_REFUSED:
             self.refused(prog(body), text)

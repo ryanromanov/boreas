@@ -16,7 +16,7 @@ CASES = [
     ("  const set[string] :: s = {\"a\"}\n  call add(@s, \"b\")\n", "'s' is a constant and cannot be changed"),
     ("  map[string, int] :: ms[3]\n", "an array of maps is not supported: a map is declared on its own"),
     ("  map[string, int]? :: m\n", "a map cannot be optional: it is always there, and may be empty"),
-    ("  map[real, int] :: m\n", "a map's key must be int or string, not real"),
+    ("  map[real, int] :: m\n", "a map's key must be a whole number or string, not real"),
     ("  map[string, map[string, int]] :: m\n", "a map's value cannot be another map; use a set or an array as the value"),
     ("  map[string, int?] :: m\n", "a map's value cannot be optional: get(m, key) already gives null for a missing key"),
     ("  set[set[string]] :: s\n", "a set's member must be a single value: arrays, optional values and other collections are not supported here"),

@@ -2475,10 +2475,11 @@ static rt_str rt_general(double x, int64_t digits, int64_t width, bool fortran, 
 }
 
 /* ---- maps and sets: a hash table that remembers the order the keys were added in ----
-   A key is a whole number (kind 0) or text (kind 1); a map's value is a whole number (0), real (1), text (2) or logical (3),
+   A key is a whole number (kind 0) or text (kind 1); a map's value is a whole number of any width (0), real (1), text (2),
+   logical (3), real32 (7, held as a double) or complex number (8), or a heap object (4 to 6, see rt_on_heap),
    and a set has no value (-1). The entries sit in the order they were added; a removed one leaves a gap until the table is
    compacted, so the order never changes, and a key added again after being removed goes to the end (as in a Python dict). */
-typedef union { int64_t i; double d; bool b; rt_str s; void *p; } rt_cell;
+typedef union { int64_t i; double d; bool b; rt_str s; void *p; rt_cx z; } rt_cell;
 typedef struct { rt_cell key, val; uint64_t hash; bool live; } rt_entry;
 typedef struct {
     int kk, vk;                      /* key kind, value kind */
@@ -2491,6 +2492,7 @@ static inline rt_cell rt_ks(rt_str x) { rt_cell c; memset(&c, 0, sizeof c); c.s 
 static inline rt_cell rt_vd(double x) { rt_cell c; memset(&c, 0, sizeof c); c.d = x; return c; }
 static inline rt_cell rt_vp(void *x) { rt_cell c; memset(&c, 0, sizeof c); c.p = x; return c; }
 static inline rt_cell rt_vb(bool x) { rt_cell c; memset(&c, 0, sizeof c); c.b = x; return c; }
+static inline rt_cell rt_vz(rt_cx x) { rt_cell c; memset(&c, 0, sizeof c); c.z = x; return c; }
 static uint64_t rt_hash_key(int kk, rt_cell k) {
     uint64_t z;
     if (kk == 0) z = (uint64_t)k.i + 0x9e3779b97f4a7c15ULL;
@@ -2507,16 +2509,17 @@ static inline rt_cell rt_cell_copy(bool text, rt_cell c) {
     return c;
 }
 /* a map's value can be a set (kind 4), or an array of whole numbers (5) or reals (6): a heap object the cell points to, owned by the map */
+static inline bool rt_on_heap(int vk) { return vk >= 4 && vk <= 6; }
 static void *rt_nested_copy(int vk, const void *src, int line);
 static void rt_nested_free(int vk, void *p);
 static inline rt_cell rt_val_copy(int vk, rt_cell c, int line) {
     if (vk == 2) return rt_cell_copy(true, c);
-    if (vk >= 4) c.p = rt_nested_copy(vk, c.p, line);
+    if (rt_on_heap(vk)) c.p = rt_nested_copy(vk, c.p, line);
     return c;
 }
 static inline void rt_val_free(int vk, rt_cell c) {
     if (vk == 2) free(c.s.p);
-    else if (vk >= 4) rt_nested_free(vk, c.p);
+    else if (rt_on_heap(vk)) rt_nested_free(vk, c.p);
 }
 static void rt_map_free(rt_map *m) {
     for (int64_t i = 0; i < m->n; i++) if (m->e[i].live) {
@@ -2567,7 +2570,7 @@ static void rt_map_put(rt_map *m, rt_cell key, rt_cell val, int line) {
     uint64_t h = rt_hash_key(m->kk, key);
     int64_t k = rt_map_find(m, key, h);
     if (k >= 0) {
-        if (m->vk == 2 || m->vk >= 4) { rt_cell c = rt_val_copy(m->vk, val, line); rt_val_free(m->vk, m->e[k].val); m->e[k].val = c; }
+        if (m->vk == 2 || rt_on_heap(m->vk)) { rt_cell c = rt_val_copy(m->vk, val, line); rt_val_free(m->vk, m->e[k].val); m->e[k].val = c; }
         else if (m->vk >= 0) m->e[k].val = val;
         return;
     }
@@ -2621,7 +2624,8 @@ static bool rt_map_equal(const rt_map *a, const rt_map *b) {          /* the sam
         rt_entry *o = rt_map_get(b, a->e[i].key);
         if (!o) return false;
         if (a->vk == 0 && a->e[i].val.i != o->val.i) return false;
-        if (a->vk == 1 && !(a->e[i].val.d == o->val.d)) return false;
+        if ((a->vk == 1 || a->vk == 7) && !(a->e[i].val.d == o->val.d)) return false;
+        if (a->vk == 8 && !(a->e[i].val.z.re == o->val.z.re && a->e[i].val.z.im == o->val.z.im)) return false;
         if (a->vk == 3 && a->e[i].val.b != o->val.b) return false;
         if (a->vk == 2 && !rt_key_eq(1, a->e[i].val, o->val)) return false;
         if (a->vk == 4 && !rt_map_equal((const rt_map *)a->e[i].val.p, (const rt_map *)o->val.p)) return false;
@@ -2705,6 +2709,8 @@ static void rt_write_cell(int kind, rt_cell c, bool key) {
     if (!key && kind == 5) { rt_write_int_arr((const rt_int_arr *)c.p); return; }
     if (!key && kind == 6) { rt_write_real_arr((const rt_real_arr *)c.p); return; }
     if (key) { if (kind == 0) rt_write_int(c.i); else rt_write_string(c.s); return; }
+    if (kind == 7) { rt_write_real32((float)c.d); return; }
+    if (kind == 8) { rt_write_complex(c.z); return; }
     if (kind == 0) rt_write_int(c.i); else if (kind == 1) rt_write_real(c.d); else if (kind == 2) rt_write_string(c.s); else rt_write_bool(c.b);
 }
 static void rt_write_collection(rt_map m) {                            /* {ann: 31, bob: 27} and {x, y} */

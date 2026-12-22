@@ -15,7 +15,7 @@ from .parser import (Var, Null, Unary, Binary, Apply, FieldAccess, ArrayLit, Mat
                      DoWhile, Select, SelectType, Print, Close, Stop, Return, ReturnMany, Exit, Cycle, Break, ExprStmt, Call,
                      Allocate)
 from .tree import children, walk
-from .types import UNKNOWN, parse
+from .types import UNKNOWN, Type, parse
 
 TAKES_MISSING = ("present", "need", "to_integer", "to_real", "to_logical", "text")      # (`field` too, as its first argument)
 
@@ -102,12 +102,37 @@ class Optionals:
         if not t.known or t.optional:
             self.visit(e, known)
             return
+        if isinstance(e, CollLit) and e.kind == t.kind and t.rank == 0 and t.args:
+            return self.literal_into(t, e, known, who)
         self.value(e, known)
         vt = self.type(e)
         if vt.known and vt.optional and not self.missing(e, known):       # a present `int?` is an int like any other
             problem = self.c.narrowing_problem(t, vt.unwrapped(), e)
             if problem:
                 self.error(who + problem, e)
+
+    def literal_into(self, t, e, known, who):
+        """The map or set literal `e` is stored in a `t`: each key and value as one stored alone."""
+        from .typecheck import ARRAY_VALUES, SET_VALUES, TAKES_SCALAR
+        for k in e.keys:
+            self.key(t, k, known, f"{who}the {t.kind} literal")
+        for v in e.values or []:
+            want = t.args[1]
+            vt = Type("set", 0, False, "", (want[4:-1],)) if want in SET_VALUES else ARRAY_VALUES.get(want) or \
+                (Type(want) if want in TAKES_SCALAR else UNKNOWN)
+            if vt.known:
+                self.into(vt, v, known, f"{who}a value of the map literal: ")
+            else:
+                self.value(v, known)
+
+    def key(self, t, k, known, who):
+        """`k` is a key of the map, or a member of the set, of type `t`: a present `int?` is an int like any other."""
+        self.value(k, known)
+        kt = self.type(k) if not isinstance(k, Slice) else UNKNOWN
+        if t.known and t.kind in ("map", "set") and t.args and kt.known and kt.optional and not self.missing(k, known):
+            problem = self.c.key_problem(t.args[0], kt.unwrapped(), who, "keys" if t.kind == "map" else "members", k)
+            if problem:
+                self.error(problem, k)
 
     def visit(self, e, known):
         """Look inside `e`, which may itself be missing. Adds to `known` what must hold once `e` has been worked out."""
@@ -168,7 +193,10 @@ class Optionals:
                 self.error(f"'{name}' may be missing (null): test it first (if present({name}) then), or copy it into a plain "
                            f"string (string :: t = need({name}))" if name not in self.module else
                            f"'{name}' may be missing (null): copy it into a plain string first (string :: t = need({name}))", e)
-            self.value(args, known)
+            if t.known and t.kind == "map" and t.rank == 0 and len(args) == 1:
+                self.key(t, args[0], known, f"the map '{name}'")
+            else:
+                self.value(args, known)
         elif name in scope.records:
             self.construct(scope.records[name], args, known)
         elif name in scope.funcs:
@@ -179,6 +207,10 @@ class Optionals:
                 (self.value if name == "field" and n else self.visit)(a, known)
             if name == "need" and len(args) == 1 and isinstance(args[0], Var):
                 self.learn(known, {args[0].name})
+        elif name in ("has", "get") and len(args) == 2:
+            self.value(args[0], known)
+            t = self.type(args[0])
+            self.key(t, args[1], known, "the map" if name == "get" else f"a {t.kind}")
         else:
             self.value(args, known)
         self.value(e.chain, known)
@@ -215,6 +247,8 @@ class Optionals:
                     self.visit(a, known)
             else:
                 self.arguments(f.params[1:], e.args, known, self.c.interp.scopes.get(id(f), self.c.scope))
+        elif id(e) in self.c.map_fields:
+            self.key(self.c.map_fields[id(e)], e.args[0], known, f"the map '{self.c.map_name(e)}'")
         else:
             self.value(e.args, known)
         self.value(e.chain, known)
@@ -426,7 +460,12 @@ class Optionals:
             f = scope.funcs.get(s.name) if s.name not in self.env else None
             params = f.params if f is not None else None
             if f is None:                                   # add, remove, seek ...
-                self.value(s.args, known)
+                if s.name in ("add", "remove") and len(s.args) == 2:
+                    self.value(s.args[0], known)
+                    t = self.type(s.args[0])
+                    self.key(t, s.args[1], known, f"the {t.kind} '{self.c.map_name(s.args[0])}'")
+                else:
+                    self.value(s.args, known)
                 return
         if params is None:
             for a in s.args:
