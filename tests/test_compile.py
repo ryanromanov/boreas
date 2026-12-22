@@ -1258,6 +1258,12 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(same_as_interpreter(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
                                                         "    println(s)\n  end if")).stdout, "[4, 4]\n")
 
+    def test_what_was_refused_until_powers_and_matmul_took_every_kind(self):
+        for body, out in (("  real[3] :: a = [1.0, 2.0, 3.0]\n  int[3] :: b = [1, 2, 3]\n  println(matmul(a, b))", "[14.0]\n"),
+                          ("  real32 :: x = 1.0\n  int :: n = 2\n  println(n ** x)", "2.0\n")):
+            with self.subTest(body):
+                self.assertEqual(same_as_interpreter(self, prog(body)).stdout, out)
+
     def test_what_is_not_handled_is_refused_as_a_whole(self):
         self.refused(prog("  allocatable string[,] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog("  int[2, 2, 2, 2] :: a\n  println(1)"), "the declaration of 'a'")
@@ -1266,9 +1272,7 @@ class RefusalTests(unittest.TestCase):
                      "'m' passed as inout and as another argument of the same call")
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
                      "'a' passed as inout and as another argument of the same call")
-        self.refused(prog("  real[3] :: a = [1.0, 2.0, 3.0]\n  int[3] :: b = [1, 2, 3]\n  println(matmul(a, b))"), "matmul()")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
-        self.refused(prog("  real32 :: x = 1.0\n  int :: n = 2\n  println(n ** x)"), "a real32 power whose base is not a real32")
         self.refused(prog("  string[2, 2] :: s\n  println(1)"), "the declaration of 's'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
         self.refused("subroutine s(out string :: x)\n  @x[1] = \"a\"\nend subroutine\n\n" + prog("  string :: w = \"abc\"\n  call s(@w)"),
@@ -1318,7 +1322,7 @@ class RefusalTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmp, "p")))
 
     def test_the_line_is_named(self):
-        self.refused(prog("  real32 :: x = 1.0\n  println(2 ** x)"), "(line 3)")
+        self.refused(prog("  complex :: z = cmplx(1.0, 2.0)\n  println(floor(z))"), "(line 3)")
 
 
 ARRAY_FIELD_GROUPS = [
