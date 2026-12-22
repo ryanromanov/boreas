@@ -1,0 +1,64 @@
+! need(x): the value of an optional, from everything that gives one.
+record address
+  string :: city
+  int[2] :: no
+  function shout(self) -> string
+    return upper(self.city)
+  end function
+end record
+
+record person
+  string :: name
+  address? :: home
+end record
+
+function half(int :: n) -> int?
+  if mod(n, 2) == 1 then
+    return null
+  end if
+  return n / 2
+end function
+
+function home_of(string :: city) -> address?
+  return address(city, [1, 2])
+end function
+
+program t
+  int? :: n = 5
+  int32? :: k = 7
+  real? :: x = 2.5
+  real32? :: s = 1.5
+  string? :: w = "ab" + "c"
+  logical? :: yes = true
+  complex? :: z = cmplx(1.0, 2.0)
+  person :: p = person("ann", address("rome", [3, 4]))
+  map[string, string] :: names = {"a": "ada"}
+  int[5] :: a = [1, 2, 3, 4, 5]
+  address :: copy
+  int :: plain
+  int :: i
+
+  println(need(n) + 1, need(k) * 2, need(x) / 2.0, need(s), need(w) + "!", not need(yes), need(z) * 2.0)
+  plain = need(n)
+  n = null
+  println(plain, n)
+  println(need(half(10)), need(to_integer("12")) + 1, need(to_real(" 2.5 ")), need(field("a b c", 2)), need(get(names, "a")))
+  println(need(p.home).city, need(p.home).no[2], need(p.home).shout(), need(p.home), need(home_of("oslo")).city)
+  copy = need(p.home)
+  copy.city = "bern"
+  println(p, copy)
+  n = 3
+  println(a[need(n)], a[1:need(n)], a + need(n), [need(n), 1], max(need(n), 4), need(5))
+  do i = 1, need(n)
+    print(i, "")
+  end do
+  println()
+  if need(n) > 2 then
+    println("big")
+  end if
+  a[need(n)] = 30
+  where a > need(n) then
+    a = a + need(n)
+  end where
+  println(a)
+end program

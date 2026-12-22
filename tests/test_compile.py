@@ -710,6 +710,19 @@ class ErrorTests(unittest.TestCase):
                     self.assertIn("line 6: ", done.stderr)
                     self.assertIn(error, done.stderr)
 
+    def test_need_without_a_value_stops_as_in_the_interpreter(self):
+        """`need(x)` of an absent value: the message, the line (of the whole `where` inside one) and what was printed before."""
+        rec = "record r\n  int :: a\nend record\nrecord q\n  r? :: at\nend record\n"
+        for body in ("int? :: x\nprintln(1)\nprintln(need(x) + 1)", "string? :: x\nstring :: y\nprintln(1)\ny = need(x)",
+                     "r? :: x\nr :: y\nprintln(1)\ny = need(x)", "q :: x\nprintln(1)\nprintln(need(x.at).a)",
+                     'println(1)\nprintln(need(to_integer("z")))', "map[int, int] :: m\nprintln(1)\nprintln(need(get(m, 2)))",
+                     "println(1)\nprintln(need(read_line()))", 'file :: f\nprintln(1)\nf = need(try_open("/no/such/file", "read"))',
+                     "int? :: x\nint[3] :: v = 1\nprintln(1)\nwhere v > 0 then\nv = need(x)\nend where"):
+            with self.subTest(body):
+                done = same_as_interpreter(self, prog(body, rec))
+                self.assertEqual((done.returncode, done.stdout), (1, "1\n"), done.stderr)
+                self.assertIn("need(): there is no value (null)", done.stderr)
+
     def test_where_is_compiled_and_matches_the_interpreter(self):
         """`where mask ... elsewhere ... end where`: masks, nesting, sections, a mask that changes as the body runs, and the error
         messages and lines (an operator's error names the `where`, a subscript's or a math function's its own line)."""

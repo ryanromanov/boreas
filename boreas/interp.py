@@ -762,6 +762,22 @@ def _present(x):
     raise LangError("present() needs a single value")   # apply() handles real calls
 
 
+NEED_NULL = "need(): there is no value (null)"
+
+
+def need_problem(what):
+    """The message for need() of something that is never absent as a whole: `what` is "array", "map" or "set"."""
+    return f"need() takes a single value, not {'an' if what == 'array' else 'a'} {what}"
+
+
+def _need(x):
+    if x is NULL:
+        raise LangError(NEED_NULL)
+    if isinstance(x, (Array, MapValue, SetValue)):
+        raise LangError(need_problem("array" if isinstance(x, Array) else type_of(x)))
+    return x
+
+
 def _need_dim(name, a, dim):
     if isinstance(dim, bool) or not isinstance(dim, int) or not 1 <= dim <= a.rank:
         raise LangError(f"{name}(): dimension must be 1..{a.rank}")
@@ -1429,7 +1445,7 @@ BUILTINS = {
     "nan": lambda: float("nan"), "infinity": lambda: kinds.INF,
     "open": None, "try_open": None, "exists": lambda name: os.path.exists(_need_string("exists", name)),
     "size": _size, "shape": _shape, "reshape": _reshape, "matmul": _matmul,
-    "flatten": _flatten, "transpose": _transpose, "cshift": _cshift, "dot_product": _dot_product, "allocated": _allocated, "present": _present,
+    "flatten": _flatten, "transpose": _transpose, "cshift": _cshift, "dot_product": _dot_product, "allocated": _allocated, "present": _present, "need": _need,
     "sum": _reduce("sum", _plain_sum, numbers=True), "maxval": _reduce("maxval", max, numbers=True, nonempty=True),
     "minval": _reduce("minval", min, numbers=True, nonempty=True),
     "any": _reduce("any", any), "all": _reduce("all", all),

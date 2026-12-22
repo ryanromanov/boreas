@@ -19,7 +19,7 @@ from dataclasses import fields as dataclass_fields
 from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, CollLit, Comment, Cycle, Deallocate, Decl, Do, DoEach, DoWhile, MapType, SetType, Exit, FieldAccess, If, IsType,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
-from .interp import conformance
+from .interp import NEED_NULL, conformance
 from .kinds import INT_BITS, INT_RANGE
 from .tree import bodies, is_node, statements_in, walk
 from .typecheck import infer
@@ -41,7 +41,7 @@ TEXTARR = {"split", "fields"}                         # text to an array of text
 STRFUNCS = {"trim", "upper", "lower", "len", "len_trim", "repeat", "contains", "starts_with", "ends_with", "index", "scan", "verify", "replace", "adjustl", "adjustr", "iachar"} | set(CONVERSIONS)
 FORMATFUNCS = {"text", "tf", "right", "left", "fixed", "scientific", "general"}
 BUILTINS = {"sqrt", "abs", "sin", "cos", "tan", "exp", "log", "log10", "mod", "min", "max", "real", "real32", "int",
-            "size", "maxval", "minval", "sum", "product", "matmul", "dot_product", "allocated", "present"}
+            "size", "maxval", "minval", "sum", "product", "matmul", "dot_product", "allocated", "present", "need"}
 ELEMENTAL1 = {"aimag", "conjg", "sqrt", "abs", "sin", "cos", "tan", "exp", "log", "log10", "real", "real32", "real64", "asin", "acos", "atan",
               "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "erf", "erfc", "gamma", "log_gamma", "floor", "ceiling", "nint", "aint", "anint",
               "int32", "int64", "int8", "int16"}
@@ -1469,7 +1469,7 @@ class Compiler:
 
     def where_expr_ok(self, e, node):
         """Inside a `where` the interpreter puts an error of an operator on the line of the whole `where`, but one of an array
-        subscript or a math function on its own line, so only expressions made of those (and variables, literals and conversions,
+        subscript or a math function on its own line, so only expressions made of those (and variables, literals, need() and conversions,
         whose errors are on the line of the `where` too: see `elemental`) are compiled."""
         for n in walk(e):
             k = type(n)
@@ -1478,7 +1478,7 @@ class Compiler:
             if k is Apply and n.bracket and not n.chain and n.name in self.vtypes and self.vtypes[n.name] is not None \
                     and self.vtypes[n.name].rank > 0 and self.vtypes[n.name].kind in self.FITS:
                 continue
-            if k is Apply and not n.bracket and not n.chain and n.name in self.WHERE_MATHS + self.WHERE_CONVERSIONS and len(n.args) == 1 and n.name not in self.vtypes \
+            if k is Apply and not n.bracket and not n.chain and n.name in self.WHERE_MATHS + self.WHERE_CONVERSIONS + ("need",) and len(n.args) == 1 and n.name not in self.vtypes \
                     and self.fn(n.name) is None:
                 continue
             self.refuse("an expression inside where that is not numbers, subscripts and math functions", node)
@@ -2945,6 +2945,11 @@ class Compiler:
             elif e.name == "present":
                 if len(e.args) != 1 or self.types.get(id(e.args[0])) is None or self.types[id(e.args[0])].rank != 0:
                     self.refuse("present() of anything but one single value", e)
+                self.opt_ok.add(id(e.args[0]))
+            elif e.name == "need":
+                at = self.types.get(id(e.args[0])) if len(e.args) == 1 else None
+                if at is None or at.rank != 0 or at.kind in ("interface", "null", *COLLECTIONS):
+                    self.refuse("need() of anything but one single value", e)
                 self.opt_ok.add(id(e.args[0]))
             else:
                 for a in e.args:
@@ -5250,6 +5255,9 @@ class Compiler:
         if name == "present":                                     # is there a value (a plain value always is)
             v = self.value(e.args[0])
             return V(Type("logical"), self.tmp("bool", f"{v.atom}.has" if v.t.optional else "false" if v.t.kind == "null" else "true"))
+        if name == "need":                                        # the value, or the interpreter's message when there is none
+            v = self.value(e.args[0])
+            return self.unwrap(v, NEED_NULL, self.where_top) if v.t.optional else v
         if name == "size" and isinstance(e.args[0], FieldAccess) and e.args[0].args is None:       # the size written in the record
             a = e.args[0]
             n = self.field_size(self.types[id(a.base)].name, a.field)

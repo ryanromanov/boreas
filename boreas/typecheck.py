@@ -241,6 +241,8 @@ BUILTIN_RULES.update({
     "text": fixed(STRING), "scientific": fixed(STRING), "general": fixed(STRING), "tf": fixed(STRING),
     "argument": fixed(STRING),
     "contains": fixed(LOGICAL), "starts_with": fixed(LOGICAL), "ends_with": fixed(LOGICAL),
+    "need": lambda args: Type(args[0].kind, 0, False, args[0].name) if len(args) == 1 and args[0].known and args[0].rank == 0
+    and args[0].kind not in ("null", "map", "set") else UNKNOWN,
     "allocated": fixed(LOGICAL), "present": fixed(LOGICAL), "has": fixed(LOGICAL), "exists": fixed(LOGICAL),
     "split": vector_of("string"), "fields": vector_of("string"),
     "field": fixed(Type("string", 0, True)), "read_line": fixed(Type("string", 0, True)),
@@ -1081,6 +1083,10 @@ class Checker:
         if problem is None and name in self.ARRAY_FIRST and args and args[0].known and args[0].rank == 0 \
                 and args[0].kind in ("int", "real", "logical", "string") and not args[0].optional:
             problem = f"{name}() needs an array, got {args[0].kind}"
+        if problem is None and name == "need" and args[0].known:
+            from .interp import NEED_NULL, need_problem
+            problem = NEED_NULL if args[0].kind == "null" else need_problem("array") if args[0].rank > 0 \
+                else need_problem(args[0].kind) if args[0].kind in ("map", "set") else None
         if problem is None:
             problem = self.argument_problem(name, arg_nodes, args)
         if problem is None:
