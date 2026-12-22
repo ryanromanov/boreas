@@ -108,6 +108,18 @@ by their size:
   says `use ieee`; so does a negative number to a fractional power (`(-8.0) ** (1.0 / 3.0)`, which has no real
   answer: write `cmplx(-8.0, 0.0) ** (1.0 / 3.0)` for the complex root).
 
+## Logical operators
+
+`and`, `or` and `not` work on logicals. The right side is only worked out when the left side does not settle the
+answer, so a test can guard what comes after it:
+
+    if i <= size(a) and a[i] > 0 then            ! a[i] is not looked at when i is too large
+    if not present(n) or n > 3 then
+
+After `false and` or `true or` the right side does not run at all: a function called there prints nothing and an
+error there does not happen. With an array on either side the operators work element by element, and both sides are worked
+out.
+
 ## Strings and the system
 
 A `string` is text of any length. Join with `+`. Take one character with `s[i]` and part of one with `s[lo:hi]`,
@@ -1013,7 +1025,7 @@ as the same single (`100.0`, `0.1`, `1e-05`).
 
 A compiled program prints exactly what the interpreter prints, and fails the way it fails: the same message on stderr
 (with the same line number, also inside a function) and the same exit code. Numbers print the same, digit for digit;
-operands and arguments are evaluated left to right, and `and` / `or` evaluate both sides, as in the interpreter.
+operands and arguments are evaluated left to right, and `and` / `or` skip a right side that cannot matter, as in the interpreter.
 Whole-number overflow, division by zero, a domain error such as `sqrt(-1.0)`, and calls nested more than 10000 deep are
 all still errors. A 120 by 120 matrix product written with loops takes 0.04 seconds compiled (about what gfortran -O2 takes) and
 about 18 seconds in the interpreter; a loop of two million steps with a square root in it, 0.06 and 28.

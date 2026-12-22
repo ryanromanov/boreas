@@ -3703,6 +3703,8 @@ class Compiler:
             a, b = self.coll_value(e.left, tgt), self.coll_value(e.right, tgt)
             same = f"rt_map_equal(&{a}, &{b})"
             return V(Type("logical"), self.tmp("bool", same if op == "==" else f"!{same}"))
+        if op in ("and", "or") and lt.rank == rt.rank == 0:
+            return self.short_circuit(e, line)
         flags = (1 if self.types[id(e.left)].kind == "int" else 0) | (2 if self.types[id(e.right)].kind == "int" else 0)
         lv, rv = self.value(e.left, exact=True), self.value(e.right, exact=True)
         if any(v.t.optional or v.t.kind == "null" for v in (lv, rv)):
@@ -3715,6 +3717,26 @@ class Compiler:
             return self.binary_values(op, lv, rv, flags, line)
         finally:
             self.pow_ctx = None
+
+    def short_circuit(self, e, line):
+        """`a and b`, `a or b` of single values: `b` is only worked out when `a` does not settle the answer."""
+        lv = self.value(e.left)
+        settles = f"!{lv.atom}" if e.op == "and" else lv.atom
+        if lv.t.optional:                                      # (an absent `a` settles nothing: it stops, after `b`)
+            settles = f"({lv.atom}.has && {'!' if e.op == 'and' else ''}{lv.atom}.v)"
+        res = self.tmp("bool", "false" if e.op == "and" else "true")
+        self.emit(f"if (!({settles})) {{")
+        self.depth += 1
+        saved, self.temps = self.temps, []
+        rv = self.value(e.right)
+        both = self.optional_binary if lv.t.optional or rv.t.optional else self.binary_values
+        self.emit(f"{res} = {both(e.op, lv, rv, 0, line).atom};")
+        for k, name in self.temps:
+            self.emit(f"rt_free_{k}(&{name});")
+        self.temps = saved
+        self.depth -= 1
+        self.emit("}")
+        return V(Type("logical"), res)
 
     def optional_binary(self, op, lv, rv, flags, line):
         """An operator with an optional operand: `==` and `/=` say whether both are absent or both are present and equal; any
@@ -3805,7 +3827,7 @@ class Compiler:
             return self.text_elementwise(op, lv, rv, line)
         if lv.t.rank == 0 and rv.t.rank == 0:
             la, ra = lv.atom, rv.atom
-            if logic:                                    # no short circuit: both sides are already computed
+            if logic:                                    # (short_circuit has seen to the order)
                 return V(Type("logical"), self.tmp("bool", f"({la} {'&&' if op == 'and' else '||'} {ra})"))
             if compare and "complex" in (lv.t.kind, rv.t.kind):
                 if op not in ("==", "/="):

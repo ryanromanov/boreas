@@ -723,6 +723,17 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout), (1, "1\n"), done.stderr)
                 self.assertIn("need(): there is no value (null)", done.stderr)
 
+    def test_and_or_that_stop_on_the_right_match_the_interpreter(self):
+        """The right side runs, and may stop, only when the left does not settle the answer; an absent left settles nothing."""
+        decls = "logical? :: no\nint[2] :: a = [1, 2]\nint :: i = 3\nint? :: k\n"
+        for test, error in (("i > 2 and a[i] > 0", "out of bounds"), ("i < 2 or 1 / (i - 3) > 0", "division by zero"),
+                            ("i > 2 and k > 1", "cannot be used with null"), ("no and i > 9", "cannot be used with null"),
+                            ("i > 2 and no", "cannot be used with null"), ("i > 9 and a[i] > 0", None), ("i > 2 or k > 1", None)):
+            with self.subTest(test):
+                done = same_as_interpreter(self, prog(decls + f"println(1)\nprintln({test})"))
+                self.assertEqual(done.returncode, 1 if error else 0, done.stderr)
+                self.assertIn(error or "", done.stderr)
+
     def test_where_is_compiled_and_matches_the_interpreter(self):
         """`where mask ... elsewhere ... end where`: masks, nesting, sections, a mask that changes as the body runs, and the error
         messages and lines (an operator's error names the `where`, a subscript's or a math function's its own line)."""

@@ -2689,6 +2689,21 @@ class Interp:
             arr.data[p] = x
 
     # -- expressions
+    def settled(self, e, left, env):
+        """`false and x`, `true or x`: `left`, without working out `x`. An array `x` still gives an array, so it is worked out;
+        its type says which it is. Constants and field defaults are worked out before the types are known (they have no
+        side effects): there, and where the type is unknown, `x` is tried and an error in it does not count."""
+        t = (getattr(self, "_types", None) or {}).get(id(e.right))
+        if t is not None and t.known and t.rank == 0:
+            return left
+        if t is not None and t.known:
+            return self.binary(e.op, left, self.eval(e.right, env))
+        try:
+            right = self.eval(e.right, env)
+        except LangError:
+            return left
+        return self.binary(e.op, left, right) if isinstance(right, Array) else left
+
     def eval(self, e, env):
         k = type(e)
         if k in (Num, Str, Bool): return e.value
@@ -2731,7 +2746,10 @@ class Interp:
                 if left is not NULL:
                     return left
                 return self.fallback(e, self.eval(e.right, env))
-            left, right = self.eval(e.left, env), self.eval(e.right, env)
+            left = self.eval(e.left, env)
+            if type(left) is bool and (e.op == "and" and not left or e.op == "or" and left):
+                return self.settled(e, left, env)
+            right = self.eval(e.right, env)
             if type(left) is not type(right):
                 left, right = self.adapt_literals(e, left, right)
             return self.binary(e.op, left, right)
