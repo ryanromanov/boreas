@@ -1,6 +1,8 @@
-"""editors/graupel/install.sh copies the scripts into Graupel's scripts folder."""
+"""editors/graupel: install.sh copies the scripts into Graupel's scripts folder; the Check script reports what boreas check finds."""
 import os
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -38,6 +40,35 @@ class InstallTests(unittest.TestCase):
                        env={**os.environ, "HOME": home.name}, check=True)
         self.assertFalse(os.path.exists(old))
         self.assertNotIn("Run.@r.sh", os.listdir(os.path.join(EDITOR, "Scripts")))
+
+
+class CheckScriptTests(unittest.TestCase):
+    def check(self, src, *args):
+        """Run the Check script on src, with ~/.local/bin/boreas running this checkout."""
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        command = os.path.join(home.name, ".local", "bin", "boreas")
+        os.makedirs(os.path.dirname(command))
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        with open(command, "w") as f:
+            f.write(f'#!/bin/sh\nPYTHONPATH={shlex.quote(root)} exec {shlex.quote(sys.executable)} -m boreas "$@"\n')
+        os.chmod(command, 0o755)
+        result = subprocess.run(["sh", os.path.join(EDITOR, "Scripts", "Check.^@k.sh"), *args], input=src,
+                                capture_output=True, text=True, env={**os.environ, "HOME": home.name})
+        self.assertEqual(result.stdout, "")
+        return result.returncode, result.stderr
+
+    def test_a_clean_file(self):
+        self.assertEqual(self.check("program t\n  int :: x = 1\n  print(x)\nend program\n", "/a b/t.bor"),
+                         (0, "/a b/t.bor: no errors\n"))
+
+    def test_warnings_are_shown_when_there_are_no_errors(self):
+        self.assertEqual(self.check("program t\n  int :: x = 1\nend program\n", "/a b/t.bor"),
+                         (0, "/a b/t.bor:2:10: warning: 'x' is never used\n/a b/t.bor: no errors\n"))
+
+    def test_errors_and_warnings(self):
+        self.assertEqual(self.check("program t\n  int :: x = 1\n  print(y)\nend program\n"),
+                         (1, "untitled:2:10: warning: 'x' is never used\nuntitled:3:9: 'y' is not declared\n"))
 
 
 if __name__ == "__main__":
