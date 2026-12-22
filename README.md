@@ -723,6 +723,9 @@ and the variable may instead be absent (`null`):
   to another optional parameter. `??` is the loosest operator (`n ?? 0 + 1` is `n ?? (0 + 1)`),
   chains left to right, and only evaluates its right side when the left is null.
   A number on the right takes the kind of the optional on the left: `real32? :: x` with `x ?? 0.5` is a `real32`.
+- `need(x)` is the value of `x`, and stops the program when there is none (`need(): there is no value (null)`):
+  `n = need(to_integer(s))`. It also reaches a field of an optional record, `need(p.home).city`. It takes a
+  single value, not an array, a map or a set. A function or variable of your own called `need` wins over it.
 - `in` parameters may be optional, and such arguments can be left off the end of a call
   (`step_or()` for `function step_or(int? :: step)`); they arrive as `null`. Only trailing ones can be left
   off; to skip one in the middle, pass `null`.

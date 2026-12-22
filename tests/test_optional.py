@@ -1,6 +1,7 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import FixtureTests, run_bor, todos
+from boreas.cli import check_errors
 from boreas.fortran import convert
 from boreas.lexer import LangError
 from boreas.parser import parse
@@ -34,6 +35,22 @@ class OptionalValueTests(unittest.TestCase):
 
     def test_declared_with_a_value(self):
         self.assertEqual(out("  real? :: x = 2\n  println(x)"), ["2.0"])
+
+    def test_need_gives_the_value(self):
+        self.assertEqual(out("  int? :: n = 4\n  int :: k = need(n)\n  println(k + need(n))"), ["8"])
+
+    def test_need_of_nothing_stops(self):
+        fails(self, "  int? :: n\n  println(need(n))", "line 10: need(): there is no value (null)")
+
+    def test_need_mistakes_are_found_before_running(self):
+        for call, message in (("need(null)", "need(): there is no value (null)"), ("need([1, 2])", "need() takes a single value, not an array"),
+                              ("need(seen)", "need() takes a single value, not a set"), ("need()", "need() takes 1 argument, got 0")):
+            with self.subTest(call):
+                self.assertIn(message, [m for _, _, m, _ in check_errors(program(f"  set[int] :: seen\n  println({call})"))])
+
+    def test_a_name_of_the_programs_own_wins_over_need(self):
+        self.assertEqual(out("  println(need(3))", "function need(int :: k) -> int\n  return k * 10\nend function\n"), ["30"])
+        self.assertEqual(out("  int[2] :: need = 3\n  println(need[1])"), ["3"])
 
     def test_a_plain_variable_cannot_hold_null(self):
         fails(self, "  int :: n\n  n = null", "cannot assign null to int")
