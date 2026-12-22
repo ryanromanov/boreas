@@ -4435,7 +4435,8 @@ class Compiler:
             value = a.value if isinstance(a, NamedArg) else a
             ftp = self.field_type(by_name[fname])
             if ftp.kind in COLLECTIONS:
-                self.emit(f"rt_map_set(&{res}.m_{fname}, &{self.coll_value(value, ftp, f"field '{fname}' of {e.name}")}, {self.line});")
+                src = self.coll_value(value, ftp, f"field '{fname}' of {e.name}")
+                self.emit(f"rt_map_set(&{res}.m_{fname}, &{src}, {self.line});")
                 continue
             if by_name[fname].dims is not None and isrec(ftp):     # an array field of records: an array of its size
                 n = by_name[fname].dims[0].value
@@ -5972,7 +5973,8 @@ class Compiler:
         if t.kind in COLLECTIONS:
             self.emit(f"rt_map_reset(&{name}, {KEYKINDS[t.args[0]]}, {VALKINDS[t.args[1]] if t.kind == 'map' else -1});")
             if s.init is not None:
-                self.emit(f"rt_map_set(&{name}, &{self.coll_value(s.init, t, f"'{s.name}'")}, {line});")
+                src = self.coll_value(s.init, t, f"'{s.name}'")
+                self.emit(f"rt_map_set(&{name}, &{src}, {line});")
             return
         if t.rank == 0:
             if t.optional:                                              # absent unless given a value
@@ -6647,7 +6649,8 @@ class Compiler:
         if self.func is not None and self.func.ret is not None:
             rt = self.param_type(self.func.ret)
             if rt.kind in COLLECTIONS:
-                self.emit(f"rt_map_set(&ret, &{self.coll_value(s.value, rt, f"function {self.func.name}", at="call_line")}, {self.line});")
+                src = self.coll_value(s.value, rt, f"function {self.func.name}", at="call_line")
+                self.emit(f"rt_map_set(&ret, &{src}, {self.line});")
             else:
                 self.give_back("ret", rt, self.value(s.value))
         for k, name in self.temps:                 # this statement's temporaries, which the jump would skip
