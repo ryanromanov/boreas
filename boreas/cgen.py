@@ -3258,14 +3258,14 @@ class Compiler:
                 self.refuse(f"{name}() of anything but a whole array (and a dimension written out as a whole number)", e)
         elif name in ("matmul", "dot_product"):
             ts = [self.types[id(a)] for a in e.args]
-            ok = len(ts) == 2 and ts[0].kind == ts[1].kind and ts[0].kind in ("real", "real32", "int", "complex")
+            ok = len(ts) == 2 and (all(t.kind in NUMERIC for t in ts) or ts[0].kind == ts[1].kind == "complex")
             if name == "dot_product":
                 ok = ok and ts[0].rank == 1 and ts[1].rank == 1
             else:
                 ok = ok and ts[0].rank in (1, 2) and ts[1].rank in (1, 2)
             if not ok:
-                self.refuse(f"{name}() of anything but two real or two int arrays of the right rank", e)
-        elif any(r != 0 for r in ranks) and not (name in ("max", "min") and (self.text_pick(e) or self.number_pick(e))
+                self.refuse(f"{name}() of anything but two arrays of numbers of the right rank", e)
+        elif any(r != 0 for r in ranks) and not (name == "int" and len(e.args) == 1 or name in ("max", "min") and (self.text_pick(e) or self.number_pick(e))
                                                  or name == "mod" and len(e.args) == 2 and self.each_element_ok(e)):
             self.refuse(f"{name}() of an array", e)
         if name in ("mod", "min", "max", "int", "sign", "modulo", "dim", "atan2", "atan") and any(self.types[id(a)].kind in ("logical",) for a in e.args):
@@ -3618,12 +3618,10 @@ class Compiler:
                 call += "_m"
             return f"{call}({la}, {ra}, {line})"
         if kind in ("int32", *SMALL):
-            if op == "**":
-                raise NotCompiled(f"a power of {kind} values", line)
-            call = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[op] + str(INT_BITS[kind])
+            call = {"+": "add", "-": "sub", "*": "mul", "/": "div", "**": "pow"}[op] + str(INT_BITS[kind])
             return f"rt_{call}({la}, {ra}, {line})"
         call = {"+": "rt_fadd", "-": "rt_fsub", "*": "rt_fmul", "/": "rt_fdiv", "**": "rt_fpow"}[op]
-        return f"{call}({la}, {ra}, {flags}, {line})"
+        return f"{call}({la}, {ra}, {(flags | flags >> 2) & 3}, {line})"
 
     def unary(self, e):
         if e.op == "-" and isinstance(e.operand, Num) and e.operand.value == 2 ** 63 and self.types[id(e)].kind == "int":
@@ -3675,7 +3673,8 @@ class Compiler:
             return V(Type("logical"), self.tmp("bool", same if op == "==" else f"!{same}"))
         if op in ("and", "or") and lt.rank == rt.rank == 0:
             return self.short_circuit(e, line)
-        flags = (1 if self.types[id(e.left)].kind == "int" else 0) | (2 if self.types[id(e.right)].kind == "int" else 0)
+        kinds = self.types[id(e.left)].kind, self.types[id(e.right)].kind       # 1, 2: that side is an int; 4, 8: a narrower whole number
+        flags = sum((n if k == "int" else 4 * n if k in WHOLE else 0) for n, k in zip((1, 2), kinds))
         lv, rv = self.value(e.left, exact=True), self.value(e.right, exact=True)
         if any(v.t.optional or v.t.kind == "null" for v in (lv, rv)):
             return self.optional_binary(op, lv, rv, flags, line)
@@ -3859,12 +3858,10 @@ class Compiler:
             return self.complex_op(op, lk, la, rk, ra, line)
         if kind != "real32":
             return self.scalar_op(op, kind, self.cast(la, lk, kind), self.cast(ra, rk, kind), flags, line)
-        if op == "**":                                       # a real32 base, to a whole number or to a real32
-            if lk != "real32":
-                raise NotCompiled("a real32 power whose base is not a real32", line)
+        if op == "**":                                       # to a whole number, or to a real32
             if rk in WHOLE:
                 return f"rt_spow_i({la}, (int64_t){ra}, {line})"
-            return f"rt_spow_f({la}, {ra}, {line})"
+            return f"rt_spow_f((double){la}, {ra}, {1 if lk in WHOLE else 0}, {line})"
         # worked out in double precision (exact for two singles, as is a whole number), then rounded to single once
         d = self.scalar_op(op, "real", self.cast(la, lk, "real"), self.cast(ra, rk, "real"), flags, line)
         return f"rt_r32({d}, {line})"
@@ -4849,14 +4846,14 @@ class Compiler:
             if kind == "real32":
                 return "int32", f"((int32_t)rt_whole((double){x}, {op}, 32, {line}))"
             return "int", f"rt_whole({x}, {op}, 64, {line})"
-        if name in ("int8", "int16", "int32", "int64"):
+        if name in ("int8", "int16", "int32", "int64", "int"):
             target = "int" if name == "int64" else name
             if kind in WHOLE:
                 if WHOLE.index(kind) <= WHOLE.index(target):
                     return target, self.cast(x, kind, target)
                 return target, f'rt_narrow{INT_BITS[target]}({self.cast(x, kind, "int")}, {line}, "{name}()")'
-            if name == "int64":
-                return "int", f'rt_to_whole({self.cast(x, kind, "real")}, 64, "int64", {line})'
+            if target == "int":
+                return "int", f'rt_to_whole({self.cast(x, kind, "real")}, 64, "{name}", {line})'
             if name == "int32":
                 return "int32", f'((int32_t)rt_to_whole({self.cast(x, kind, "real")}, 32, "int32", {line}))'
             return target, f'(({CSCALAR[target]})rt_to_small({self.cast(x, kind, "real")}, {INT_BITS[target]}, "{name}", {line}))'
@@ -5354,7 +5351,7 @@ class Compiler:
             if all(v.t.rank == 0 for v in vals):
                 return one(vals)
             return self.each_element(name, e, vals, line, one)
-        if name in ELEMENTAL1:
+        if name in ELEMENTAL1 or name == "int" and vals[0].t.rank > 0:
             v = vals[0]
             if v.t.rank == 0:
                 kind, expr = self.elemental(name, v.atom, v.t.kind, 1 if v.t.kind in WHOLE else 0, line)
@@ -5566,36 +5563,51 @@ class Compiler:
             self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {acc} = {acc} {op} {x};")
             return acc
         wide = self.tmp("rt_i128", "1" if name == "product" else "0")   # exact, then checked once, like the interpreter
-        op = "*" if name == "product" else "+"
-        self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {wide} = {wide} {op} (rt_i128){x};")
-        bits = INT_BITS[kind]
-        self.emit(f'rt_check_range({wide}, INT{bits}_MIN, INT{bits}_MAX, "{name}", {1 if kind == "int" else bits}, {line});')
+        big = "false"
+        if name == "product":                              # (a sum cannot pass 128 bits)
+            big = self.tmp("bool", "false")
+        step = f"rt_product_step(&{wide}, &{big}, {x})" if name == "product" else f"{wide} = {wide} + (rt_i128){x}"
+        self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {step};")
+        self.check_range(wide, big, kind, name, line)
         return self.tmp(ct, f"({ct}){wide}")
 
+    def check_range(self, wide, big, kind, name, line):
+        bits = INT_BITS[kind]
+        self.emit(f'rt_check_range({wide}, {big}, INT{bits}_MIN, INT{bits}_MAX, "{name}", {1 if kind == "int" else bits}, {line});')
+
+    def sum_of_products(self, name, ka, kb, count, x, y, k, line):
+        """The sum of x * y for `k` below `count`, added one at a time from the left as the interpreter does, as a C expression of
+        the wider kind of `ka` and `kb`. Whole numbers are worked out exactly and checked once; two real32 values round every
+        step; a real32 next to a whole number is worked out in double and rounded at the end."""
+        kind = self.widest(ka, kb)
+        loop = f"for (int64_t {k} = 0; {k} < {count}; {k}++)"
+        if kind == "complex":
+            acc = self.tmp("rt_cx", "rt_cx_mk(0.0, 0.0)")
+            first = f"rt_cx_conj({x})" if name == "dot_product" else x             # the first is conjugated, as in Fortran
+            self.emit(f"{loop} {acc} = rt_cx_add({acc}, rt_cx_mul({first}, {y}));")
+            return acc
+        if ka == kb == "real32":
+            acc = self.tmp("float", "0.0f")
+            self.emit(f"{loop} {acc} = rt_r32((double){acc} + (double)rt_r32((double){x} * (double){y}, {line}), {line});")
+            return acc
+        if kind in ("real", "real32"):
+            acc = self.tmp("double", "0.0")
+            self.emit(f"{loop} {acc} = {acc} + (double){x} * (double){y};")
+            return acc if kind == "real" else self.tmp("float", f"rt_r32({acc}, {line})")
+        acc, carry = self.tmp("rt_i128", "0"), self.tmp("int64_t", "0")
+        self.emit(f"{loop} rt_dot_step(&{acc}, &{carry}, {x}, {y});")
+        self.check_range(acc, f"{carry} != 0 || {acc} == RT_I128_MIN", kind, name, line)
+        return f"({CSCALAR[kind]}){acc}"
+
     def products(self, name, a, b, line):
-        """dot_product and matmul of two real arrays (added one at a time from the left, as the interpreter does) or of two
-        int arrays (worked out exactly, checked once per element)."""
-        kind = a.t.kind
-        ct = CSCALAR[kind]
+        """dot_product and matmul of two arrays of numbers."""
+        ka, kb = a.t.kind, b.t.kind
+        kind = self.widest(ka, kb)
         if name == "dot_product":
             self.emit(f"rt_dot_shapes({a.atom}.shape, {b.atom}.shape, {line});")
             k = self.loop_var()
-            if kind == "complex":                        # the first is conjugated, as in Fortran
-                acc = self.tmp("rt_cx", "rt_cx_mk(0.0, 0.0)")
-                self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {acc} = rt_cx_add({acc}, rt_cx_mul(rt_cx_conj({a.atom}.data[{k}]), {b.atom}.data[{k}]));")
-                return V(Type(kind), acc)
-            if kind == "real32":
-                acc = self.tmp("float", "0.0f")
-                self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {acc} = rt_r32((double){acc} + (double)rt_r32((double){a.atom}.data[{k}] * (double){b.atom}.data[{k}], {line}), {line});")
-                return V(Type(kind), acc)
-            if kind == "real":
-                acc = self.tmp("double", "0.0")
-                self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {acc} = {acc} + {a.atom}.data[{k}] * {b.atom}.data[{k}];")
-                return V(Type(kind), acc)
-            wide = self.tmp("rt_i128", "0")
-            self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {wide} = {wide} + (rt_i128){a.atom}.data[{k}] * {b.atom}.data[{k}];")
-            self.emit(f'rt_check_range({wide}, INT64_MIN, INT64_MAX, "dot_product", 1, {line});')
-            return V(Type(kind), self.tmp(ct, f"({ct}){wide}"))
+            total = self.sum_of_products(name, ka, kb, f"{a.atom}.n", self.elem(a, k), self.elem(b, k), k, line)
+            return V(Type(kind), self.tmp(CSCALAR[kind], total))
         n, kk, m = (self.tmp("int64_t", x) for x in (
             f"({a.atom}.rank == 2 ? {a.atom}.shape[0] : 1)",
             f"({a.atom}.rank == 2 ? {a.atom}.shape[1] : {a.atom}.shape[0])",
@@ -5608,24 +5620,8 @@ class Compiler:
         i, j, t = self.loop_var(), self.loop_var(), self.loop_var()
         self.emit(f"for (int64_t {j} = 0; {j} < {m}; {j}++) for (int64_t {i} = 0; {i} < {n}; {i}++) {{")
         self.depth += 1
-        term = f"{a.atom}.data[{i} + {t} * {n}] * {b.atom}.data[{t} + {j} * {kk}]"
-        if kind == "complex":
-            self.emit("rt_cx acc = rt_cx_mk(0.0, 0.0);")
-            self.emit(f"for (int64_t {t} = 0; {t} < {kk}; {t}++) acc = rt_cx_add(acc, rt_cx_mul({a.atom}.data[{i} + {t} * {n}], {b.atom}.data[{t} + {j} * {kk}]));")
-            self.emit(f"{res}.data[{i} + {j} * {n}] = acc;")
-        elif kind == "real32":
-            self.emit("float acc = 0.0f;")
-            self.emit(f"for (int64_t {t} = 0; {t} < {kk}; {t}++) acc = rt_r32((double)acc + (double)rt_r32((double){a.atom}.data[{i} + {t} * {n}] * (double){b.atom}.data[{t} + {j} * {kk}], {line}), {line});")
-            self.emit(f"{res}.data[{i} + {j} * {n}] = acc;")
-        elif kind == "real":
-            self.emit("double acc = 0.0;")
-            self.emit(f"for (int64_t {t} = 0; {t} < {kk}; {t}++) acc = acc + {term};")
-            self.emit(f"{res}.data[{i} + {j} * {n}] = acc;")
-        else:
-            self.emit("rt_i128 acc = 0;")
-            self.emit(f"for (int64_t {t} = 0; {t} < {kk}; {t}++) acc = acc + (rt_i128){a.atom}.data[{i} + {t} * {n}] * {b.atom}.data[{t} + {j} * {kk}];")
-            self.emit(f'rt_check_range(acc, INT64_MIN, INT64_MAX, "matmul", 1, {line});')
-            self.emit(f"{res}.data[{i} + {j} * {n}] = (int64_t)acc;")
+        total = self.sum_of_products(name, ka, kb, kk, self.elem(a, f"{i} + {t} * {n}"), self.elem(b, f"{t} + {j} * {kk}"), t, line)
+        self.emit(f"{res}.data[{i} + {j} * {n}] = {total};")
         self.depth -= 1
         self.emit("}")
         return V(Type(kind, rank), res)

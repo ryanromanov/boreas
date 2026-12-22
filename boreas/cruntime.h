@@ -268,7 +268,29 @@ static double rt_fsum_result(rt_fsum *f, int line) {
     if (f->p != f->small) free(f->p);
     return hi;
 }
-static int64_t rt_ipow(int64_t a, int64_t b, int line) {
+/* *r *= x, and whether the answer needs 128 bits or more (then *r has wrapped around) */
+#define RT_I128_MAX ((rt_i128)(~(unsigned __int128)0 >> 1))
+#define RT_I128_MIN (-RT_I128_MAX - 1)
+static inline bool rt_mul_big(rt_i128 *r, int64_t x) {
+    if (*r >= INT64_MIN && *r <= INT64_MAX) { *r *= x; return false; }
+    unsigned __int128 size = *r < 0 ? -(unsigned __int128)*r : (unsigned __int128)*r;
+    uint64_t by = x < 0 ? 0 - (uint64_t)x : (uint64_t)x;
+    bool big = by > 1 && size > (unsigned __int128)RT_I128_MAX / by;
+    *r = (rt_i128)((unsigned __int128)*r * (unsigned __int128)(rt_i128)x);
+    return big;
+}
+/* one more factor of product(): once too large it stays so, unless a factor is zero */
+static inline void rt_product_step(rt_i128 *r, bool *big, int64_t x) {
+    if (x == 0) { *r = 0; *big = false; }
+    else if (rt_mul_big(r, x)) *big = true;
+}
+/* one more term of dot_product() or matmul(): the exact sum is *sum + *carry * 2**128 */
+static inline void rt_dot_step(rt_i128 *sum, int64_t *carry, int64_t x, int64_t y) {
+    rt_i128 term = (rt_i128)x * y;
+    if (__builtin_add_overflow(*sum, term, sum)) *carry += term > 0 ? 1 : -1;
+}
+/* a ** b of whole numbers whose answer is an int of `bits` bits */
+static int64_t rt_ipow_bits(int64_t a, int64_t b, int bits, const char *kind, int line) {
     if (b < 0) {
         if (a == 0) rt_fail(line, "zero cannot be raised to a negative integer power");
         if (a == 1) return 1;
@@ -280,21 +302,23 @@ static int64_t rt_ipow(int64_t a, int64_t b, int line) {
     if (a == -1) return (b % 2 == 0) ? 1 : -1;
     rt_i128 result = 1;
     bool big = false;
-    for (int64_t i = 0; i < b && !big; i++) {          /* |a| >= 2: gives up after about 100 steps */
-        result *= a;
-        if (result > ((rt_i128)1 << 100) || result < -((rt_i128)1 << 100)) big = true;
-    }
-    if (big || result > INT64_MAX || result < INT64_MIN) {
+    for (int64_t i = 0; i < b && !big; i++) big = rt_mul_big(&result, a);     /* |a| >= 2: at most 127 steps */
 #ifndef BOREAS_RELEASE
+    int64_t hi = bits == 64 ? INT64_MAX : ((int64_t)1 << (bits - 1)) - 1;
+    if (big) rt_fail(line, "%lld ** %lld: the result is too large for an %s (%d bits)", (long long)a, (long long)b, kind, bits);
+    if (result > hi || result < -(rt_i128)hi - 1) {
         char t[64];
-        if (big) rt_fail(line, "%lld ** %lld: the result is too large for an int (64 bits)", (long long)a, (long long)b);
-        rt_fail(line, "%lld ** %lld: %s does not fit in int (64 bits)", (long long)a, (long long)b, rt_i128_text(result, t));
-#else
-        (void)line;
-#endif
+        rt_fail(line, "%lld ** %lld: %s does not fit in %s (%d bits)", (long long)a, (long long)b, rt_i128_text(result, t), kind, bits);
     }
+#else
+    (void)line; (void)bits; (void)kind;
+#endif
     return (int64_t)result;
 }
+static inline int64_t rt_ipow(int64_t a, int64_t b, int line) { return rt_ipow_bits(a, b, 64, "int", line); }
+static inline int32_t rt_pow32(int32_t a, int32_t b, int line) { return (int32_t)rt_ipow_bits(a, b, 32, "int32", line); }
+static inline int16_t rt_pow16(int16_t a, int16_t b, int line) { return (int16_t)rt_ipow_bits(a, b, 16, "int16", line); }
+static inline int8_t rt_pow8(int8_t a, int8_t b, int line) { return (int8_t)rt_ipow_bits(a, b, 8, "int8", line); }
 
 /* ---- reals: an operation that turns finite numbers into Infinity stops the program unless `use ieee` ------------ */
 
@@ -1291,15 +1315,17 @@ RT_DEFINE_WRITE(logical, bool, rt_write_bool)
 RT_DEFINE_WRITE(complex, rt_cx, rt_write_complex)
 
 /* sum and product of whole numbers are worked out exactly and checked once at the end, as the interpreter does */
-static inline void rt_check_range(rt_i128 v, int64_t lo, int64_t hi, const char *name, int bits, int line) {
+static inline void rt_check_range(rt_i128 v, bool big, int64_t lo, int64_t hi, const char *name, int bits, int line) {
 #ifndef BOREAS_RELEASE
+    if (big && bits == 1) rt_fail(line, "%s(): integer overflow (the result does not fit in 64 bits)", name);
+    if (big) rt_fail(line, "%s(): the result does not fit in int%d (%d bits)", name, bits, bits);
     if (v < lo || v > hi) {
         char b[64];
         if (bits == 1) rt_fail(line, "%s(): integer overflow (%s does not fit in 64 bits)", name, rt_i128_text(v, b));
         rt_fail(line, "%s(): %s does not fit in int%d (%d bits)", name, rt_i128_text(v, b), bits, bits);
     }
 #else
-    (void)v; (void)lo; (void)hi; (void)name; (void)bits; (void)line;
+    (void)v; (void)big; (void)lo; (void)hi; (void)name; (void)bits; (void)line;
 #endif
 }
 
@@ -1377,16 +1403,16 @@ static float rt_spow_i(float a, int64_t b, int line) {
     }
     return (float)y;
 }
-/* real32 ** real32: the C library's powf */
-static float rt_spow_f(float a, float b, int line) {
-    float r = powf(a, b);
+/* real32 ** real32 (or a whole number on the left: flags, for the message): the C library's powf */
+static float rt_spow_f(double a, float b, int flags, int line) {
+    float r = powf((float)a, b);
 #ifndef BOREAS_IEEE
     if (!(r == r && !isinf(r)) && isfinite(a) && isfinite(b)) {
         char x[48], y[48];
-        rt_fail(line, "%s ** %s is %s", rt_real_text((double)a, x), rt_real_text((double)b, y), r != r ? "not a real number" : "too large");
+        rt_fail(line, "%s ** %s is %s", rt_shown(a, flags & 1, x), rt_real_text((double)b, y), r != r ? "not a real number" : "too large");
     }
 #else
-    (void)line;
+    (void)flags; (void)line;
 #endif
     return r;
 }

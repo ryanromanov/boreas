@@ -203,8 +203,17 @@ def int_div(a, b):
     return -q if (a < 0) != (b < 0) else q
 
 
+TOO_BIG = 2 ** 127           # a whole-number result this large (or larger) is not written out in a message
+
+
 def int_pow(a, b):
     if b >= 0:
+        if b > 1 and abs(a) > 1:                # (2 ** 9000000000 would take all the memory there is)
+            r = a ** b if b < 127 or b == 127 and a == -2 else None
+            if r is None or abs(r) >= TOO_BIG:
+                kind = result_kind(TYPE_NAMES[type(a)], TYPE_NAMES[type(b)])
+                raise LangError(f"{a} ** {b}: the result is too large for an {kind} ({INT_BITS[kind]} bits)")
+            return r
         return a ** b
     if a == 0:
         raise LangError("zero cannot be raised to a negative integer power")
