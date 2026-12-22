@@ -13,7 +13,14 @@ DEFS = """record box
   function many(self, V[] :: x) -> int
     return size(x) + self.n
   end function
+  subroutine tell(self, V[] :: x)
+    println("tell", x, size(x))
+  end subroutine
 end record
+interface counter
+  function many(self, V[] :: x) -> int
+  subroutine tell(self, V[] :: x)
+end interface
 function make(int :: n) -> V[]
   if n > 0 then
     return [L]
@@ -44,6 +51,7 @@ program t
   V[2] :: w
   map[string, V[]] :: g
   box :: b
+  counter :: c
   int :: n
   int :: i
 """
@@ -81,7 +89,8 @@ class EmptyArrays(unittest.TestCase):
 
     def test_arguments_and_results(self):
         self.every("println(make(0), make(1)); a = make(0); println(size(a)); (a, n) = two(); println(size(a), n)",
-                   "println(many([]), through(many), b.many([])); call show([]); call show([[], []])")
+                   "println(many([]), through(many), b.many([])); call show([]); call show([[], []])",
+                   "c = b; println(c.many([])); call c.tell([]); call b.tell([])")
 
     def test_maps(self):
         self.every('g["a"] = []; println(g, g["a"], size(g["a"])); g["a"] = [g["a"], L]; g["b"] = []; println(g)',
@@ -96,6 +105,10 @@ class EmptyArrays(unittest.TestCase):
                           "println(a + 1, a + [], -a, abs(a), text(a), all(a == a), any(a == []), count(a == a))",
                           "println(cshift(a, 1), shape(a), sum(a * a), maxval(a))")
 
+    def test_an_empty_array_beside_one_of_a_known_kind_has_that_kind(self):
+        self.assertEqual(self.runs("real", "a = []; println(sum(a + []), sum(a))").stdout, "0.0 0.0\n")
+        self.assertEqual(self.runs("int", "a = []; println(sum(a + []), sum(a))").stdout, "0 0\n")
+
     def test_wrong_shape(self):
         for kind in ("int8", "complex", "string"):
             with self.subTest(kind):
@@ -108,6 +121,8 @@ class EmptyArrays(unittest.TestCase):
                   'do i = 1, 3; a = [a, a]; end do; println(size(a)); println([a[1:2], "b"] == ["p", "c", "b"])',
                   'println(join(["p", split("a b", " ")], "/")); g["k"] = [split("a b", " "), "x"]; g["k"] = [g["k"], g["k"]]; println(g)',
                   'a = [("x" do i = 1, 0)]; println(size(a)); w = [a, "y"]')
+        self.runs("string", 'a = ["a"]; call show([a, "x"]); println(many([a, a]), [a, "x"] + "!"); w = [a, "x"]; println(w)',
+                  'w[1:2] = ["q", a]; println(w)')
         self.stops("string", "index 3 out of bounds 1..1", 'a = ["a"]; a = [a, a[3]]')
 
 
