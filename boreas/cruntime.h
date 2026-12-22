@@ -2194,6 +2194,29 @@ static rt_str rt_text_real(double v, int line) { char b[48]; return rt_str_cstr(
 static rt_str rt_text_real32(float v, int line) { char b[48]; return rt_str_cstr(rt_real32_text(v, b), line); }
 static rt_str rt_text_bool(bool v, int line) { return rt_str_cstr(v ? "true" : "false", line); }
 static rt_str rt_str_copy(rt_str s, int line) { return rt_str_new(rt_cs(s), s.n, line); }
+
+/* the texts of an array literal whose length is only known when it has run (`[names, "x"]`): each is a copy the list owns,
+   handed over to the array at the end */
+typedef struct { rt_str *p; int64_t n, cap; } rt_vec_string;
+static inline void rt_free_vec_string(rt_vec_string *v) {
+    for (int64_t i = 0; i < v->n; i++) free(v->p[i].p);
+    free(v->p); v->p = NULL; v->n = v->cap = 0;
+}
+static inline void rt_push_string(rt_vec_string *v, rt_str x, int line) {
+    if (v->n == v->cap) {
+        int64_t c = v->cap ? v->cap * 2 : 16;
+        rt_str *q = (rt_str *)realloc(v->p, (size_t)c * sizeof(rt_str));
+        if (!q) rt_fail(line, "out of memory");
+        v->p = q; v->cap = c;
+    }
+    v->p[v->n] = rt_str_copy(x, line);
+    v->n++;
+}
+static inline void rt_vec_to_string(rt_string_arr *out, rt_vec_string *v, int line) {
+    rt_alloc_string(out, 1, v->n, 1, 1, line);
+    for (int64_t i = 0; i < v->n; i++) { free(out->data[i].p); out->data[i] = v->p[i]; }
+    v->n = 0;
+}
 static rt_str rt_text_complex(rt_cx z, int line) {
     char a[48], b[48], o[104];
     snprintf(o, sizeof o, "(%s, %s)", rt_py_float(z.re, a), rt_py_float(z.im, b));

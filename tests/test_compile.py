@@ -1235,7 +1235,7 @@ class RefusalTests(unittest.TestCase):
 
     def test_what_arrays_of_text_cannot_do_yet_is_refused(self):
         for body, why in [("  allocatable string[] :: p\n  p = split(\"a\", \",\")\n  println(upper(p))", "an array of texts as an argument"),
-                          ("  allocatable string[] :: p\n  p = [\"a\", \"b\"]\n  println([p, \"c\"])", "an array literal"),
+                          ("  allocatable string[] :: p\n  p = [\"a\", \"b\"]\n  println([p, null])", "an array literal"),
                           ("  println([\"a\", 1])", "an array literal"),
                           ("  allocatable string[] :: p\n  p = split(3, \",\")", "split(): needs a string, got int")]:
             with self.subTest(why):

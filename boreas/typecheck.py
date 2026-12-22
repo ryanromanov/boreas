@@ -263,6 +263,14 @@ BUILTIN_RULES.update({
 VALUE_DEPENDENT = set()          # functions whose type depends on a value: there are none now (see D77)
 
 
+SETTLES = (*T.NUMBERS, "logical", "string", "record")      # the kinds of array `[]` can become
+
+
+def empty_literal(e):
+    """Is `e` an array literal without a single value: `[]`, or only such ones, `[[], []]`?"""
+    return type(e) is ArrayLit and all(empty_literal(x) for x in e.items)
+
+
 def leaves(items):
     """The values of an array literal's items, with each generator's body in place of the generator."""
     for x in items:
@@ -642,17 +650,31 @@ class Checker:
         lt, rt = self.expr(e.left, env), self.expr(e.right, env)
         op = e.op
         if op == "??":
+            if empty_literal(e.right) and isinstance(e.left, Apply) and e.left.name == "get" and e.left.args:
+                mt = self.type_of_node(e.left.args[0])       # get(m, k) ?? []
+                if mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ARRAY_VALUES:
+                    self.settle_empty(e.right, ARRAY_VALUES[mt.args[1]])
+                    rt = self.type_of_node(e.right)
             if lt.known and rt.known and lt.kind == rt.kind and lt.rank == rt.rank:
                 return Type(lt.kind, lt.rank, rt.optional, lt.name)
             if lt.known and rt.known and lt.is_number and rt.is_number and lt.rank == rt.rank == 0 \
                     and "complex" not in (lt.kind, rt.kind):
                 return Type(lt.kind, 0, rt.optional)     # the fallback takes the kind of x: `real32? ?? 0.5` is a real32
             return UNKNOWN
+        for node, other in ((e.left, rt), (e.right, lt)):    # m == {"a": []}
+            if isinstance(node, CollLit) and other.kind == "map" and len(other.args) == 2 and other.args[1] in ARRAY_VALUES:
+                for x in node.values or ():
+                    self.settle_empty(x, ARRAY_VALUES[other.args[1]])
         if op in ("==", "/=") and ("map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind)):     # two collections (or a literal) compared
             self.collection_binary(e, lt, rt)
             return LOGICAL
         if "map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind):
             self.collection_binary(e, lt, rt)
+        for node, other in ((e.left, rt), (e.right, lt)):    # v == []
+            if empty_literal(node) and (op in ("==", "/=") or other.is_number and op not in ("and", "or")
+                                        or other.kind == "string" and op in ("+", "<", "<=", ">", ">=")):
+                self.settle_empty(node, other)
+        lt, rt = self.type_of_node(e.left), self.type_of_node(e.right)
         if not (lt.known and rt.known):
             return UNKNOWN
         # a real literal next to a single is a single (as in Fortran)
@@ -695,8 +717,22 @@ class Checker:
     def is_literal(e):
         return type(e) is Num or (type(e) is Unary and type(e.operand) is Num)
 
+    def settle_empty(self, node, target):
+        """`[]` has no items to say what kind of array it is, so it takes the kind of the place it goes to (`target`: a
+        variable, a parameter, a map's value, the other side of `==`). Always one-dimensional, as any `[...]` is."""
+        if empty_literal(node) and target.known and target.kind in SETTLES and not self.type_of_node(node).known:
+            self.types[id(node)] = Type(target.kind, 1, False, target.name)
+            for x in node.items:                             # [[], []]
+                self.settle_empty(x, target)
+
     def items_type(self, items, rank, env, infer_items=True):
         ts = [self.types[id(x)] if id(x) in self.types else (self.expr(x, env) if infer_items else UNKNOWN) for x in items]
+        if any(empty_literal(x) for x in items):             # [a, []]: an empty array adds nothing, so not a kind either
+            rest = [x for x in items if not empty_literal(x)]
+            t = self.items_type(rest, rank, env, infer_items) if rest else UNKNOWN
+            for x in items:
+                self.settle_empty(x, t)
+            return t
         if not ts or not all(t.known for t in ts):
             return UNKNOWN
         if all(t.is_number and t.rank in (0, 1) for t in ts):
@@ -1001,6 +1037,8 @@ class Checker:
                                                     self.type_of_node(node.values[i]))
                     if inner:
                         return f"a value of the map literal: {inner}"
+                if target.kind == "map" and target.args[1] in ARRAY_VALUES:
+                    self.settle_empty(node.values[i], ARRAY_VALUES[target.args[1]])
                 if target.kind == "map" and target.args[1] in (*TAKES_SCALAR, *ARRAY_VALUES):
                     v = self.type_of_node(node.values[i])
                     if target.args[1] in ARRAY_VALUES:
@@ -1030,6 +1068,8 @@ class Checker:
 
     def entry_problem(self, mt, tt, value_node):
         """What stops `value_node` being stored as an entry of the map of type `mt`."""
+        if mt.args[1] in ARRAY_VALUES:
+            self.settle_empty(value_node, ARRAY_VALUES[mt.args[1]])
         vt = self.type_of_node(value_node)
         want = mt.args[1]
         if want in SET_VALUES and isinstance(value_node, CollLit):
@@ -1390,7 +1430,9 @@ class Checker:
             if isinstance(field.type, (MapType, SetType)):
                 problem = self.collection_problem(self.decl_type(field, scope), node, self.type_of_node(node))
                 return f"{label}: {problem}" if problem else None
-            ft, vt = self.decl_type(field, scope), self.type_of_node(node)
+            ft = self.decl_type(field, scope)
+            self.settle_empty(node, ft)
+            vt = self.type_of_node(node)
             if isinstance(field.dims, list) and field.dims:
                 if self.plain(vt) and (vt.kind in T.SCALAR_KINDS or vt.kind in ("record", "interface")) \
                         and all(isinstance(d, Num) and isinstance(d.value, int) for d in field.dims):
@@ -1717,6 +1759,16 @@ class Checker:
     def check_statement(self, s, env):
         self.check_fixed_writes(s)
         if isinstance(s, Assign):
+            self.settle_empty(s.value, self.type_of_node(s.target))
+        elif isinstance(s, Decl) and s.init is not None:
+            self.settle_empty(s.init, env.get(s.name, UNKNOWN))
+        elif isinstance(s, (Return, ReturnMany)) and self.func is not None and not self.func.is_sub:
+            ret = self.func.ret
+            for typ, v in zip(ret.types, s.values) if isinstance(s, ReturnMany) and isinstance(ret, ResultList) else \
+                    [(ret, s.value)] if isinstance(s, Return) else []:
+                if isinstance(typ, str):
+                    self.settle_empty(v, parse(typ, self.scope))
+        if isinstance(s, Assign):
             root, name = root_name(s.target), self.write_name(s.target)
             whole = isinstance(s.target, Var)
             if name and root in self.intent and not (whole and self.alloc.get(root) is not False) \
@@ -1940,7 +1992,10 @@ class Checker:
         for (typ, intent, who), a in zip(params, args):
             if intent != "in" or isinstance(a, NamedArg):
                 continue
-            ptype, atype = parse(typ, scope), self.type_of_node(a)
+            ptype = parse(typ, scope)
+            if ptype.rank > 0:
+                self.settle_empty(a, ptype)
+            atype = self.type_of_node(a)
             if isinstance(typ, (MapType, SetType)):
                 problem = self.collection_problem(ptype, a, atype)     # (a literal has no type of its own)
             elif not (ptype.known and atype.known):
@@ -1965,6 +2020,9 @@ class Checker:
             self.error(f"{f.name} expects {count} arguments, got {len(args)}", node)
             return
         scope = self.interp.scopes.get(id(f), self.scope)
+        for (typ, _, intent), a in zip(f.params, args):
+            if intent == "in" and isinstance(typ, str) and typ.endswith("]"):
+                self.settle_empty(a, parse(typ, scope))
         types = [self.type_of_node(a) for a in args]
         each = f.ret is not None and any(isinstance(typ, str) and typ in SCALAR_TYPES() and t.known and t.rank > 0
                                          for (typ, _, _), t in zip(f.params, types))
