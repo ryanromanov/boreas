@@ -1318,10 +1318,12 @@ RT_DEFINE_WRITE(complex, rt_cx, rt_write_complex)
 static inline void rt_check_range(rt_i128 v, bool big, int64_t lo, int64_t hi, const char *name, int bits, int line) {
 #ifndef BOREAS_RELEASE
     if (big && bits == 1) rt_fail(line, "%s(): integer overflow (the result does not fit in 64 bits)", name);
+    if (big && bits == 64) rt_fail(line, "%s(): the result does not fit in int (64 bits)", name);     /* (an int next to a narrower kind) */
     if (big) rt_fail(line, "%s(): the result does not fit in int%d (%d bits)", name, bits, bits);
     if (v < lo || v > hi) {
         char b[64];
         if (bits == 1) rt_fail(line, "%s(): integer overflow (%s does not fit in 64 bits)", name, rt_i128_text(v, b));
+        if (bits == 64) rt_fail(line, "%s(): %s does not fit in int (64 bits)", name, rt_i128_text(v, b));
         rt_fail(line, "%s(): %s does not fit in int%d (%d bits)", name, rt_i128_text(v, b), bits, bits);
     }
 #else

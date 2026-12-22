@@ -61,6 +61,10 @@ STOPS = {
     "inner dimensions": ("println(matmul(m, v))", "inner dimensions differ"),
     "a long product": ("println(product(spread(v[1], 1, 200)))", "product(): the result does not fit in K (BITS bits)"),
     "nothing summed": ("v = LOW\n  println(sum(z) + v[1] - K(1))", "does not fit in K"),
+    "beside a large int": ("w = 9223372036854775807\n  println(dot_product(v, w))", "dot_product(): 92233720368547758070 does not fit in int (64 bits)"),
+    "a large int first": ("w = 9223372036854775807\n  println(dot_product(w, v))", "does not fit in int (64 bits)"),
+    "a large literal": ("println(dot_product(v, [9223372036854775807, 1, 1, 1]))", "does not fit in int (64 bits)"),
+    "matmul with a large int": ("w = 9223372036854775807\n  println(matmul(m, w[1:2]))", "matmul(): 64563604257983430649 does not fit in int (64 bits)"),
     "int of a large real": ("println(int([1.5, 1e30]))", "does not fit in int (64 bits)"),
     "int of nan": ("println(int([nan(), 1.0]))", "int(): cannot convert float NaN to integer"),
 }

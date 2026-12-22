@@ -1012,7 +1012,7 @@ them (up to three dimensions, element by element or whole: `a = b * 2.0 + c`, bo
 values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); allocatable arrays (`allocate`, `deallocate`,
 `allocated`, and `a = <array>` resizing them); array sections (`a[2:4]`, `m[:, 1]`, `a[8:1:-2]`, read and assigned, and as
 `in` arguments); also `size`, `maxval`, `minval`, `sum`, `product`,
-`dot_product` and `matmul` (arrays of any numbers, also of two kinds), the inverse and hyperbolic trigonometric functions, `atan2`,
+`dot_product` and `matmul` (arrays of whole numbers and reals, also of two kinds), the inverse and hyperbolic trigonometric functions, `atan2`,
 `erf`, `floor`, `ceiling`, `nint`, `aint`, `anint`, `sign`, `modulo`, `dim`, `int32`, `int64`, `real64`, `huge`, `epsilon`, `tiny`,
 and `reshape` (with the shape written out), `transpose`, `flatten`, `shape`, `merge`, `any`, `all`, `count`, `maxloc`,
 `minloc` (of vectors and matrices), `findloc`, `pack`, `spread`, `lbound`, `ubound` and `norm2` (added exactly, as the interpreter does, also of a `real32` array); the bit functions (`iand`, `ishft`, `btest`, `popcnt`, ... on whole numbers of every width), `to_integer`, `to_real` and `to_logical`, `nan`, `infinity`, `isnan` and `isinf` (also of an array, element by element); and records whose fields are numbers, logicals, text or other records (defaults, constructors with

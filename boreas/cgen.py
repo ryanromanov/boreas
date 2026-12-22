@@ -5571,9 +5571,11 @@ class Compiler:
         self.check_range(wide, big, kind, name, line)
         return self.tmp(ct, f"({ct}){wide}")
 
-    def check_range(self, wide, big, kind, name, line):
+    def check_range(self, wide, big, kind, name, line, mixed=False):
+        """Stops when the whole number `wide` does not fit in `kind`; `mixed`: an int worked out from an int and a narrower kind,
+        which the interpreter words another way."""
         bits = INT_BITS[kind]
-        self.emit(f'rt_check_range({wide}, {big}, INT{bits}_MIN, INT{bits}_MAX, "{name}", {1 if kind == "int" else bits}, {line});')
+        self.emit(f'rt_check_range({wide}, {big}, INT{bits}_MIN, INT{bits}_MAX, "{name}", {1 if kind == "int" and not mixed else bits}, {line});')
 
     def sum_of_products(self, name, ka, kb, count, x, y, k, line):
         """The sum of x * y for `k` below `count`, added one at a time from the left as the interpreter does, as a C expression of
@@ -5596,7 +5598,7 @@ class Compiler:
             return acc if kind == "real" else self.tmp("float", f"rt_r32({acc}, {line})")
         acc, carry = self.tmp("rt_i128", "0"), self.tmp("int64_t", "0")
         self.emit(f"{loop} rt_dot_step(&{acc}, &{carry}, {x}, {y});")
-        self.check_range(acc, f"{carry} != 0 || {acc} == RT_I128_MIN", kind, name, line)
+        self.check_range(acc, f"{carry} != 0 || {acc} == RT_I128_MIN", kind, name, line, mixed=ka != kb)
         return f"({CSCALAR[kind]}){acc}"
 
     def products(self, name, a, b, line):
