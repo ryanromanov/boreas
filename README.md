@@ -76,7 +76,8 @@ by their size:
   way: a value goes quietly into a kind at least as wide (`int8` into `int`, `real32` into `real`). Storing into a
   narrower one needs the conversion written out, as in Go and Swift, so the place where a value might not fit, or is
   rounded, shows: `int8 :: b = int8(n)` for an `int` `n`, `real32 :: s = real32(x)` for a `real` `x` ("cannot assign
-  int to int8 without a conversion: write int8(n)" otherwise, before the program runs). The conversion checks the
+  int to int8 without a conversion: write int8(n)" otherwise, before the program runs). An argument follows the same rule however the procedure is called: `f(n)`, a
+  record's or an interface's `a.f(n)`, or a procedure parameter. The conversion checks the
   value: `int8(300)` stops with "does not fit in int8". Number literals need none (`int8 :: b = 100`,
   `real32 :: s = 0.1`, `[1, 2, 3]`), nor do `nan()` and `infinity()`; a value that may be missing, stored in an
   optional variable (`int32? :: k = to_integer(s)`), is checked only when it is stored. A real never goes into an integer without
@@ -316,6 +317,7 @@ Operators work elementwise and need matching shapes (scalars broadcast).
 Your own functions work the same way. A function whose parameters are single values (`real :: x`) can be
 called with an array, and it runs once for each element: `shrink(v, 5.0)` caps every element of `v`
 at 5.0. Arrays passed together need the same shape, and single values are reused for every element.
+An array of a wider kind is converted by name, as a single value is (`shrink(real32(v), s)` for `real32` parameters).
 A parameter declared as an array (`real[] :: a`) still receives the whole array. A function that returns
 an array or several results cannot be applied this way.
 

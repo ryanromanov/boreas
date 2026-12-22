@@ -1,10 +1,10 @@
 """A value given to a narrower parameter is converted by name (`int8(n)`) however the procedure is called: by its name, as a record's
 or an interface's function, or through a procedure parameter."""
-import os, sys, unittest
+import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
 from boreas.parser import parse
-from test_compile import same_as_interpreter
+from test_compile import boreas, same_as_interpreter
 
 SOURCE = """interface tk
   function f(self, int8 :: k) -> int
@@ -26,9 +26,15 @@ record rec
   subroutine p(self, int8 :: k)
     println("p", k)
   end subroutine
+  function again(self, int :: n) -> int
+    return self.f(SELF)
+  end function
   function two(self, int8 :: k) -> (int, int)
     return k, 1
   end function
+end record
+record outer
+  rec :: inner
 end record
 function g(int8 :: k) -> int
   return k
@@ -48,6 +54,8 @@ program t
   tk :: b = rec(1)
   int :: c
   int :: d
+  rec[2] :: rs
+  outer :: ot
   VARS
   MAIN
   call through(g, gm, gs)
@@ -56,8 +64,8 @@ end program
 VARS = "int :: n = 5\n  int8 :: i = 4\n  real :: x = 0.5\n  int? :: o = 6\n  int[2] :: v = 5\n  int8[2] :: vi = 7\n  real[2] :: w = 0.5"
 
 
-def program(main="", inside=""):
-    return SOURCE.replace("VARS", VARS).replace("INSIDE", inside).replace("MAIN", main)
+def program(main="", inside="", own="3"):
+    return SOURCE.replace("SELF", own).replace("VARS", VARS).replace("INSIDE", inside).replace("MAIN", main)
 
 
 class NarrowingCalls(unittest.TestCase):
@@ -76,7 +84,27 @@ class NarrowingCalls(unittest.TestCase):
                 self.refused("argument 'x': a value of the map literal: cannot assign int to int8", main=f"println({on}.m({{1: n}}))")
                 self.refused("write int8(o)", main=f"if present(o) then\nprintln({on}.f(o))\nend if")
                 self.refused("cannot assign string to int8", main=f'println({on}.f("x"))')
-        self.refused(convert, main="(c, d) = a.two(n)")
+        for use in ("(c, d) = a.two(n)", "println(rs[1].f(n))", "call rs[1].p(n)", "println(ot.inner.f(n))",
+                    "if b is rec as e then\nprintln(e.f(n))\nend if"):
+            with self.subTest(use):
+                self.refused(convert, main=use)
+        self.refused(convert, own="n")
+
+    def test_an_array_given_to_a_subroutine_is_not_told_to_convert(self):
+        for where in ({"main": "call gs(v)"}, {"main": "call a.p(v)"}, {"main": "call b.p(v)"}, {"inside": "call hs(v)"}):
+            with self.subTest(where):
+                self.assertEqual(check_errors(program(**where)), [])
+
+    def test_a_map_given_to_a_procedure_parameter_is_declined_not_a_crash(self):
+        source = "function t1(function(int) -> int :: h) -> int\n  map[int, int] :: q\n  return h(q)\nend function\n" \
+                 "function g(int :: k) -> int\n  return k\nend function\nprogram t\n  println(t1(g))\nend program\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "p.bor")
+            with open(path, "w") as f:
+                f.write(source)
+            built = boreas("emit-c", path)
+        self.assertNotEqual(built.returncode, 0)
+        self.assertIn("not supported by the compiler yet", built.stderr)
 
     def test_procedure_parameters(self):
         convert = "argument 1 of '%s': cannot assign int to int8 without a conversion: write int8(n)"
@@ -88,6 +116,7 @@ class NarrowingCalls(unittest.TestCase):
         for call in ("g(v)", "a.f(v)", "b.f(v)"):
             with self.subTest(call):
                 self.refused("argument 'k': cannot assign int to int8 without a conversion: write int8(v)", main=f"println({call})")
+        self.refused("argument 1 of 'h': cannot assign int to int8", inside="println(h(v))")
         self.refused("write real32(w)", main="println(a.r(w))")
         same_as_interpreter(self, program(main="""println(g(int8(v)), g(vi), g(int8(3)))
   println(sum(g(vi)))"""))

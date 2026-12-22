@@ -1994,7 +1994,7 @@ class Compiler:
                 continue
             if at is None or pt is None or (at.rank != pt.rank) or (at.kind != pt.kind and at.rank > 0):
                 self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
-            if isinstance(f, ProcFn) and intent == "in" and pt.kind in WHOLE and WHOLE.index(pt.kind) < WHOLE.index(at.kind) \
+            if isinstance(f, ProcFn) and intent == "in" and pt.kind in WHOLE and at.kind in WHOLE and WHOLE.index(pt.kind) < WHOLE.index(at.kind) \
                     and not self.literal_fits(a, pt.kind):         # the message names the parameter of the procedure given, unknown here
                 self.refuse(f"a number that does not fit, given to the procedure parameter '{f.name}'", node)
 

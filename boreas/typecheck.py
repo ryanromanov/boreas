@@ -1916,7 +1916,7 @@ class Checker:
         """A call `x.f(...)` of a record's or an interface's function: each value goes into its parameter as in any other call."""
         if len(args) <= len(f.params) - 1:
             scope = self.interp.scopes.get(id(f), self.scope)
-            self.check_passed([(typ, intent, f"argument '{pname}'") for typ, pname, intent in f.params[1:]], args, scope, node)
+            self.check_passed([(typ, intent, f"argument '{pname}'") for typ, pname, intent in f.params[1:]], args, scope, node, f.is_sub)
 
     def element_problem(self, ptype, atype, a):
         """An array given to a parameter that is a single value: the function runs once per element, each converted by name
@@ -1929,12 +1929,13 @@ class Checker:
     def check_procedure_values(self, name, args, node):
         """A call of the procedure parameter `name`."""
         params = getattr(self.procs.get(name), "params", ())
-        if len(args) == len(params):
+        if len(args) <= len(params):
             self.check_passed([(typ, intent, f"argument {n + 1} of '{name}'") for n, (typ, intent) in enumerate(params)],
-                              args, self.scope, node)
+                              args, self.scope, node, self.procs[name].is_sub)
 
-    def check_passed(self, params, args, scope, node):
-        """Whether each of `args` can be stored in its `in` parameter (type, intent, how a message names it)."""
+    def check_passed(self, params, args, scope, node, is_sub):
+        """Whether each of `args` can be stored in its `in` parameter (type, intent, how a message names it). An array given to a
+        single value is a mistake for a subroutine, found when it runs; only a function runs once per element."""
         for (typ, intent, who), a in zip(params, args):
             if intent != "in" or isinstance(a, NamedArg):
                 continue
@@ -1944,7 +1945,7 @@ class Checker:
             elif not (ptype.known and atype.known):
                 continue
             elif ptype.rank == 0 and atype.rank != 0:
-                problem = self.element_problem(ptype, atype, a)
+                problem = None if is_sub else self.element_problem(ptype, atype, a)
             else:
                 problem = self.assign_problem(ptype, atype, a)
             if problem:
@@ -2015,7 +2016,7 @@ class Checker:
                         shown = pname
                     self.error(f"argument '{pname}' is {ptype.unwrapped()} but '{shown}' is {atype}", node)
             elif ptype.rank == 0 and atype.rank > 0:
-                problem = self.element_problem(ptype, atype, a)
+                problem = None if f.is_sub else self.element_problem(ptype, atype, a)
                 if problem:
                     self.error(f"argument '{pname}': {problem}", node)
             else:
