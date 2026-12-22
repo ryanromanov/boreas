@@ -1,0 +1,58 @@
+! `and` and `or` work out the right side only when the left does not settle the answer.
+module settings
+  public const int :: none = 0
+  public const logical :: often = none > 0 and 10 / none > 2
+end module
+
+record box
+  int :: n
+  logical :: ok = true or 1 / 0 > 0
+  function big(self) -> logical
+    println("big?")
+    return self.n > 2
+  end function
+end record
+
+function yes(string :: who) -> logical
+  println("asked", who)
+  return true
+end function
+
+function maybe(int :: n) -> logical?
+  if n > 0 then
+    return true
+  end if
+  return null
+end function
+
+function shout(string :: s) -> string
+  return upper(s) + "!"
+end function
+
+program t
+  use settings: often
+  int[3] :: a = [1, 2, 3]
+  logical[3] :: m = [true, false, true]
+  int? :: k
+  box? :: b
+  box :: c = box(5)
+  map[string, int] :: ages = {"ann": 40}
+  int :: i = 4
+
+  println(often, c.ok)
+  println(false and yes("a"), true or yes("b"), true and yes("c"), false or yes("d"))
+  println(false and yes("e") and yes("f"), false and yes("g") or yes("h"), not (false and yes("i")))
+  println(i <= 3 and a[i] > 0, present(k) and k > 1, not present(k) or k > 1, b /= null and b.n > 1)
+  println(has(ages, "bob") and ages["bob"] > 30, has(ages, "ann") and ages["ann"] > 30)
+  println(maybe(1) or yes("j"), maybe(1) and c.big(), i > 9 and shout("x") == "X!", i > 1 and shout("x") == "X!")
+  println(false and m, true or m, m and false, true and count(a > 1) > 1)
+  do while i >= 1 and (i > 3 or a[i] > 1)
+    print(i, "")
+    i = i - 1
+  end do
+  println()
+  where a > 1 and (true or a[9] > 0) then
+    a = 0
+  end where
+  println(a)
+end program
