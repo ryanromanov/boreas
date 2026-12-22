@@ -66,11 +66,11 @@ WRITERS = {"int": "rt_write_int", "int32": "rt_write_int", "int8": "rt_write_int
            "logical": "rt_write_bool", "string": "rt_write_string", "file": "rt_write_file"}
 MAX_RANK = 3
 COLLECTIONS = ("map", "set")
-KEYKINDS = {"int": 0, "int32": 0, "string": 1}                          # the keys a compiled map or set can have, and the number the runtime knows each by
+KEYKINDS = {**{k: 0 for k in WHOLE}, "string": 1}             # the keys a compiled map or set can have, and the number the runtime knows each by
 VALKINDS = {**dict.fromkeys(WHOLE, 0), "real": 1, "string": 2, "logical": 3, "real32": 7, "complex": 8}  # the values a compiled map can have
 CELLS = {**dict.fromkeys(WHOLE, ("i", "rt_ki")), "real": ("d", "rt_vd"), "real32": ("d", "rt_vd"), "string": ("s", "rt_ks"),
          "logical": ("b", "rt_vb"), "complex": ("z", "rt_vz")}             # the part of the runtime's cell each kind is kept in, and what makes one
-NESTED = {"set[string]": 4, "set[int]": 4, "set[int32]": 4, "int[]": 5, "real[]": 6, "int[,]": 5, "real[,]": 6, "int[,,]": 5, "real[,,]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
+NESTED = {"set[string]": 4, **{f"set[{k}]": 4 for k in WHOLE}, "int[]": 5, "real[]": 6, "int[,]": 5, "real[,]": 6, "int[,,]": 5, "real[,,]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
 VALKINDS.update(NESTED)
 CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")

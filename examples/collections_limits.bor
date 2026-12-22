@@ -26,7 +26,7 @@
 !  error: a map cannot be optional: it is always there, and may be empty
 !
 !  > map[real, int] :: m
-!  error: a map's key must be int, int32 or string, not real
+!  error: a map's key must be a whole number or string, not real
 !
 !  > map[string, map[string, int]] :: m
 !  error: a map's value cannot be another map; use a set or an array as the value

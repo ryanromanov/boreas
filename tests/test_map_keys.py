@@ -1,4 +1,4 @@
-"""Keys of int32 maps and sets, and what a map or set literal may hold: a number written out takes the declared kind, any other
+"""Keys of int8, int16 and int32 maps and sets, and what a map or set literal may hold: a number written out takes the declared kind, any other
 wider number is converted by name (`int32(n)`), as where a single value is stored."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -45,17 +45,23 @@ VARS = """  map[int32, int] :: q
 """
 
 
-def program(body):
+def program(body, kind="int32"):
+    if kind != "int32":                                  # the same program with narrower keys, and a number that does not fit in them
+        text = program(body)
+        return text.replace("int32", kind).replace("3000000000", "40000")
     return DEFS + "program t\n" + VARS + "".join(f"  {x}\n" for x in body.strip().split("\n")) + "end program\n"
 
 
 class MapKeys(unittest.TestCase):
     def same(self, body):
-        return same_as_interpreter(self, program(body))
+        for kind in ("int32", "int16", "int8"):
+            with self.subTest(kind):
+                same_as_interpreter(self, program(body, kind))
 
     def refused(self, body, message):
-        errors = check_errors(program(body))
-        self.assertTrue(any(message in str(e) for e in errors), f"{body}: {errors}")
+        for kind in ("int32", "int16", "int8"):
+            errors = check_errors(program(body, kind))
+            self.assertTrue(any(message.replace("int32", kind) in str(e) for e in errors), f"{kind}: {body}: {errors}")
 
     def test_int32_keys_work(self):
         self.same("""q[3] = 1
@@ -124,6 +130,11 @@ end do""")
         self.refused(head + 'k["a"] = v', "without a conversion: write int8(v)")
         self.refused(head + 'k = {"a": v}', "without a conversion: write int8(v)")
         self.assertEqual(check_errors(program('map[string, int8[]] :: k\nk["a"] = [1, 2]\nk = {"b": [3]}')), [])
+
+    def test_a_real_or_logical_key_is_refused(self):
+        for kind in ("real", "real32", "complex", "logical"):
+            errors = check_errors(f"program t\n  map[{kind}, int] :: m\nend program\n")
+            self.assertIn(f"must be a whole number or string, not {kind}", str(errors))
 
 
 if __name__ == "__main__":

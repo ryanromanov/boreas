@@ -28,7 +28,7 @@ TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
 
 ARRAY_VALUES = {f"{k}[{',' * (r - 1)}]": Type(k, r) for k in (*T.INTEGERS, "real", "real32") for r in (1, 2, 3)}    # a map's values that are arrays
 
-SET_VALUES = ("set[string]", "set[int]", "set[int32]")
+SET_VALUES = ("set[string]", *(f"set[{k}]" for k in T.INTEGERS))
 
 
 def rank_of(args):
@@ -899,7 +899,7 @@ class Checker:
             self.error(f"cannot compare {article_for(lt.kind)} with {article_for(rt.kind)}", e)
 
     def key_problem(self, want, got, who, noun="keys", node=None):
-        """`the map 'age' has string keys, got int`: a key or member of the wrong kind (only int, int32 and string are ever wanted).
+        """`the map 'age' has string keys, got int`: a key or member of the wrong kind (only whole numbers and string are ever wanted).
         A key written out (`3`) is of the declared width; any other int is converted to it by name, as where a value is stored."""
         if want in T.INTEGERS and got.known and got.rank == 0 and not got.optional and got.kind in T.INTEGERS:
             problem = self.narrowing_problem(Type(want), got, node)
