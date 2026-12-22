@@ -66,11 +66,11 @@ WRITERS = {"int": "rt_write_int", "int32": "rt_write_int", "int8": "rt_write_int
            "logical": "rt_write_bool", "string": "rt_write_string", "file": "rt_write_file"}
 MAX_RANK = 3
 COLLECTIONS = ("map", "set")
-KEYKINDS = {"int": 0, "string": 1}                          # the keys a compiled map or set can have, and the number the runtime knows each by
+KEYKINDS = {"int": 0, "int32": 0, "string": 1}                          # the keys a compiled map or set can have, and the number the runtime knows each by
 VALKINDS = {**dict.fromkeys(WHOLE, 0), "real": 1, "string": 2, "logical": 3, "real32": 7, "complex": 8}  # the values a compiled map can have
 CELLS = {**dict.fromkeys(WHOLE, ("i", "rt_ki")), "real": ("d", "rt_vd"), "real32": ("d", "rt_vd"), "string": ("s", "rt_ks"),
          "logical": ("b", "rt_vb"), "complex": ("z", "rt_vz")}             # the part of the runtime's cell each kind is kept in, and what makes one
-NESTED = {"set[string]": 4, "set[int]": 4, "int[]": 5, "real[]": 6, "int[,]": 5, "real[,]": 6, "int[,,]": 5, "real[,,]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
+NESTED = {"set[string]": 4, "set[int]": 4, "set[int32]": 4, "int[]": 5, "real[]": 6, "int[,]": 5, "real[,]": 6, "int[,,]": 5, "real[,,]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
 VALKINDS.update(NESTED)
 CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
@@ -289,6 +289,7 @@ class Compiler:
         self.iface_literals = set()      # the array literals stored item by item into an array of interface values (for every body)
         self.filled = {}                 # id(field) -> (record, field, the interpreter's value of its default), for fill_field
         self.opt_lits = {}               # id of an array literal with optional items -> the kind its store names, or "print"
+        self.key_names = {}              # id of a key -> how a message names the map or set it is a key of
         self.lit_has = {}                # id of such a literal, once worked out -> the C flags of its optional items
         self.lit_stored = set()          # ids of array literals printed or stored (worked out there, never as "hold")
         self.null_calls = set()          # the built-in calls given optional values, worked out by null_call (for every body)
@@ -1176,7 +1177,7 @@ class Compiler:
                     rt = self.param_type(f.ret)
                     if rt is None:
                         self.refuse("a return of a map or set of a kind not handled", s)
-                    self.check_coll_value(s.value, rt, s)
+                    self.check_coll_value(s.value, rt, s, True)
                     continue
                 if not isinstance(f.ret, str):
                     self.refuse("a return of several values", s)
@@ -2457,11 +2458,12 @@ class Compiler:
         names the collection ("the map 'm'", "a set", ...)."""
         kt = self.types.get(id(node))
         want = ct.args[0]
+        self.key_names[id(node)] = who or ""
         if who is not None and kt is not None and kt.rank == 0 and kt.optional \
-                and (kt.kind in WHOLE if want == "int" else kt.kind == "string"):
+                and (kt.kind in WHOLE if want in WHOLE else kt.kind == "string"):
             self.may_be_null(node, f"{who} has {want} {'members' if ct.kind == 'set' else 'keys'}, got null")
             return
-        if kt is None or kt.rank != 0 or kt.optional or not (kt.kind in WHOLE if want == "int" else kt.kind == "string"):
+        if kt is None or kt.rank != 0 or kt.optional or not (kt.kind in WHOLE if want in WHOLE else kt.kind == "string"):
             self.refuse(f"a key that is not {'text' if want == 'string' else 'a whole number'}", where)
 
     def value_ok(self, ct, node, where, named=False):
@@ -2472,7 +2474,7 @@ class Compiler:
         if want in NESTED:
             nt = self.nested_type(want)
             if nt.kind == "set":
-                self.check_coll_value(node, nt, where)
+                self.check_coll_value(node, nt, where, named)
             elif vt is None or vt.rank != nt.rank or vt.optional or not (
                     vt.kind == nt.kind or (nt.kind == "real" and vt.kind in WHOLE)):
                 self.refuse(f"a value that is not what the map holds ({want})", where)
@@ -2493,10 +2495,12 @@ class Compiler:
                 self.refuse(f"a {e.kind} literal where a {target.kind} is needed", where)
             for k in e.keys:                                 # an optional key: present, or the interpreter's message
                 kt, want = self.types.get(id(k)), target.args[0]
-                if kt is not None and kt.rank == 0 and kt.optional and (kt.kind in WHOLE if want == "int" else kt.kind == "string"):
+                if kt is not None and kt.rank == 0 and kt.optional and (kt.kind in WHOLE if want in WHOLE else kt.kind == "string"):
                     self.opt_ok.add(id(k))                   # (checked once every key is worked out: see coll_value)
                     continue
                 self.key_ok(target, k, where)
+                if want in WHOLE and WHOLE.index(kt.kind) > WHOLE.index(want) and not (named or self.literal_fits(k, want)):
+                    self.refuse(f"a key that may not fit in {want}", where)
             if target.kind == "map":
                 for x in e.values:
                     self.value_ok(target, x, where, named)
@@ -2590,7 +2594,7 @@ class Compiler:
             self.map_read(Apply(e.name, e.args, e.line, e.col, True))
         else:
             vt, _, _ = self.map_of(e)
-            self.key_cell(self.value(e.args[0]), vt)
+            self.key_of(e.args[0], vt)
         self.emit(f'rt_fail({self.line}, "%s", {c_string(msg)});')
 
     def check_coll_call(self, s):
@@ -3030,7 +3034,7 @@ class Compiler:
             value = a.value if isinstance(a, NamedArg) else a
             fc = self.fcoll(by_name[fname])
             if fc is not None:
-                self.check_coll_value(value, fc, e)
+                self.check_coll_value(value, fc, e, True)
                 continue
             ft = self.fbase(by_name[fname])
             if by_name[fname].dims is not None:
@@ -3773,7 +3777,7 @@ class Compiler:
         line, g = self.line, e.left
         ct, m, _ = self.coll_ref(g.args[0])
         nt = self.nested_type(ct.args[1])
-        key = self.key_cell(self.value(g.args[1]), ct)
+        key = self.key_of(g.args[1], ct)
         ent = self.tmp("rt_entry *", f"rt_map_get(&{m}, {key})")
         if nt.kind == "set":
             res = self.tmp("rt_map", "{0}")
@@ -4176,7 +4180,7 @@ class Compiler:
                 _, m, _ = self.map_of(a)
                 self.n += 1
                 kn = f"ek{self.n}"
-                self.emit(f"rt_cell {kn} = {self.key_cell(self.value(a.args[0]), vt)};")
+                self.emit(f"rt_cell {kn} = {self.key_of(a.args[0], vt)};")
                 res = self.tmp("rt_map", "{0}")
                 self.temps.append(("map", res))
                 self.emit(f"{res}.kk = {KEYKINDS[pt.args[0]]}; {res}.vk = -1;")
@@ -4226,7 +4230,7 @@ class Compiler:
                     _, m, mname = self.map_of(a)
                     self.n += 1
                     kn = f"ek{self.n}"
-                    self.emit(f"rt_cell {kn} = {self.key_cell(self.value(a.args[0]), vt)};")
+                    self.emit(f"rt_cell {kn} = {self.key_of(a.args[0], vt)};")
                     want = vt.args[1]
                     if intent == "inout":
                         ent = f'rt_map_at(&{m}, {kn}, "{mname}", {self.line})'
@@ -4431,7 +4435,7 @@ class Compiler:
             value = a.value if isinstance(a, NamedArg) else a
             ftp = self.field_type(by_name[fname])
             if ftp.kind in COLLECTIONS:
-                self.emit(f"rt_map_set(&{res}.m_{fname}, &{self.coll_value(value, ftp)}, {self.line});")
+                self.emit(f"rt_map_set(&{res}.m_{fname}, &{self.coll_value(value, ftp, f"field '{fname}' of {e.name}")}, {self.line});")
                 continue
             if by_name[fname].dims is not None and isrec(ftp):     # an array field of records: an array of its size
                 n = by_name[fname].dims[0].value
@@ -5726,20 +5730,23 @@ class Compiler:
         self.emit("}")
 
     # -- maps and sets, as C --------------------------------------------------------------------------------------------
-    def key_cell(self, v, ct):
-        """The key `v` as the runtime's cell."""
-        if ct.args[0] == "string":
-            return f"rt_ks({v.atom})"
-        return f"rt_ki({self.cast(v.atom, v.t.kind, 'int')})"
+    def key_cell(self, v, ct, who=""):
+        """The key `v` as the runtime's cell; `who` names the map or set when the key is too large for its key kind."""
+        return f"{CELLS[ct.args[0]][1]}({self.narrow(v.atom, v.t.kind, ct.args[0], self.line, who)})"
 
-    def val_cell(self, v, ct, what=""):
+    def key_of(self, node, ct):
+        """The key `node` worked out, as the runtime's cell."""
+        return self.key_cell(self.value(node), ct, self.key_names.get(id(node), ""))
+
+    def val_cell(self, v, ct, what="", at=None):
         """The value `v` (stored in the map `ct`) as the runtime's cell; `what` names it when it is too large for the map's kind."""
         want = ct.args[1]
-        return f"{CELLS[want][1]}({self.narrow(v.atom, v.t.kind, want, self.line, what)})"
+        return f"{CELLS[want][1]}({self.narrow(v.atom, v.t.kind, want, at or self.line, what)})"
 
-    def coll_value(self, e, target, what=""):
+    def coll_value(self, e, target, what="", late=None, at=None):
         """The C name of the map or set `e` stands for: a variable, or a literal built (as `target`) into a temporary (`what`: how
-        the interpreter names the place it is stored in)."""
+        the interpreter names the place it is stored in). Whether its keys fit is checked at the end, or by the literal it is
+        a value of (`late`, a list the checks are added to), as nothing is converted before everything is worked out. `at`: the line a key or value that does not fit is reported on."""
         if not isinstance(e, CollLit):
             return self.value(e).atom
         kk, vk = KEYKINDS[target.args[0]], VALKINDS[target.args[1]] if target.kind == "map" else -1
@@ -5755,7 +5762,13 @@ class Compiler:
         for v in keys:
             if v.t.optional:
                 self.emit(f'if (!{v.atom}.has) rt_fail({line}, "a {noun} must be a single integer or string, not a null");')
-        cells = [self.key_cell(V(Type(v.t.kind, 0), f"{v.atom}.v") if v.t.optional else v, target) for v in keys]
+        keys = [V(Type(v.t.kind, 0), f"{v.atom}.v") if v.t.optional else v for v in keys]
+        cells = [f"{CELLS[target.args[0]][1]}({v.atom})" for v in keys]
+        wide = target.args[0] in WHOLE and [WHOLE.index(v.t.kind) > WHOLE.index(target.args[0]) for v in keys]     # keys that may not fit
+        checks = [] if late is None else late
+        def fits(i):
+            if wide and wide[i]:
+                checks.append(f"(void){self.narrow(keys[i].atom, keys[i].t.kind, target.args[0], at or self.line, f'{what}: the {target.kind} literal')};")
         seen = name
         if target.kind == "map" and len(cells) > 1:      # the keys alone first (as a set), to find one written twice
             seen = self.tmp("rt_map", "{0}")
@@ -5767,17 +5780,28 @@ class Compiler:
             if seen != name or target.kind == "set":
                 self.emit(f"rt_map_put(&{seen}, {kc}, rt_ki(0), {line});")
         if target.kind == "map":
-            what = f"{what}: a value of the map literal"
+            stored = f"{what}: a value of the map literal"
             if target.args[1] in NESTED or target.args[1] == "string":
-                for kc, x in zip(cells, e.values):
-                    self.emit(f"rt_map_put(&{name}, {kc}, {self.store_cell(x, target)}, {line});")
+                for i, (kc, x) in enumerate(zip(cells, e.values)):
+                    fits(i)
+                    self.emit(f"rt_map_put(&{name}, {kc}, {self.store_cell(x, target, stored, checks, at)}, {line});")
             else:                                    # every value is worked out before the first is converted (which can stop)
                 vals = []
                 for x in e.values:
                     v = self.value(x)
                     vals.append(v if self.simple(x) else V(v.t, self.tmp(CSCALAR[v.t.kind], v.atom)))
-                for kc, v in zip(cells, vals):
-                    self.emit(f"rt_map_put(&{name}, {kc}, {self.val_cell(v, target, what)}, {line});")
+                for i, (kc, v) in enumerate(zip(cells, vals)):
+                    fits(i)
+                    for text in checks:
+                        self.emit(text)
+                    checks.clear()
+                    self.emit(f"rt_map_put(&{name}, {kc}, {self.val_cell(v, target, stored, at)}, {line});")
+        else:
+            for i in range(len(keys)):
+                fits(i)
+        if late is None:
+            for text in checks:
+                self.emit(text)
         return name
 
     def coll_ref(self, e):
@@ -5804,7 +5828,7 @@ class Compiler:
     def map_read(self, e):
         """`age["ann"]`: the value, or the interpreter's error for a key that is not there."""
         vt, m, mname = self.map_of(e)
-        key = self.key_cell(self.value(e.args[0]), vt)
+        key = self.key_of(e.args[0], vt)
         ent = self.tmp("rt_entry *", f'rt_map_at(&{m}, {key}, "{mname}", {self.line})')
         self.last_entry = ent
         want = vt.args[1]
@@ -5842,14 +5866,14 @@ class Compiler:
             off = f"(({idx[d]} - 1) + {arr.atom}.shape[{d}] * {off})"
         return arr, self.tmp("int64_t", f"{off} + 1")
 
-    def store_cell(self, node, ct, what=""):
+    def store_cell(self, node, ct, what="", late=None, at=None):
         """The value `node`, to be stored in the map `ct`, as the runtime's cell (a set or array: a pointer to the source, which the
         map copies)."""
         want = ct.args[1]
         if want in NESTED:
             nt = self.nested_type(want)
             if nt.kind == "set":
-                return f"rt_vp(&{self.coll_value(node, nt)})"
+                return f"rt_vp(&{self.coll_value(node, nt, what, late, at)})"
             v = self.value(node)
             if (v.src or v.t.kind) != nt.kind:                 # whole numbers stored in an array of reals: converted first
                 res, k = self.array_like(v, nt.kind), self.loop_var()
@@ -5867,12 +5891,12 @@ class Compiler:
         if name == "size":
             return V(Type("int"), self.tmp("int64_t", f"{m}.size"))
         if name == "has":
-            key = self.key_cell(self.value(e.args[1]), t)
+            key = self.key_of(e.args[1], t)
             return V(Type("logical"), self.tmp("bool", f"(rt_map_get(&{m}, {key}) != NULL)"))
         if name == "get":
             want = t.args[1]
             ot = Type(want, 0, True)
-            key = self.key_cell(self.value(e.args[1]), t)
+            key = self.key_of(e.args[1], t)
             ent = self.tmp("rt_entry *", f"rt_map_get(&{m}, {key})")
             res = self.tmp(cscalar(ot), "{0}")
             field = CELLS[want][0]
@@ -6091,7 +6115,7 @@ class Compiler:
             return
         if isinstance(target, FieldAccess) and self.map_sub_type(target) is not None:      # r.m[key] = value
             t, m, mname = self.map_of(target)
-            key = self.key_cell(self.value(target.args[0]), t)          # (the key first, as the interpreter works it out)
+            key = self.key_of(target.args[0], t)          # (the key first, as the interpreter works it out)
             val = self.store_cell(s.value, t, f"a value of '{mname}'")
             self.emit(f"rt_map_put(&{m}, {key}, {val}, {line});")
             return
@@ -6138,7 +6162,7 @@ class Compiler:
         if t.kind in COLLECTIONS:
             m = self.vars[target.name][1]
             if isinstance(target, Apply):                                   # age["ann"] = 31
-                key = self.key_cell(self.value(target.args[0]), t)          # (the key first, as the interpreter works it out)
+                key = self.key_of(target.args[0], t)          # (the key first, as the interpreter works it out)
                 val = self.store_cell(s.value, t, f"a value of '{target.name}'")
                 self.emit(f"rt_map_put(&{m}, {key}, {val}, {line});")
             else:                                                           # b = a, or b = {...}
@@ -6623,7 +6647,7 @@ class Compiler:
         if self.func is not None and self.func.ret is not None:
             rt = self.param_type(self.func.ret)
             if rt.kind in COLLECTIONS:
-                self.emit(f"rt_map_set(&ret, &{self.coll_value(s.value, rt)}, {self.line});")
+                self.emit(f"rt_map_set(&ret, &{self.coll_value(s.value, rt, f"function {self.func.name}", at="call_line")}, {self.line});")
             else:
                 self.give_back("ret", rt, self.value(s.value))
         for k, name in self.temps:                 # this statement's temporaries, which the jump would skip
@@ -6759,7 +6783,7 @@ class Compiler:
     def st_call(self, s):
         if self.is_coll_call(s):
             t, m, mname = self.coll_ref(s.args[0])
-            key = self.key_cell(self.value(s.args[1]), t)
+            key = self.key_of(s.args[1], t)
             if s.name == "add":
                 self.emit(f"rt_map_put(&{m}, {key}, rt_ki(0), {s.line});")
             else:

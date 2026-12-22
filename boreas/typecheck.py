@@ -26,7 +26,9 @@ from .interp import article_for
 TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
 
 
-ARRAY_VALUES = {f"{k}[{',' * (r - 1)}]": Type(k, r) for k in ("int", "real") for r in (1, 2, 3)}    # a map's values that are arrays
+ARRAY_VALUES = {f"{k}[{',' * (r - 1)}]": Type(k, r) for k in (*T.INTEGERS, "real", "real32") for r in (1, 2, 3)}    # a map's values that are arrays
+
+SET_VALUES = ("set[string]", "set[int]", "set[int32]")
 
 
 def rank_of(args):
@@ -335,6 +337,7 @@ class Checker:
         self.keep = []                  # the nodes, so that their ids stay valid
         self.errors = []                # (line, col, message, length): mistakes the checker is sure of
         self.conv = {}                  # id(node) -> the type its value is converted to where it is used (for the compiler)
+        self.map_fields = {}            # id(`r.m[k]`) -> the type of the map that is a field
         self.where = {}                 # error -> the statement it was found in
         self.line = 0                   # the line of the statement being looked at
         self.stmt = None                # ... and the statement itself
@@ -801,7 +804,7 @@ class Checker:
                     return Type(t.args[1])
                 if t.kind == "map" and e.bracket and len(args) == 1 and len(t.args) == 2:     # a set or array that lives in the map
                     v = t.args[1]
-                    if v in ("set[string]", "set[int]"):
+                    if v in SET_VALUES:
                         return Type("set", 0, False, "", (v[4:-1],))
                     if v in ARRAY_VALUES:
                         return ARRAY_VALUES[v]
@@ -895,8 +898,12 @@ class Checker:
                 or (rt.kind in ("map", "set") and rt.args and lt.kind in self.PLAIN):
             self.error(f"cannot compare {article_for(lt.kind)} with {article_for(rt.kind)}", e)
 
-    def key_problem(self, want, got, who, noun="keys"):
-        """`the map 'age' has string keys, got int`: a key or member of the wrong kind (only int and string are ever wanted)."""
+    def key_problem(self, want, got, who, noun="keys", node=None):
+        """`the map 'age' has string keys, got int`: a key or member of the wrong kind (only int, int32 and string are ever wanted).
+        A key written out (`3`) is of the declared width; any other int is converted to it by name, as where a value is stored."""
+        if want in T.INTEGERS and got.known and got.rank == 0 and not got.optional and got.kind in T.INTEGERS:
+            problem = self.narrowing_problem(Type(want), got, node)
+            return f"{who} has {want} {noun}, got {got.kind}: write " + problem.split(": write ", 1)[1] if problem else None
         if got.known and got.rank == 0 and not got.optional and got.kind in ("int", "real", "logical", "string") \
                 and got.kind != want:
             return f"{who} has {want} {noun}, got {got.kind}"
@@ -911,11 +918,11 @@ class Checker:
             return self.error(f"'{name}' is a set, which has no entries to index; test a member with has({name}, x)", e, len(name))
         if not e.bracket or len(arg_nodes) != 1 or isinstance(arg_nodes[0], Slice):
             return self.error(f"'{name}' is a map: look up one key with {name}[key]", e, len(name))
-        problem = self.key_problem(t.args[0], args[0], f"the map '{name}'")
+        problem = self.key_problem(t.args[0], args[0], f"the map '{name}'", node=arg_nodes[0])
         if problem:
             self.error(problem, e, len(name))
 
-    def collection_builtin(self, name, args):
+    def collection_builtin(self, name, args, nodes=(None, None)):
         """has, get, keys, values and size given something that is not a map or a set, or a key of the wrong kind."""
         if name not in ("has", "get", "keys", "values", "size") or not args or not self.plain(args[0]):
             return None
@@ -933,8 +940,8 @@ class Checker:
                     f"{'sets' if c.args[1].startswith('set[') else 'arrays'}; loop with do k in keys(m), or read one entry at a time")
         if name in ("has", "get") and len(args) == 2:
             if name == "get":
-                return self.key_problem(c.args[0], args[1], "the map")
-            return self.key_problem(c.args[0], args[1], f"a {c.kind}", "keys" if c.kind == "map" else "members")
+                return self.key_problem(c.args[0], args[1], "the map", node=nodes[1])
+            return self.key_problem(c.args[0], args[1], f"a {c.kind}", "keys" if c.kind == "map" else "members", nodes[1])
         return None
 
     def check_collection_call(self, s, env):
@@ -955,15 +962,15 @@ class Checker:
         first = s.args[0]
         t = self.type_of_node(first)
         entry = isinstance(first, Apply) and self.entry_of(first, env) is not None          # g["a"] of a map g
-        if (isinstance(first, Var) or entry) and self.plain(t):
-            name = first.name
+        name = first.name if isinstance(first, Var) or entry else self.write_name(first) if isinstance(first, FieldAccess) else None
+        if name and self.plain(t):
             wanted = ("set",) if s.name == "add" else ("map", "set")
             if t.kind in self.PLAIN + ("map", "set") and t.kind not in wanted:
                 hint = "; a map gets entries with m[key] = value" if s.name == "add" and t.kind == "map" else ""
                 return self.error(f"{s.name} needs {what}, but '{name}' is a {t.kind}{hint}", s)
             if t.kind in wanted and t.args:
                 problem = self.key_problem(t.args[0], self.type_of_node(s.args[1]), f"the {t.kind} '{name}'",
-                                           "keys" if t.kind == "map" else "members")
+                                           "keys" if t.kind == "map" else "members", s.args[1])
                 if problem:
                     self.error(problem, s)
 
@@ -985,12 +992,21 @@ class Checker:
                 return None
             noun = "keys" if target.kind == "map" else "members"
             for i, k in enumerate(node.keys):
-                problem = self.key_problem(target.args[0], self.type_of_node(k), f"the {target.kind} literal", noun)
+                problem = self.key_problem(target.args[0], self.type_of_node(k), f"the {target.kind} literal", noun, k)
                 if problem:
                     return problem
-                if target.kind == "map" and target.args[1] in self.PLAIN:
+                if target.kind == "map" and target.args[1] in SET_VALUES and isinstance(node.values[i], CollLit):
+                    inner = self.collection_problem(Type("set", 0, False, "", (target.args[1][4:-1],)), node.values[i],
+                                                    self.type_of_node(node.values[i]))
+                    if inner:
+                        return f"a value of the map literal: {inner}"
+                if target.kind == "map" and target.args[1] in (*TAKES_SCALAR, *ARRAY_VALUES):
                     v = self.type_of_node(node.values[i])
-                    inner = self.assign_problem(Type(target.args[1]), v) if self.plain(v) else None
+                    if target.args[1] in ARRAY_VALUES:
+                        wt = ARRAY_VALUES[target.args[1]]
+                        inner = self.narrowing_problem(wt, v, node.values[i]) if v.rank == wt.rank else None
+                    else:
+                        inner = self.assign_problem(Type(target.args[1]), v, node.values[i]) if self.plain(v) else None
                     if inner:
                         return f"a value of the map literal: {inner}"
             return None
@@ -1014,6 +1030,8 @@ class Checker:
         """What stops `value_node` being stored as an entry of the map of type `mt`."""
         vt = self.type_of_node(value_node)
         want = mt.args[1]
+        if want in SET_VALUES and isinstance(value_node, CollLit):
+            return self.collection_problem(Type("set", 0, False, "", (want[4:-1],)), value_node, vt)
         if want in self.PLAIN:
             if self.plain(vt) and (vt.kind in self.PLAIN or vt.kind == "null"):
                 return self.assign_problem(Type(want), vt, value_node)
@@ -1093,7 +1111,7 @@ class Checker:
             problem = self.argument_problem(name, arg_nodes, args)
         if problem is None:
             problem = self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
-                or self.collection_builtin(name, args)
+                or self.collection_builtin(name, args, arg_nodes)
         if problem:
             self.error(problem, e, len(name))
 
@@ -1322,7 +1340,13 @@ class Checker:
             self.error(f"'{name}' is a set, which has no entries to index; test a member with has({name}, x)", e)
             return UNKNOWN
         if e.args is not None and e.bracket:
-            if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("set[string]", "set[int]", *ARRAY_VALUES):
+            if ft.kind == "map" and ft.rank == 0 and len(ft.args) == 2 and len(arg_nodes) == 1 and not isinstance(arg_nodes[0], Slice):
+                self.map_fields[id(e)] = ft
+                problem = self.key_problem(ft.args[0], self.type_of_node(arg_nodes[0]),
+                                           f"the map '{self.write_name(e) or e.field}'", node=arg_nodes[0])
+                if problem:
+                    self.error(problem, e)
+            if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in (*SET_VALUES, *ARRAY_VALUES):
                 v = ft.args[1]                                  # a set or array that lives in the map
                 return Type("set", 0, False, "", (v[4:-1],)) if v.startswith("set[") else ARRAY_VALUES[v]
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in TAKES_SCALAR:
@@ -1358,9 +1382,10 @@ class Checker:
         by_name = {f.name: f for f in rdef.fields}
         given = set()
         def value_problem(field, node):
-            if isinstance(field.type, (MapType, SetType)):
-                return None
             label = f"field '{field.name}' of {rdef.name}"
+            if isinstance(field.type, (MapType, SetType)):
+                problem = self.collection_problem(self.decl_type(field, scope), node, self.type_of_node(node))
+                return f"{label}: {problem}" if problem else None
             ft, vt = self.decl_type(field, scope), self.type_of_node(node)
             if isinstance(field.dims, list) and field.dims:
                 if self.plain(vt) and (vt.kind in T.SCALAR_KINDS or vt.kind in ("record", "interface")) \

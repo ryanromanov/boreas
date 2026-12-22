@@ -318,14 +318,14 @@ def adapt_literal(typ, v, what):
             raise LangError(f"{what}: expected a {typ}, got a set literal; a map is written {{key: value}}")
         out = MapValue(typ.key, typ.value)
         for k, x in v.data.items():
-            check_key(typ.key, k, f"{what}: the map literal")
+            k = check_key(typ.key, k, f"{what}: the map literal")
             out.data[k] = store_value(typ.value, x, f"{what}: a value of the map literal")
         return out
     if isinstance(v, MapValue) and v.data:
         raise LangError(f"{what}: expected a {typ}, got a map literal; a set is written {{a, b}}")
     out = SetValue(typ.elem)
     for k in v.data:
-        check_key(typ.elem, k, f"{what}: the set literal", "members")
+        k = check_key(typ.elem, k, f"{what}: the set literal", "members")
         out.data[k] = None
     return out
 
@@ -408,11 +408,12 @@ def article_for(typ):
 
 
 def check_key(kind, key, who, noun="keys"):
-    """A key or member of the right type (integer or string); a bool is not an integer."""
+    """A key or member of the right type (integer or string); a bool is not an integer. A whole number becomes one of the
+    declared width, if it fits."""
     ok = isinstance(key, str) if kind == "string" else isinstance(key, int) and not isinstance(key, bool)
     if not ok:
         raise LangError(f"{who} has {kind} {noun}, got {type_of(key)}")
-    return key
+    return key if kind == "string" or type(key) is INT_CLASS[kind] else make_int(kind, key, who)
 
 
 class Array:
@@ -480,7 +481,7 @@ def _has(c, k):
 def _get(m, k):
     """The value for key `k`, or null when there is none: `get(age, "bob") ?? 0`."""
     _need_collection("get", m, "map")
-    check_key(m.keytype, k, "the map")
+    k = check_key(m.keytype, k, "the map")
     return m.data[k] if k in m.data else NULL
 
 

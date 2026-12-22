@@ -1060,11 +1060,11 @@ class Parser:
             self.error(f"{what} must be a single value: arrays, optional values and other collections "
                        f"are not supported here")
         if t.kind != "ident" or t.text not in TYPES or t.text == "file":
-            self.error(f"{what} must be a type name" + (" (int or string)" if keys else ""))
+            self.error(f"{what} must be a type name" + (" (int, int32 or string)" if keys else ""))
         name = SPELLINGS.get(t.text, t.text)
         self.next()
         if keys and name not in ("int", "int32", "string"):
-            self.error(f"{what} must be int or string, not {name}")
+            self.error(f"{what} must be int, int32 or string, not {name}")
         if keys and self.at("[", "?"):
             self.error(f"{what} must be a single value: arrays, optional values and other collections "
                        f"are not supported here")

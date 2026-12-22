@@ -188,8 +188,8 @@ class ParseTests(unittest.TestCase):
                      "optional map is not supported")
 
     def test_keys_must_be_integer_or_string(self):
-        self.refused("program t\n  map[real, int] :: m\nend program\n", "must be int or string, not real")
-        self.refused("program t\n  set[logical] :: m\nend program\n", "must be int or string, not logical")
+        self.refused("program t\n  map[real, int] :: m\nend program\n", "must be int, int32 or string, not real")
+        self.refused("program t\n  set[logical] :: m\nend program\n", "must be int, int32 or string, not logical")
 
     def test_no_const_allocatable_or_arrays(self):
         self.refused("program t\n  const map[string, int] :: m\nend program\n", "constant 'm' needs a value")
