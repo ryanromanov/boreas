@@ -2648,6 +2648,7 @@ class Compiler:
                 st = Type(st.kind, 0, False, "", tuple(kinds_))
             if st.kind == "map" and st.args[1] in NESTED:
                 nested = self.nested_type(st.args[1])
+                self.check_literal_loop(s)
             self.types[id(src)] = st
             self.check_coll_value(src, st, s)
             kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
@@ -2674,6 +2675,19 @@ class Compiler:
         if want not in WHOLE or kind not in WHOLE:
             return want
         return kind if all(WHOLE.index(self.types[id(x)].kind) <= WHOLE.index(kind) or self.literal_fits(x, kind) for x in nodes) else want
+
+    def check_literal_loop(self, s):
+        """A loop over a literal with arrays in it (`do k, u in {"a": v}`) walks copies. The interpreter's walks `v` itself, so it
+        sees `v` change on the way: only new arrays, and local ones that nothing in the loop names, are taken."""
+        named = set(s.vars)
+        for n in walk(s.body):
+            for x in vars(n).values():
+                named.update(y for y in (x if isinstance(x, (list, tuple)) else [x]) if isinstance(y, str))
+        for x in s.source.values:
+            if isinstance(x, (ArrayLit, MatrixLit, Unary, Binary)) and getattr(x, "op", None) != "??":
+                continue                                    # (worked out here: nothing else can reach it)
+            if not (isinstance(x, (Var, Apply)) and x.name in self.locals_of_body and x.name not in named):
+                self.refuse("a do ... in loop over a literal holding an array that the loop may change", s)
 
     def check_nested_loop(self, s):
         """A loop over a map whose values are sets or arrays walks a copy of them. The interpreter's loop walks the very sets and
@@ -3497,6 +3511,8 @@ class Compiler:
             if what.startswith("line "):          # the interpreter's own message already starts with the line
                 what = ""
             return f"rt_narrow{INT_BITS[to]}((int64_t){atom}, {line}, {c_string(what)})"
+        if (kind, to) == ("real", "real32"):
+            return f"rt_r32({atom}, {line})"
         return self.cast(atom, kind, to)
 
     # -- values ---------------------------------------------------------------------------------------------------------

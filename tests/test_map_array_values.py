@@ -1,9 +1,9 @@
 """Maps whose values are arrays of any kind of number, logicals or text: each program is run compiled and by the interpreter,
 and the two must agree."""
-import os, re, sys, unittest
+import os, re, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import same_as_interpreter
+from test_compile import boreas, same_as_interpreter
 
 KINDS = {"int8": ("5", "-7"), "int16": ("5", "-7"), "int32": ("5", "-7"), "int": ("5", "-7"), "real32": ("0.1", "-2.5"),
          "real": ("0.1", "-2.5"), "complex": ("cmplx(1.0, 2.0)", "cmplx(0.5, 0.0)"), "logical": ("true", "false"),
@@ -59,6 +59,7 @@ program t
 MATRIX = """program t
   map[int, V[,]] :: q
   V[2, 2] :: z = L1
+  V[2, 2] :: y = L2
   int :: j
   q[1] = z
   q[1][2, 1] = L2
@@ -70,7 +71,7 @@ MATRIX = """program t
   do j, z in q
     println(j, z)
   end do
-  do j, z in {7: z}
+  do j, z in {7: y}
     println(j, z)
   end do
 end program
@@ -134,7 +135,7 @@ class ArrayValues(unittest.TestCase):
 
     def test_loops(self):
         self.every('call remove(@g, "b"); do k, v in g; println(k, v); v[1] = L2; end do; println(g)',
-                   'do k, v in {"a": v, "b": v}; println(k, v); end do', 'println({"a": v}, size({"a": v}))',
+                   'al = v; do k, v in {"a": al, "b": al}; println(k, v); end do', 'println({"a": v}, size({"a": v}))',
                    'do j = 1, 40; h = g; g[text(j)] = v; end do; println(size(g), size(h), g["40"])')
         self.stops("string", "loop variable 'v' takes the value of the map, but array shape mismatch: (3) vs (2)",
                    'do k, v in g; println(k, v); end do')
@@ -185,6 +186,46 @@ class ArrayValues(unittest.TestCase):
     def test_small_loop_variables_over_a_literal(self):
         self.assertEqual(self.runs("int", 'do i4, i1 in {1: 2, 3: 4}; println(i4, i1); end do', 'do i1 in {1, 2}; println(i1); end do',
                                    'i1 = 3; do i4 in {i1, 2}; println(i4); end do', 'do i4, n in {1: 2}; println(i4, n); end do').returncode, 0)
+
+    def test_a_loop_over_a_literal_that_shares_an_array(self):
+        """The interpreter's loop sees `v` change on the way; the compiled one walks copies, so it is refused."""
+        loop = 'do k, v in {"a": v, "b": v}; println(k, v); end do'
+        for body in (loop, 'al = v; do k, v in {"a": al, "b": al}; al[1] = L2; println(k, v); end do',
+                     'al = v; do k, v in {"a": al, "b": al}; call arr(@al); println(k, v); end do'):
+            with self.subTest(body), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "p.bor")
+                with open(path, "w") as f:
+                    f.write(program("int8", body))
+                self.assertIn("a literal holding an array that the loop may change", boreas("build", path, "-o", path + ".x").stderr)
+
+    def test_module_variables_declarations_and_out_parameters(self):
+        source = """module bank
+  public map[int, V[]] :: seen
+end module
+subroutine fresh(out map[string, V[]] :: m)
+  @m["o"] = [L1, L2]
+end subroutine
+program t
+  use bank: seen
+  V[3] :: v = [L1, L2, L1]
+  map[string, V[]] :: g = {"a": v, "b": [L1]}
+  @seen[4] = v
+  @seen[4][1] = L2
+  println(g, seen, seen[4], v)
+  call fresh(@g)
+  println(g)
+end program
+"""
+        for kind in KINDS:
+            with self.subTest(kind):
+                self.assertEqual(same_as_interpreter(self, fill(source, kind)).returncode, 0)
+
+    def test_the_line_of_a_result_that_does_not_fit(self):
+        for typ, value in (("real32[]", "[0.1, 1e300]"), ("real32", "1e300"), ("int8[]", "[1, 300]"), ("int8", "300")):
+            with self.subTest(typ):
+                r = same_as_interpreter(self, f"function f() -> map[string, {typ}]\n  return {{\"r\": {value}}}\nend function\n"
+                                              "program t\n  println(\"start\")\n  println(f())\nend program\n")
+                self.assertIn("line 6", r.stderr)
 
 
 if __name__ == "__main__":
