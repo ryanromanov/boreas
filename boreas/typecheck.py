@@ -1918,6 +1918,14 @@ class Checker:
             scope = self.interp.scopes.get(id(f), self.scope)
             self.check_passed([(typ, intent, f"argument '{pname}'") for typ, pname, intent in f.params[1:]], args, scope, node)
 
+    def element_problem(self, ptype, atype, a):
+        """An array given to a parameter that is a single value: the function runs once per element, each converted by name
+        (`g(int8(v))`) as a single one is."""
+        if atype.rank <= 0:
+            return None
+        target = Type(ptype.kind, atype.rank)
+        return self.narrowing_problem(target, atype, a) or self.division_problem(target, atype, a)
+
     def check_procedure_values(self, name, args, node):
         """A call of the procedure parameter `name`."""
         params = getattr(self.procs.get(name), "params", ())
@@ -1936,7 +1944,7 @@ class Checker:
             elif not (ptype.known and atype.known):
                 continue
             elif ptype.rank == 0 and atype.rank != 0:
-                continue                                   # a function of single values runs once per element
+                problem = self.element_problem(ptype, atype, a)
             else:
                 problem = self.assign_problem(ptype, atype, a)
             if problem:
@@ -2007,7 +2015,9 @@ class Checker:
                         shown = pname
                     self.error(f"argument '{pname}' is {ptype.unwrapped()} but '{shown}' is {atype}", node)
             elif ptype.rank == 0 and atype.rank > 0:
-                continue                                   # a function of single values runs once per element
+                problem = self.element_problem(ptype, atype, a)
+                if problem:
+                    self.error(f"argument '{pname}': {problem}", node)
             else:
                 problem = self.assign_problem(ptype, atype, a) or self.conform_problem(ptype, atype)
                 if problem:

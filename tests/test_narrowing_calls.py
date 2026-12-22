@@ -53,7 +53,7 @@ program t
   call through(g, gm, gs)
 end program
 """
-VARS = "int :: n = 5\n  int8 :: i = 4\n  real :: x = 0.5\n  int? :: o = 6"
+VARS = "int :: n = 5\n  int8 :: i = 4\n  real :: x = 0.5\n  int? :: o = 6\n  int[2] :: v = 5\n  int8[2] :: vi = 7\n  real[2] :: w = 0.5"
 
 
 def program(main="", inside=""):
@@ -83,6 +83,14 @@ class NarrowingCalls(unittest.TestCase):
         self.refused(convert % "h", inside="println(h(n))")
         self.refused(convert % "hs", inside="call hs(n)")
         self.refused("argument 1 of 'hm': the map literal has int8 keys, got int: write int8(n)", inside="println(hm({n: 1}))")
+
+    def test_a_function_run_once_per_element(self):
+        for call in ("g(v)", "a.f(v)", "b.f(v)"):
+            with self.subTest(call):
+                self.refused("argument 'k': cannot assign int to int8 without a conversion: write int8(v)", main=f"println({call})")
+        self.refused("write real32(w)", main="println(a.r(w))")
+        same_as_interpreter(self, program(main="""println(g(int8(v)), g(vi), g(int8(3)))
+  println(sum(g(vi)))"""))
 
     def test_what_needs_no_conversion(self):
         same_as_interpreter(self, program(
