@@ -2476,7 +2476,7 @@ static rt_str rt_general(double x, int64_t digits, int64_t width, bool fortran, 
 
 /* ---- maps and sets: a hash table that remembers the order the keys were added in ----
    A key is a whole number (kind 0) or text (kind 1); a map's value is a whole number of any width (0), real (1), text (2),
-   logical (3), real32 (7, held as a double) or complex number (8), or a heap object (4 to 6, see rt_on_heap),
+   logical (3), real32 (7, held as a double) or complex number (8), or a heap object (4 to 6 and 9 to 15, see rt_on_heap),
    and a set has no value (-1). The entries sit in the order they were added; a removed one leaves a gap until the table is
    compacted, so the order never changes, and a key added again after being removed goes to the end (as in a Python dict). */
 typedef union { int64_t i; double d; bool b; rt_str s; void *p; rt_cx z; } rt_cell;
@@ -2508,8 +2508,9 @@ static inline rt_cell rt_cell_copy(bool text, rt_cell c) {
     if (text) c.s = rt_str_new(rt_cs(c.s), c.s.n, 0);
     return c;
 }
-/* a map's value can be a set (kind 4), or an array of whole numbers (5) or reals (6): a heap object the cell points to, owned by the map */
-static inline bool rt_on_heap(int vk) { return vk >= 4 && vk <= 6; }
+/* a map's value can be a set (kind 4) or an array (one kind for each kind of element): a heap object the cell points to, owned by the map */
+#define RT_NESTED_ARRAYS(X) X(5, int) X(6, real) X(9, int32) X(10, int8) X(11, int16) X(12, real32) X(13, logical) X(14, complex) X(15, string)
+static inline bool rt_on_heap(int vk) { return (vk >= 4 && vk <= 6) || (vk >= 9 && vk <= 15); }
 static void *rt_nested_copy(int vk, const void *src, int line);
 static void rt_nested_free(int vk, void *p);
 static inline rt_cell rt_val_copy(int vk, rt_cell c, int line) {
@@ -2617,6 +2618,50 @@ static void rt_map_set(rt_map *dst, const rt_map *src, int line) {    /* dst = s
     rt_map_free(dst);
     *dst = c;
 }
+static bool rt_nested_shape(const int64_t *x, int xr, const int64_t *y, int yr) {
+    if (xr != yr) return false;
+    for (int d = 0; d < xr; d++) if (x[d] != y[d]) return false;
+    return true;
+}
+/* an array that lives in a map: copied into a variable, copied for the map to own, compared (element by element, so a NaN is
+   never equal), and given to the loop variable of `do key, value in m` (whose shape must be the value's, each time) */
+#define RT_DEFINE_NESTED(NAME, SET, SAME)                                                                          \
+    static void rt_nested_into_##NAME(rt_##NAME##_arr *d, const rt_##NAME##_arr *a, int line) {                    \
+        rt_like_##NAME(d, a->shape, a->rank, line);                                                                \
+        for (int64_t k = 0; k < a->n; k++) SET(d->data[k], a->data[k]);                                            \
+    }                                                                                                              \
+    static void *rt_nested_copy_##NAME(const rt_##NAME##_arr *a, int line) {                                       \
+        rt_##NAME##_arr *d = (rt_##NAME##_arr *)calloc(1, sizeof *d);                                              \
+        if (!d) rt_fail(line, "out of memory");                                                                    \
+        rt_nested_into_##NAME(d, a, line);                                                                         \
+        return d;                                                                                                  \
+    }                                                                                                              \
+    static bool rt_nested_same_##NAME(const rt_##NAME##_arr *x, const rt_##NAME##_arr *y) {                        \
+        if (!rt_nested_shape(x->shape, x->rank, y->shape, y->rank)) return false;                                    \
+        for (int64_t k = 0; k < x->n; k++) if (!SAME(x->data[k], y->data[k])) return false;                        \
+        return true;                                                                                               \
+    }                                                                                                              \
+    static void rt_loop_##NAME##_value(rt_##NAME##_arr *dst, const rt_##NAME##_arr *v, const char *name, int line) { \
+        if (!rt_nested_shape(dst->shape, dst->rank, v->shape, v->rank)) {                                            \
+            char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);       \
+            rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y); \
+        }                                                                                                          \
+        for (int64_t k = 0; k < v->n; k++) SET(dst->data[k], v->data[k]);                                          \
+    }
+#define RT_SET_PLAIN(D, S) (D) = (S)
+#define RT_SET_TEXT(D, S) rt_str_set(&(D), (S), line)
+#define RT_SAME_PLAIN(A, B) ((A) == (B))
+#define RT_SAME_CX(A, B) ((A).re == (B).re && (A).im == (B).im)
+#define RT_SAME_TEXT(A, B) ((A).n == (B).n && ((A).n == 0 || memcmp((A).p, (B).p, (size_t)(A).n) == 0))
+RT_DEFINE_NESTED(int, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(int32, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(int8, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(int16, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(real, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(real32, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(logical, RT_SET_PLAIN, RT_SAME_PLAIN)
+RT_DEFINE_NESTED(complex, RT_SET_PLAIN, RT_SAME_CX)
+RT_DEFINE_NESTED(string, RT_SET_TEXT, RT_SAME_TEXT)
 static bool rt_map_equal(const rt_map *a, const rt_map *b);
 static bool rt_map_equal(const rt_map *a, const rt_map *b) {          /* the same keys with equal values, in any order */
     if (a->size != b->size) return false;
@@ -2629,18 +2674,8 @@ static bool rt_map_equal(const rt_map *a, const rt_map *b) {          /* the sam
         if (a->vk == 3 && a->e[i].val.b != o->val.b) return false;
         if (a->vk == 2 && !rt_key_eq(1, a->e[i].val, o->val)) return false;
         if (a->vk == 4 && !rt_map_equal((const rt_map *)a->e[i].val.p, (const rt_map *)o->val.p)) return false;
-        if (a->vk == 5) {                                               /* arrays of whole numbers: the same shape and elements */
-            const rt_int_arr *x = (const rt_int_arr *)a->e[i].val.p, *y = (const rt_int_arr *)o->val.p;
-            if (x->rank != y->rank) return false;
-            for (int d = 0; d < x->rank; d++) if (x->shape[d] != y->shape[d]) return false;
-            if (x->n && memcmp(x->data, y->data, (size_t)x->n * sizeof(int64_t)) != 0) return false;
-        }
-        if (a->vk == 6) {                                               /* arrays of reals: element by element, so a NaN is never equal */
-            const rt_real_arr *x = (const rt_real_arr *)a->e[i].val.p, *y = (const rt_real_arr *)o->val.p;
-            if (x->rank != y->rank) return false;
-            for (int d = 0; d < x->rank; d++) if (x->shape[d] != y->shape[d]) return false;
-            for (int64_t k = 0; k < x->n; k++) if (!(x->data[k] == y->data[k])) return false;
-        }
+        #define RT_SAME_CASE(VK, NAME) if (a->vk == VK && !rt_nested_same_##NAME((const rt_##NAME##_arr *)a->e[i].val.p, (const rt_##NAME##_arr *)o->val.p)) return false;
+        RT_NESTED_ARRAYS(RT_SAME_CASE)
     }
     return true;
 }
@@ -2648,39 +2683,15 @@ static bool rt_map_equal(const rt_map *a, const rt_map *b) {          /* the sam
 typedef struct { rt_cell *k, *v; int64_t n; int kk, vk; } rt_snap;
 static void *rt_nested_copy(int vk, const void *src, int line) {
     if (vk == 4) { rt_map *d = (rt_map *)calloc(1, sizeof(rt_map)); if (!d) rt_fail(line, "out of memory"); rt_map_copy(d, (const rt_map *)src, line); return d; }
-    if (vk == 5) {
-        const rt_int_arr *a = (const rt_int_arr *)src; rt_int_arr *d = (rt_int_arr *)calloc(1, sizeof(rt_int_arr));
-        if (!d) rt_fail(line, "out of memory");
-        rt_alloc_int(d, a->rank, a->shape[0], a->shape[1], a->shape[2], line);
-        if (a->n) memcpy(d->data, a->data, (size_t)a->n * sizeof(int64_t));
-        return d;
-    }
-    const rt_real_arr *a = (const rt_real_arr *)src; rt_real_arr *d = (rt_real_arr *)calloc(1, sizeof(rt_real_arr));
-    if (!d) rt_fail(line, "out of memory");
-    rt_alloc_real(d, a->rank, a->shape[0], a->shape[1], a->shape[2], line);
-    if (a->n) memcpy(d->data, a->data, (size_t)a->n * sizeof(double));
-    return d;
+    #define RT_COPY_CASE(VK, NAME) if (vk == VK) return rt_nested_copy_##NAME((const rt_##NAME##_arr *)src, line);
+    RT_NESTED_ARRAYS(RT_COPY_CASE)
+    return NULL;
 }
 static void rt_nested_free(int vk, void *p) {
     if (vk == 4) rt_map_free((rt_map *)p);
-    else if (vk == 5) rt_free_int((rt_int_arr *)p);
-    else rt_free_real((rt_real_arr *)p);
+    #define RT_FREE_CASE(VK, NAME) if (vk == VK) rt_free_##NAME((rt_##NAME##_arr *)p);
+    RT_NESTED_ARRAYS(RT_FREE_CASE)
     free(p);
-}
-/* the loop variable of `do key, value in m` where the values are arrays: its shape must be the value's, each time */
-static void rt_loop_int_value(rt_int_arr *dst, const rt_int_arr *v, const char *name, int line) {
-    if (dst->rank != v->rank || dst->shape[0] != v->shape[0] || (v->rank > 1 && dst->shape[1] != v->shape[1]) || (v->rank > 2 && dst->shape[2] != v->shape[2])) {
-        char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);
-        rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y);
-    }
-    if (v->n) memcpy(dst->data, v->data, (size_t)v->n * sizeof *v->data);
-}
-static void rt_loop_real_value(rt_real_arr *dst, const rt_real_arr *v, const char *name, int line) {
-    if (dst->rank != v->rank || dst->shape[0] != v->shape[0] || (v->rank > 1 && dst->shape[1] != v->shape[1]) || (v->rank > 2 && dst->shape[2] != v->shape[2])) {
-        char x[96], y[96]; rt_shape_text(x, dst->shape, dst->rank); rt_shape_text(y, v->shape, v->rank);
-        rt_fail(line, "loop variable '%s' takes the value of the map, but array shape mismatch: %s vs %s", name, x, y);
-    }
-    if (v->n) memcpy(dst->data, v->data, (size_t)v->n * sizeof *v->data);
 }
 static void rt_free_snap(rt_snap *s) {
     for (int64_t i = 0; i < s->n; i++) {
@@ -2706,8 +2717,8 @@ static void rt_snap_take(rt_snap *s, const rt_map *m, int line) {
 static void rt_write_collection(rt_map m);
 static void rt_write_cell(int kind, rt_cell c, bool key) {
     if (!key && kind == 4) { rt_write_collection(*(rt_map *)c.p); return; }
-    if (!key && kind == 5) { rt_write_int_arr((const rt_int_arr *)c.p); return; }
-    if (!key && kind == 6) { rt_write_real_arr((const rt_real_arr *)c.p); return; }
+    #define RT_WRITE_CASE(VK, NAME) if (!key && kind == VK) { rt_write_##NAME##_arr((const rt_##NAME##_arr *)c.p); return; }
+    RT_NESTED_ARRAYS(RT_WRITE_CASE)
     if (key) { if (kind == 0) rt_write_int(c.i); else rt_write_string(c.s); return; }
     if (kind == 7) { rt_write_real32((float)c.d); return; }
     if (kind == 8) { rt_write_complex(c.z); return; }
