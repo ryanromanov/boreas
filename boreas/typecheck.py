@@ -1325,7 +1325,7 @@ class Checker:
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("set[string]", "set[int]", *ARRAY_VALUES):
                 v = ft.args[1]                                  # a set or array that lives in the map
                 return Type("set", 0, False, "", (v[4:-1],)) if v.startswith("set[") else ARRAY_VALUES[v]
-            if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in ("int", "real", "logical", "string"):
+            if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in TAKES_SCALAR:
                 return Type(ft.args[1])                         # a value of a map that is a field
             return self.index_type(ft, arg_nodes)
         return ft
