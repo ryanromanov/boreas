@@ -70,7 +70,9 @@ KEYKINDS = {**{k: 0 for k in WHOLE}, "string": 1}             # the keys a compi
 VALKINDS = {**dict.fromkeys(WHOLE, 0), "real": 1, "string": 2, "logical": 3, "real32": 7, "complex": 8}  # the values a compiled map can have
 CELLS = {**dict.fromkeys(WHOLE, ("i", "rt_ki")), "real": ("d", "rt_vd"), "real32": ("d", "rt_vd"), "string": ("s", "rt_ks"),
          "logical": ("b", "rt_vb"), "complex": ("z", "rt_vz")}             # the part of the runtime's cell each kind is kept in, and what makes one
-NESTED = {"set[string]": 4, **{f"set[{k}]": 4 for k in WHOLE}, "int[]": 5, "real[]": 6, "int[,]": 5, "real[,]": 6, "int[,,]": 5, "real[,,]": 6}   # (or a set, or an array of whole numbers or reals: heap objects it owns)
+ARRAY_CELLS = {"int": 5, "real": 6, "int32": 9, "int8": 10, "int16": 11, "real32": 12, "logical": 13, "complex": 14}     # (arrays, by their elements)
+NESTED = {"set[string]": 4, **{f"set[{k}]": 4 for k in WHOLE},                    # a value can be a set or an array: a heap object the map owns
+          **{f"{k}[{',' * (r - 1)}]": n for k, n in ARRAY_CELLS.items() for r in (1, 2, 3)}, "string[]": 15}
 VALKINDS.update(NESTED)
 CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
@@ -1620,9 +1622,9 @@ class Compiler:
             if isinstance(root.chain[0], Slice):                 # a section of the entry: an array, or one value for each element
                 et = self.nested_type(self.entry_map(root, True).args[1])
                 vt = self.types.get(id(s.value))
-                if vt is None or vt.optional or vt.rank not in (0, 1) or vt.kind not in KINDS \
-                        or (vt.kind == "logical") != (et.kind == "logical") or not self.kind_ok(vt):
-                    self.refuse("a value that is not numbers or logicals stored in part of a map's array", s)
+                if vt is None or vt.optional or vt.rank not in (0, 1) or not self.kind_ok(vt) or not (
+                        vt.kind == et.kind or (vt.kind in NUMERIC and et.kind in (*NUMERIC, "complex"))):
+                    self.refuse("a value that is not what the map holds stored in part of a map's array", s)
                 return
             self.fits(s.value, self.nested_type(self.entry_map(root, True).args[1]).kind, "the array element", s)
             return
@@ -2161,20 +2163,25 @@ class Compiler:
                     and not self.places_of_one_variable(args, root, f.params) and not self.sections_of_one_variable(args, root, f.params):
                 self.refuse(f"'{root}' passed as {intent} and as another argument of the same call", s)
 
+    @staticmethod
+    def holds_lists(vt):
+        """Are the values of the map `vt` one-dimensional arrays?"""
+        return vt.args[1] in NESTED and vt.args[1].endswith("[]")
+
     def entry_arg(self, a):
         """For an argument that is an entry of a map (`m[k]`, `r.m[k]`) or an element of an array that is one (`m[k][i]`): the map's
-        Type and what it is: "value" (a whole number, real, logical or text), "array" (`int[]`, `real[]`), "element" or "section"
+        Type and what it is: "value" (a whole number, real, logical or text), "array", "element" or "section"
         (`m[k][lo:hi]`); else None."""
         if isinstance(a, Apply) and a.bracket and a.name in self.vtypes and self.vtypes[a.name].kind == "map" \
                 and len(a.args) == 1 and not isinstance(a.args[0], (Slice, NamedArg)):
             vt = self.vtypes[a.name]
             if a.chain is not None:
-                if len(a.chain) != 1 or isinstance(a.chain[0], NamedArg) or vt.args[1] not in ("int[]", "real[]"):
+                if len(a.chain) != 1 or isinstance(a.chain[0], NamedArg) or not self.holds_lists(vt):
                     return None
                 return (vt, "section") if isinstance(a.chain[0], Slice) else (vt, "element")
         elif isinstance(a, FieldAccess) and a.chain:                     # r.m[k][i]
             vt = self.entry_map(a, True)
-            if vt is None or len(a.chain) != 1 or isinstance(a.chain[0], (NamedArg, Slice)) or vt.args[1] not in ("int[]", "real[]"):
+            if vt is None or len(a.chain) != 1 or isinstance(a.chain[0], (NamedArg, Slice)) or not self.holds_lists(vt):
                 return None
             return vt, "element"
         elif isinstance(a, FieldAccess) and not a.chain:
@@ -2188,7 +2195,7 @@ class Compiler:
             return vt, "value"
         if want.startswith("set["):
             return vt, "set"
-        return (vt, "array") if want in ("int[]", "real[]") else None
+        return (vt, "array") if want in NESTED else None
 
     def check_entry_arg(self, a, typ, intent, s):
         """An entry of a map passed as out or inout: it is copied in and written back afterwards (the interpreter's way), so it must
@@ -2206,8 +2213,8 @@ class Compiler:
                 self.refuse(f"an entry of a map passed as {intent} to a parameter of another type", s)
             self.key_ok(vt, a.args[0], s, self.named(vt, a))
             return
-        base = want[:-2] if how != "value" else want
-        if pt is None or pt.kind != base or pt.rank != (1 if how in ("array", "section") else 0) or pt.optional:
+        nt = Type(want) if how == "value" else self.nested_type(want)
+        if pt is None or pt.kind != nt.kind or pt.rank != (nt.rank if how in ("array", "section") else 0) or pt.optional:
             self.refuse(f"an entry of a map passed as {intent} to a parameter of another type", s)
         self.key_ok(vt, a.args[0], s, self.named(vt, a))
         if how == "element":
@@ -2478,8 +2485,7 @@ class Compiler:
             nt = self.nested_type(want)
             if nt.kind == "set":
                 self.check_coll_value(node, nt, where, named)
-            elif vt is None or vt.rank != nt.rank or vt.optional or not (
-                    vt.kind == nt.kind or (nt.kind == "real" and vt.kind in WHOLE)):
+            elif vt is None or vt.rank != nt.rank or vt.optional or not self.array_goes_in(vt, nt, node, named):
                 self.refuse(f"a value that is not what the map holds ({want})", where)
             return
         ok = vt is not None and vt.rank == 0 and (
@@ -2489,6 +2495,14 @@ class Compiler:
             self.may_be_null(node, f"cannot assign null to {want} (declare it '{want}?' to allow null)")
         if not ok:
             self.refuse(f"a value that is not what the map holds ({want})", where)
+
+    def array_goes_in(self, vt, nt, node, named):
+        """An array of type `vt` can be stored as an `nt`: `named`, as for a single value, when a number that does not fit can be reported."""
+        if nt.kind in WHOLE and vt.kind in WHOLE:
+            items = [node] if not isinstance(node, (ArrayLit, MatrixLit)) else \
+                node.items if isinstance(node, ArrayLit) else [x for row in node.rows for x in row]
+            return bool(named) or WHOLE.index(vt.kind) <= WHOLE.index(nt.kind) or all(self.literal_fits(x, nt.kind) for x in items)
+        return vt.kind == nt.kind or (nt.kind in ("real", "real32") and vt.kind in NUMERIC) or (nt.kind == "complex" and vt.kind in NUMERIC)
 
     def check_coll_value(self, e, target, where, named=False):
         """`e` stored in, compared with or passed as a collection of type `target`: a variable of exactly that type, or a literal."""
@@ -2628,8 +2642,13 @@ class Compiler:
             kinds_ = [ct.args[0]] + ([ct.args[1]] if ct.kind == "map" else [])
         elif isinstance(src, CollLit) and self.lit_coll_type(src, True) is not None:   # do k in {"u", "v"}: the literal is built first
             st = self.lit_coll_type(src, True)
-            if st.kind == "map" and st.args[1] in WHOLE and len(s.vars) == 2 and getattr(self.vtypes.get(s.vars[1]), "kind", None) == "int":
-                st = Type("map", 0, False, "", (st.args[0], "int"))       # (the variable is an int: the values widen)
+            if len(s.vars) == len(st.args):                  # built with the kinds of the loop variables, where every key and value goes in
+                kinds_ = [self.loop_kind(want, getattr(self.vtypes.get(v), "kind", None), nodes)
+                          for want, v, nodes in zip(st.args, s.vars, (src.keys, src.values))]
+                st = Type(st.kind, 0, False, "", tuple(kinds_))
+            if st.kind == "map" and st.args[1] in NESTED:
+                nested = self.nested_type(st.args[1])
+                self.check_literal_loop(s)
             self.types[id(src)] = st
             self.check_coll_value(src, st, s)
             kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
@@ -2649,6 +2668,26 @@ class Compiler:
                     self.refuse(f"the loop variable '{name}', which is not declared as a set or a fixed-size array the values fit", s)
             elif not (plain and vt.rank == 0 and vt.kind == want):
                 self.refuse(f"the loop variable '{name}', which is not declared as a plain {want}", s)
+
+    def loop_kind(self, want, kind, nodes):
+        """The kind the whole numbers `nodes` of a literal walked by a loop are kept in: the loop variable's (`kind`), when each
+        is no wider or is written out and fits; else `want`."""
+        if want not in WHOLE or kind not in WHOLE:
+            return want
+        return kind if all(WHOLE.index(self.types[id(x)].kind) <= WHOLE.index(kind) or self.literal_fits(x, kind) for x in nodes) else want
+
+    def check_literal_loop(self, s):
+        """A loop over a literal with arrays in it (`do k, u in {"a": v}`) walks copies. The interpreter's walks `v` itself, so it
+        sees `v` change on the way: only new arrays, and local ones that nothing in the loop names, are taken."""
+        named = set(s.vars)
+        for n in walk(s.body):
+            for x in vars(n).values():
+                named.update(y for y in (x if isinstance(x, (list, tuple)) else [x]) if isinstance(y, str))
+        for x in s.source.values:
+            if isinstance(x, (ArrayLit, MatrixLit, Unary, Binary)) and getattr(x, "op", None) != "??":
+                continue                                    # (worked out here: nothing else can reach it)
+            if not (isinstance(x, (Var, Apply)) and x.name in self.locals_of_body and x.name not in named):
+                self.refuse("a do ... in loop over a literal holding an array that the loop may change", s)
 
     def check_nested_loop(self, s):
         """A loop over a map whose values are sets or arrays walks a copy of them. The interpreter's loop walks the very sets and
@@ -2692,9 +2731,11 @@ class Compiler:
         vals = set()
         for x in e.values:
             t = self.types.get(id(x))
-            if t is None or t.rank != 0 or t.optional or t.kind not in CELLS:
+            if t is None or t.optional or t.kind not in CELLS or t.rank < 0:
                 return None
-            vals.add(t.kind)
+            vals.add(t.kind if t.rank == 0 else f"{t.kind}[{',' * (t.rank - 1)}]")
+        if any(v in NESTED for v in vals) and len(vals) > 1:        # (arrays of several kinds or ranks: each would show as written)
+            return None
         val = vals.pop() if len(vals) == 1 else "int" if vals <= set(WHOLE) else "real" if vals <= set(NUMERIC) and not strict else None
         return None if val is None else parse(MapType(keys.pop(), val))
 
@@ -3470,6 +3511,8 @@ class Compiler:
             if what.startswith("line "):          # the interpreter's own message already starts with the line
                 what = ""
             return f"rt_narrow{INT_BITS[to]}((int64_t){atom}, {line}, {c_string(what)})"
+        if (kind, to) == ("real", "real32"):
+            return f"rt_r32({atom}, {line})"
         return self.cast(atom, kind, to)
 
     # -- values ---------------------------------------------------------------------------------------------------------
@@ -3788,8 +3831,7 @@ class Compiler:
             copy = lambda src: f"rt_map_copy(&{res}, (const rt_map *)({src}), {line});"
         else:
             res = self.tmp_array(nt.kind, nt.rank)
-            copy = lambda src: (f"{{ const rt_{nt.kind}_arr *s_ = (const rt_{nt.kind}_arr *)({src}); rt_like_{nt.kind}(&{res}, s_->shape, s_->rank, {line}); "
-                                f"if (s_->n) memcpy({res}.data, s_->data, (size_t)s_->n * sizeof *s_->data); }}")
+            copy = lambda src: f"rt_nested_into_{nt.kind}(&{res}, (const rt_{nt.kind}_arr *)({src}), {line});"
         self.emit(f"if ({ent}) {copy(f'{ent}->val.p')}")
         self.emit("else {")
         self.depth += 1
@@ -5879,9 +5921,21 @@ class Compiler:
             if nt.kind == "set":
                 return f"rt_vp(&{self.coll_value(node, nt, what, late, at)})"
             v = self.value(node)
-            if (v.src or v.t.kind) != nt.kind:                 # whole numbers stored in an array of reals: converted first
+            have = v.src or v.t.kind
+            if have != nt.kind:                 # an array of another kind of number: converted first
                 res, k = self.array_like(v, nt.kind), self.loop_var()
-                self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {self.cast(f'{v.atom}.data[{k}]', v.src or v.t.kind, nt.kind)};")
+                each = f"for (int64_t {k} = 0; {k} < {res}.n; {k}++)"
+                item = f"{v.atom}.data[{k}]"
+                narrower = have in WHOLE and nt.kind in WHOLE and WHOLE.index(nt.kind) < WHOLE.index(have)
+                if narrower or (have, nt.kind) == ("real", "real32"):      # (numbers written out: checked once everything is worked out)
+                    self.emit(f"{each} {res}.data[{k}] = ({CSCALAR[nt.kind]}){item};")
+                    check = f"{each} (void){self.narrow(item, have, nt.kind, at or self.line, what)};"
+                    if late is None:
+                        self.emit(check)
+                    else:
+                        late.append(check)
+                else:
+                    self.emit(f"{each} {res}.data[{k}] = {self.cast(item, have, nt.kind)};")
                 return f"rt_vp(&{res})"
             return f"rt_vp(&{v.atom})"
         return self.val_cell(self.value(node), ct, what)

@@ -26,7 +26,7 @@ from .interp import article_for
 TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
 
 
-ARRAY_VALUES = {f"{k}[{',' * (r - 1)}]": Type(k, r) for k in (*T.INTEGERS, "real", "real32") for r in (1, 2, 3)}    # a map's values that are arrays
+ARRAY_VALUES = {f"{k}[{',' * (r - 1)}]": Type(k, r) for k in (*T.NUMBERS, "logical", "string") for r in (1, 2, 3)}    # a map's values that are arrays
 
 SET_VALUES = ("set[string]", *(f"set[{k}]" for k in T.INTEGERS))
 
@@ -1005,7 +1005,8 @@ class Checker:
                     v = self.type_of_node(node.values[i])
                     if target.args[1] in ARRAY_VALUES:
                         wt = ARRAY_VALUES[target.args[1]]
-                        inner = self.narrowing_problem(wt, v, node.values[i]) if v.rank == wt.rank else None
+                        inner = self.entry_problem(target, None, node.values[i]) or \
+                            (self.assign_problem(wt, v, node.values[i]) if v.rank == wt.rank else None)
                     else:
                         inner = self.assign_problem(Type(target.args[1]), v, node.values[i]) if self.plain(v) else None
                     if inner:
@@ -1040,7 +1041,7 @@ class Checker:
         if want in ARRAY_VALUES and vt.known and not vt.optional:
             from .interp import describe_array_type
             wt = ARRAY_VALUES[want]
-            if vt.rank == 0 and vt.kind in self.PLAIN:
+            if vt.rank == 0 and (vt.kind in self.PLAIN or vt.kind == "null"):
                 return f"expected {describe_array_type(want)}, got {'an' if vt.kind[0] in 'aeiou' else 'a'} {vt.kind}"
             if vt.rank > 0 and vt.rank != wt.rank and vt.kind == wt.kind:
                 return f"expected {describe_array_type(want)}, got a {vt.rank}-dimensional {vt.kind} array"
