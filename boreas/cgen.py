@@ -1210,6 +1210,8 @@ class Compiler:
                 if t is None:
                     what = "allocatable " if s.allocatable else ""
                     self.refuse(f"the declaration of '{s.name}' ({what}{s.type})", s)
+                if self.vars_type(s.name, body, f) != t:         # (the checker and the C keep one type a name)
+                    self.refuse(f"two variables called '{s.name}' of different types", s)
                 if isinstance(s.type, str):
                     self.visible(s.type, s)
                 if s.name in self.scope.consts:                  # a module constant or variable of that name is already declared
@@ -1227,9 +1229,13 @@ class Compiler:
                 elif isrec(t) and s.init is not None:
                     self.same_record(s.init, s.type, s, t.rank)
                 elif s.init is not None and self.is_optional_value(s.init):
-                    if t.rank > 0:
+                    it = self.types[id(s.init)]
+                    if t.rank > 0 and it.optional and it.rank == 0 and it.kind in self.FITS.get(t.kind, ()):   # it must hold a value
+                        self.may_be_null(s.init, f"cannot assign null to {t.kind} (declare it '{t.kind}?' to allow null)")
+                    elif t.rank > 0:
                         self.refuse("an array given a value that may be absent", s)
-                    self.check_store(s.init, t, s)
+                    else:
+                        self.check_store(s.init, t, s)
             elif kind is Assign:
                 self.check_assign(s, fixed, body, f)
             elif kind is ReturnMany:

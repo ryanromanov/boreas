@@ -121,6 +121,99 @@ program t
   """
 
 
+MORE = {
+    'maps and sets': '''program t
+  K :: a = 3
+  K :: b = 2
+  map[string, int] :: mp
+  map[int, real] :: mq
+  map[string, real[]] :: ma
+  set[int] :: st = {a, b}
+  map[int, int] :: lit = {a: b, 7: 1}
+  mp["x"] = a
+  mq[a] = b
+  println(mp, mq, st, lit, has(st, a), has(mq, b), get(mq, a) ?? 0.0, get(lit, b) ?? 0)
+  call remove(@st, a)
+  call add(@st, b)
+  println(st, size(st))
+  ma["k"] = [1.0, 2.0, 3.0]
+  println(ma["k"][a], ma["k"][b:a])
+  ma["k"][a] = b
+end program
+''',
+    'fields and arguments by address': '''record r
+  K[3] :: z = [1, 2, 3]
+  K :: s = 4
+  real[3] :: x = [1.0, 2.0, 3.0]
+  map[string, real[]] :: m
+end record
+subroutine dbl(inout K :: p)
+  @p = p * 2
+end subroutine
+subroutine setv(out K :: p, K :: q)
+  @p = q + 1
+end subroutine
+subroutine arr(inout K[] :: p)
+  @p = p + 1
+end subroutine
+subroutine fill(out r :: p, K :: n)
+  @p.s = n
+  @p.z = [n, n, 1]
+end subroutine
+program t
+  K :: a = 3
+  K :: b = 2
+  K[3] :: v = [4, 1, 3]
+  r :: p
+  p.m["k"] = [1.0, 2.0, 3.0]
+  println(p.z[a], p.x[b], p.m["k"][a], p.x[b:a])
+  call dbl(@v[1])
+  call dbl(@v[b])
+  call dbl(@p.z[a])
+  call dbl(@p.s)
+  call setv(@v[3], v[1])
+  call arr(@v[1:2])
+  call arr(@p.z)
+  println(v, p)
+  call fill(@p, a)
+  println(p.s, p.z)
+end program
+''',
+    'the same element twice': '''subroutine two(inout K :: p, inout K :: q)
+  @p = q
+end subroutine
+program t
+  K :: i = 1
+  K[3] :: v = [4, 1, 3]
+  call two(@v[1], @v[2])
+  println(v)
+  call two(@v[1], @v[i])
+  println(v)
+end program
+''',
+    'powers and generators': '''program t
+  K :: a = 3
+  K :: b = 2
+  K[4] :: v = [4, 1, 3, 2]
+  real32 :: s = 1.5
+  complex :: z = cmplx(1.0, 2.0)
+  println([(i do i = 1, a)], [(a do i = b, a)], reshape(v, [b, b]))
+  println(s ** a, s ** v, z ** a, z ** v, z * a, a / z, z == a)
+  println(field("p q r", a), isnan(a), isinf(v), 2.0 ** a, v ** 0.5)
+  println(real(a) / 2, real32(v), int32(a), atan2(a, b), hypot(a, b), nint(v), ceiling(a))
+end program
+''',
+    'beside a large int': '''program t
+  K :: a = -3
+  int :: n = 9223372036854775807
+  println(sign(n, a), mod(n, a), modulo(n, a))
+  println(sign(-n - 1, a))
+  println(dim(n, a))
+end program
+''',
+}
+
+
 def of(kind, source):
     top, low = ENDS[kind]
     return source.replace("TOP", top).replace("LOW", low).replace("K", kind)
@@ -141,6 +234,12 @@ class SmallKindTests(unittest.TestCase):
 
     def test_int32_compiles_everywhere(self):
         self.runs(of("int32", EVERYWHERE))
+
+    def test_more_places(self):
+        for name, source in MORE.items():
+            for kind in ("int8", "int16"):
+                with self.subTest(name, kind=kind):
+                    self.runs(of(kind, source), stops=name in ("the same element twice", "beside a large int"))
 
     def stop(self, kind):
         for name, body in STOPS.items():

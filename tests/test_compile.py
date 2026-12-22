@@ -1246,8 +1246,17 @@ class RefusalTests(unittest.TestCase):
                     self.refused(prog(f"  {k}[2] :: a = {a}\n  {k}? :: o = {o}\n  println({expr})"), "an optional operand")
         for body in ['  int? :: o = 3\n  int[2] :: f = o\n  println(f)', '  int? :: o = 3\n  int[2] :: f\n  f = o\n  println(f)',
                      '  string? :: o = "v"\n  string[2] :: f = o\n  println(f)']:
-            with self.subTest(body):                      # (these failed in the C compiler too)
-                self.refused(prog(body), "an array given a value that may be absent")
+            with self.subTest(body):                      # (refused until the tested optional rule: they compile now)
+                self.assertEqual(same_as_interpreter(self, prog(body)).returncode, 0)
+
+    def test_one_name_declared_with_two_types_is_refused(self):
+        """The checker and the C keep one type for a name: compiled, `println(s)` wrote 0 where the interpreter writes null."""
+        for one, two in (("int", "int?"), ("int?", "int"), ("string", "string?"), ("int", "real"), ("int32", "int8"), ("int[2]", "int")):
+            with self.subTest(f"{one} and {two}"):
+                self.refused(prog(f"  if 1 > 2 then\n    {one} :: s\n  else\n    {two} :: s\n    println(s)\n  end if"),
+                             "two variables called 's' of different types")
+        self.assertEqual(same_as_interpreter(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
+                                                        "    println(s)\n  end if")).stdout, "[4, 4]\n")
 
     def test_what_is_not_handled_is_refused_as_a_whole(self):
         self.refused(prog("  allocatable string[,] :: a\n  println(1)"), "the declaration of 'a'")
