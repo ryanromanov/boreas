@@ -1969,7 +1969,7 @@ class Compiler:
                 continue
             if pt is not None and pt.kind in COLLECTIONS:        # a map or set: a variable (or, for `in`, a literal) of the same type
                 if intent == "in":
-                    self.check_coll_value(a, pt, node, True)
+                    self.check_coll_value(a, pt, node, not isinstance(f, ProcFn))
                 elif not self.is_coll_var(a) or at is None or at.kind != pt.kind or at.args != pt.args or self.root_name(a) in self.fixed_names:
                     self.refuse(f"the call of '{f.name}' with an argument that is not a variable of the type the parameter takes", node)
                 else:
@@ -1994,6 +1994,9 @@ class Compiler:
                 continue
             if at is None or pt is None or (at.rank != pt.rank) or (at.kind != pt.kind and at.rank > 0):
                 self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
+            if isinstance(f, ProcFn) and intent == "in" and pt.kind in WHOLE and WHOLE.index(pt.kind) < WHOLE.index(at.kind) \
+                    and not self.literal_fits(a, pt.kind):         # the message names the parameter of the procedure given, unknown here
+                self.refuse(f"a number that does not fit, given to the procedure parameter '{f.name}'", node)
 
     def call_target(self, s):
         """The procedure a call statement runs and its arguments (a record's function gets the record first, as `self`)."""

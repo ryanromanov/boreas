@@ -797,6 +797,7 @@ class Checker:
         if name in env:
             t = env[name]
             if t.kind == "proc":
+                self.check_procedure_values(name, arg_nodes, e)
                 return self.proc_result(name, args)
             if t.kind in ("map", "set"):                      # age["ann"]: the value type, when it is a single value
                 self.collection_index(e, t, args, arg_nodes)
@@ -1320,6 +1321,8 @@ class Checker:
             if f is not None and f.is_sub and bt.kind == "record" and not bt.optional:
                 self.error(f"'{e.field}' is a subroutine; use 'call ...{e.field}(...)'", e)
                 return UNKNOWN
+            if f is not None:
+                self.check_values(f, arg_nodes, e)
             if f is None or f.ret is None or hasattr(f.ret, "types"):
                 return UNKNOWN
             ret = parse(f.ret, self.interp.scopes.get(id(f), scope))
@@ -1899,6 +1902,45 @@ class Checker:
             f = self.scope.funcs[s.name]
             if f.is_sub:
                 self.check_call(f, s.args, s)
+        elif isinstance(s, Call) and s.receiver is None and s.name in self.procs:
+            self.check_procedure_values(s.name, s.args, s)
+        elif isinstance(s, Call) and s.receiver is not None:
+            rt = self.type_of_node(s.receiver)
+            owner = None if not rt.known or rt.rank != 0 else self.record_def(rt.name) if rt.kind == "record" else \
+                self.scope.interfaces.get(rt.name) if rt.kind == "interface" else None
+            f = owner.functions.get(s.name) if owner is not None else None
+            if f is not None:
+                self.check_values(f, s.args, s)
+
+    def check_values(self, f, args, node):
+        """A call `x.f(...)` of a record's or an interface's function: each value goes into its parameter as in any other call."""
+        if len(args) <= len(f.params) - 1:
+            scope = self.interp.scopes.get(id(f), self.scope)
+            self.check_passed([(typ, intent, f"argument '{pname}'") for typ, pname, intent in f.params[1:]], args, scope, node)
+
+    def check_procedure_values(self, name, args, node):
+        """A call of the procedure parameter `name`."""
+        params = getattr(self.procs.get(name), "params", ())
+        if len(args) == len(params):
+            self.check_passed([(typ, intent, f"argument {n + 1} of '{name}'") for n, (typ, intent) in enumerate(params)],
+                              args, self.scope, node)
+
+    def check_passed(self, params, args, scope, node):
+        """Whether each of `args` can be stored in its `in` parameter (type, intent, how a message names it)."""
+        for (typ, intent, who), a in zip(params, args):
+            if intent != "in" or isinstance(a, NamedArg):
+                continue
+            ptype, atype = parse(typ, scope), self.type_of_node(a)
+            if isinstance(typ, (MapType, SetType)):
+                problem = self.collection_problem(ptype, a, atype)     # (a literal has no type of its own)
+            elif not (ptype.known and atype.known):
+                continue
+            elif ptype.rank == 0 and atype.rank != 0:
+                continue                                   # a function of single values runs once per element
+            else:
+                problem = self.assign_problem(ptype, atype, a)
+            if problem:
+                self.error(f"{who}: {problem}", node)
 
     def check_call(self, f, args, node):
         """A call of the user procedure `f`: how many arguments, and whether each one can be passed."""
