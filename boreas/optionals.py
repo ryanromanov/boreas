@@ -76,6 +76,8 @@ class Optionals:
         if isinstance(e, SelectExpr):
             return any(self.missing(arm.value, known) for arm in e.arms)
         t = self.type(e)
+        if self.c.got_array(e):                             # get(m, k) of a map of arrays
+            return True
         if not (t.known and t.optional and t.rank == 0) or t.kind == "null":
             return False
         return not (isinstance(e, Var) and (e.name in known or e.name in self.unsure))
@@ -491,7 +493,9 @@ class Optionals:
             shown = ""
         if not shown or len(shown) > 40:
             shown = ""
-        if isinstance(e, Var) and e.name not in self.module:
+        if self.type(e).rank > 0:
+            ways = f"give a fallback ({shown or '...'} ?? ...), or test the key with has() and read the entry itself"
+        elif isinstance(e, Var) and e.name not in self.module:
             ways = f"test it first (if present({shown}) then)"
             ways += "" if written else f", give a fallback ({shown} ?? ...), or write need({shown})"
         else:

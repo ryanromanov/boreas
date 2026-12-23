@@ -279,6 +279,9 @@ def aliased(a, b):
     n = min(len(a.fpath), len(b.fpath))
     if a.fpath[:n] != b.fpath[:n]:
         return False                                # different fields of the same record
+    for x, y in ((a, b), (b, a)):                   # r.m["a"] next to r.m["b"][1]: entries of one map with different keys
+        if len(y.fpath) > n and isinstance(x[1], MapKey) and isinstance(y.fpath[n], tuple) and y.fpath[n] != ("key", x[1].key):
+            return False
     return len(a.fpath) != len(b.fpath) or overlaps(a[1], b[1])
 
 
@@ -2407,6 +2410,8 @@ class Interp:
         t = self.static_type(e.left)
         if t is not None and t.rank == 0 and t.kind in NUMERIC and type_of(value) in NUMERIC and type_of(value) != t.kind:
             return coerce(t.kind, value, "the fallback of ??")
+        if t is not None and t.rank > 0 and t.kind in NUMERIC and type(value) is Array and any(type_of(x) != t.kind for x in value.data):
+            return Array(value.shape, [coerce(t.kind, x, "the fallback of ??") for x in value.data])     # (get(m, k) ?? [1, 2])
         return value
 
     def unify_literal(self, values, flags, e=None):

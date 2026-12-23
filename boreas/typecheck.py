@@ -251,8 +251,9 @@ BUILTIN_RULES.update({
     "to_integer": fixed(Type("int", 0, True)), "to_real": fixed(Type("real", 0, True)),
     "to_logical": fixed(Type("logical", 0, True)),
     "random": fixed(REAL), "nan": fixed(REAL), "infinity": fixed(REAL),
-    "get": lambda args: Type(args[0].args[1], 0, True) if len(args) == 2 and args[0].kind == "map" and len(args[0].args) == 2
-    and args[0].args[1] in TAKES_SCALAR else UNKNOWN,
+    "get": lambda args: UNKNOWN if len(args) != 2 or args[0].kind != "map" or len(args[0].args) != 2
+    else Type(args[0].args[1], 0, True) if args[0].args[1] in TAKES_SCALAR
+    else Type(ARRAY_VALUES[args[0].args[1]].kind, ARRAY_VALUES[args[0].args[1]].rank, True) if args[0].args[1] in ARRAY_VALUES else UNKNOWN,
     "keys": lambda args: Type(args[0].args[0], 1) if len(args) == 1 and args[0].kind in ("map", "set") and args[0].args
     and args[0].args[0] in TAKES_SCALAR else UNKNOWN,
     "values": lambda args: Type(args[0].args[1], 1) if len(args) == 1 and args[0].kind == "map" and len(args[0].args) == 2
@@ -677,8 +678,13 @@ class Checker:
                 one, many = "a single value", "an array"     # the answer would be one or the other, known only when it runs
                 self.error(f"the two sides of '??' must both be single values or both be arrays: the left side is "
                            f"{many if lt.rank else one}, the right side {many if rt.rank else one}")
+            if lt.known and rt.known and lt.rank > 0 and rt.rank > 0 and lt.rank != rt.rank:       # the same for two shapes of array
+                self.error(f"the two sides of '??' must have the same number of dimensions: the left side has {lt.rank}, the right side {rt.rank}")
+                return UNKNOWN
             if lt.known and rt.known and lt.kind == rt.kind and lt.rank == rt.rank:
                 return Type(lt.kind, lt.rank, rt.optional, lt.name)
+            if lt.known and rt.known and lt.is_number and rt.is_number and lt.rank == rt.rank > 0 and self.got_array(e.left):
+                return Type(lt.kind, lt.rank, rt.optional)       # an array takes the kind of the map's arrays
             if lt.known and rt.known and lt.is_number and rt.is_number and lt.rank == rt.rank == 0 \
                     and "complex" not in (lt.kind, rt.kind):
                 return Type(lt.kind, 0, rt.optional)     # the fallback takes the kind of x: `real32? ?? 0.5` is a real32
@@ -732,6 +738,14 @@ class Checker:
         if lt.is_number and rt.is_number:
             return Type(promote(lt.kind, rt.kind), rank)
         return UNKNOWN
+
+    def got_array(self, e):
+        """Is `e` get(m, k) of a map of arrays (or `get(m, k) ?? get(m, j)`): an array that may be missing as a whole?"""
+        if type(e) is Binary and e.op == "??":
+            return self.got_array(e.left) and self.got_array(e.right)
+        t = self.type_of_node(e)
+        return type(e) is Apply and e.name == "get" and not e.bracket and "get" not in self.scope.funcs \
+            and t.known and t.optional and t.rank > 0
 
     @staticmethod
     def int_literal(e, kind="int32"):
@@ -1135,9 +1149,9 @@ class Checker:
         if want in ARRAY_VALUES and vt.known and not vt.optional:
             from .interp import describe_array_type
             wt = ARRAY_VALUES[want]
-            if vt.rank == 0 and (vt.kind in self.PLAIN or vt.kind == "null"):
+            if vt.rank == 0 and (vt.kind in self.PLAIN or vt.kind in T.NUMBERS or vt.kind == "null"):
                 return f"expected {describe_array_type(want)}, got {'an' if vt.kind[0] in 'aeiou' else 'a'} {vt.kind}"
-            if vt.rank > 0 and vt.rank != wt.rank and vt.kind == wt.kind:
+            if vt.rank > 0 and vt.rank != wt.rank and (vt.kind == wt.kind or vt.is_number and wt.is_number):
                 return f"expected {describe_array_type(want)}, got a {vt.rank}-dimensional {vt.kind} array"
             return None
         if want.startswith("set[") and self.plain(vt):
@@ -1397,7 +1411,6 @@ class Checker:
             self.expr(arg_nodes, env)
         if e.chain:
             self.expr(e.chain, env)
-            return UNKNOWN
         if (e.args is None or e.bracket) and bt.known and not bt.optional and bt.kind != "interface":
             plain_base = isinstance(e.base, Var) and e.base.name in env
             section = isinstance(e.base, Apply) and e.base.bracket and e.base.name in env and not e.base.chain
@@ -1446,7 +1459,11 @@ class Checker:
                     self.error(problem, e)
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in (*SET_VALUES, *ARRAY_VALUES):
                 v = ft.args[1]                                  # a set or array that lives in the map
+                if e.chain:                                     # r.m["a"][i], r.m["a"][1, :]
+                    return self.index_type(ARRAY_VALUES[v], e.chain) if v in ARRAY_VALUES and len(e.chain) == ARRAY_VALUES[v].rank else UNKNOWN
                 return Type("set", 0, False, "", (v[4:-1],)) if v.startswith("set[") else ARRAY_VALUES[v]
+            if e.chain:
+                return UNKNOWN
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in TAKES_SCALAR:
                 return Type(ft.args[1])                         # a value of a map that is a field
             return self.index_type(ft, arg_nodes)

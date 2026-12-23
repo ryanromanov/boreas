@@ -1176,8 +1176,10 @@ class RefusalTests(unittest.TestCase):
         for body in LOOP_NEST_REFUSED:
             self.refused(prog(body, LOOP_NEST_REFUSED_DEFS), "a change inside a set or array")
         over = "  string :: k\n  int[1] :: v\n  do k, v in %s\n    println(k)\n  end do"
-        self.refused(prog("  r :: b\n" + over % "b.m", "record r\n  map[string, int[]] :: m\nend record\n\n"), "not a local variable or a parameter")
-        self.refused(prog("  string :: k\n  allocatable int[] :: v\n  map[string, int[]] :: m\n  do k, v in m\n    println(k)\n  end do"), "the loop variable 'v'")
+        same_as_interpreter(self, prog("  r :: b\n" + over % "b.m", "record r\n  map[string, int[]] :: m\nend record\n\n"))   # (nothing changes it)
+        for start in ("", "  allocate v[1]\n"):                 # (an allocatable loop variable: compiles, and must be allocated)
+            same_as_interpreter(self, prog("  string :: k\n  allocatable int[] :: v\n  map[string, int[]] :: m\n  m[\"a\"] = [4]\n" + start
+                                           + "  do k, v in m\n    println(k, v)\n  end do"))
         self.refused(prog("  string :: k\n  real[1] :: v\n  map[string, int[]] :: m\n  do k, v in m\n    println(k)\n  end do"), "the loop variable 'v'")
 
     def refused(self, source, text):
@@ -1282,9 +1284,9 @@ class RefusalTests(unittest.TestCase):
     def test_what_is_not_handled_is_refused_as_a_whole(self):
         self.refused(prog("  allocatable string[,,,] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog("  int[2, 2, 2, 2] :: a\n  println(1)"), "the declaration of 'a'")
-        self.refused(prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])',
-                          "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"),
-                     "'m' passed as inout and as another argument of the same call")
+        r = same_as_interpreter(self, prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])\n  println(m)',
+                                           "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"))
+        self.assertEqual(r.stdout, "{b: [0, 0, 3, 4]}\n")          # (two sections of one entry: compiles now)
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
                      "'a' passed as inout and as another argument of the same call")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
