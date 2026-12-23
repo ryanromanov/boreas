@@ -607,7 +607,8 @@ field per line, with no default values:
   record or an `in` parameter is an error.
 - A write to a field of an `out` or `inout` parameter needs `@`, like any write the caller sees:
   `@p.x = p.x + dx`. An `out` record parameter starts with no values, except for fields that
-  declare a default, and must have every field assigned before the subroutine returns. Two fields of one record may be passed as separate `out`/`inout` arguments;
+  declare a default, and must have every field assigned before the subroutine returns. Reading one before that, or an array field while any element
+  that is read has no value, is an error. Two fields of one record may be passed as separate `out`/`inout` arguments;
   the same field twice (or a record and one of its fields) is an aliasing error.
 - Records cannot be compared or used in arithmetic (compare the fields), cannot be `select` subjects,
   and cannot be `allocatable` yet. In a module, a record is private unless marked `public`, and is
