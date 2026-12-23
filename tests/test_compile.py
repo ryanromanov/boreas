@@ -1060,7 +1060,7 @@ class ErrorTests(unittest.TestCase):
         """The interpreter never looks inside a procedure that is not called, so the compiler does not either (this one has a
         subscript of a whole number and an allocatable text); one that is called, directly or through another, is still checked."""
         defs = ("subroutine bump(inout int :: v)\n  @v[1] = 1\nend subroutine\n\n"
-                "function words() -> int\n  allocatable string[,] :: s\n  return 1\nend function\n\n"
+                "function words() -> int\n  allocatable string[,,,] :: s\n  return 1\nend function\n\n"
                 "function helper() -> int\n  return 7\nend function\n\n"
                 "function through() -> int\n  return helper()\nend function\n\n")
         done = same_as_interpreter(self, prog("  println(through())", defs))
@@ -1280,7 +1280,7 @@ class RefusalTests(unittest.TestCase):
                 self.assertEqual(same_as_interpreter(self, prog(body)).stdout, out)
 
     def test_what_is_not_handled_is_refused_as_a_whole(self):
-        self.refused(prog("  allocatable string[,] :: a\n  println(1)"), "the declaration of 'a'")
+        self.refused(prog("  allocatable string[,,,] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog("  int[2, 2, 2, 2] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])',
                           "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"),
@@ -1288,7 +1288,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
                      "'a' passed as inout and as another argument of the same call")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
-        self.refused(prog("  string[2, 2] :: s\n  println(1)"), "the declaration of 's'")
+        self.refused("record r\n  string[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
         self.refused("subroutine s(out string :: x)\n  @x[1] = \"a\"\nend subroutine\n\n" + prog("  string :: w = \"abc\"\n  call s(@w)"),
                      "an assignment to part of a text that is an out parameter")

@@ -2084,7 +2084,7 @@ static double rt_hypot(double a, double b) {
 #endif
 }
 
-/* ---- arrays of text (one dimension): every element is a text that the array owns --------------------------------- */
+/* ---- arrays of text (one to three dimensions): every element is a text that the array owns --------------------------------- */
 typedef struct { rt_str *data; int64_t shape[3]; int rank; int64_t n; } rt_string_arr;
 static inline void rt_free_string(rt_string_arr *a) {
     if (a->data) for (int64_t i = 0; i < a->n; i++) free(a->data[i].p);
@@ -2101,11 +2101,8 @@ static void rt_alloc_string(rt_string_arr *a, int rank, int64_t d0, int64_t d1, 
 static inline void rt_like_string(rt_string_arr *a, const int64_t *shape, int rank, int line) {
     rt_alloc_string(a, rank, shape[0], rank > 1 ? shape[1] : 1, rank > 2 ? shape[2] : 1, line);
 }
-static void rt_write_string_arr(const rt_string_arr *a) {
-    fputc('[', rt_out);
-    for (int64_t i = 0; i < a->n; i++) { if (i) fputs(", ", rt_out); fputs(rt_cs(a->data[i]), rt_out); }
-    fputc(']', rt_out);
-}
+static inline void rt_write_text(rt_str s) { fputs(rt_cs(s), rt_out); }
+RT_DEFINE_WRITE(string, rt_str, rt_write_text)
 /* split(s, sep): the pieces between each exact sep; an empty piece stays */
 static void rt_split(rt_string_arr *out, rt_str s, rt_str sep, int line) {
     if (sep.n == 0) rt_fail(line, "split(): needs a separator string that is not empty");
