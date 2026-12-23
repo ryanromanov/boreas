@@ -169,11 +169,11 @@ class MatrixFields(unittest.TestCase):
         for kind in ("int", "string"):
             self.stops("'b.g' is passed as inout and also as another argument to two", "call two(@b.g[1, :], @b.g[:, 1])", kind=kind)
 
-    def test_a_matrix_of_records_is_refused(self):
+    def test_a_matrix_of_interface_values_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "x.bor")
             with open(path, "w") as f:
-                f.write("record p\n  int :: x\nend record\nrecord r\n  p[2, 2] :: g\nend record\nprogram t\n  r :: a\n  println(a)\nend program\n")
+                f.write("interface p\n  function x(self) -> int\nend interface\nrecord r\n  p[2, 2] :: g\nend record\nprogram t\n  r :: a\n  println(a)\nend program\n")
             self.assertIn("field 'g' of record 'r'", boreas("emit-c", path).stderr)
 
 

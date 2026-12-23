@@ -14,6 +14,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <float.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/mman.h>
 #define RT_MAX_COUNT 1000000         /* interp.py's MAX_COUNT */
 
 typedef __int128 rt_i128;
@@ -28,6 +31,52 @@ static void rt_fail(int line, const char *fmt, ...) {
     va_end(ap);
     fputc('\n', stderr);
     exit(1);
+}
+
+/* ---- the program's own stack: records live on it, whatever their size, and a recursion may be 10000 calls deep ---- */
+#define RT_STACK_BYTES ((size_t)512 << 20)
+#define RT_GUARD_BYTES ((size_t)64 << 20)       /* nothing may be read or written here: a frame that reaches it is out of room */
+static char *rt_stack_low = NULL;
+static struct sigaction rt_old_segv, rt_old_bus;
+static void rt_out_of_stack(int sig, siginfo_t *info, void *context) {
+    char *at = (char *)info->si_addr;
+    (void)context;
+    if (at >= rt_stack_low && at < rt_stack_low + RT_GUARD_BYTES) {
+        static const char text[] = "error: the program ran out of stack space (512 MB): its records are too large, or a call nests too deeply\n";
+        if (ftrylockfile(stdout) == 0) fflush(stdout);         /* what was printed so far */
+        if (write(2, text, sizeof text - 1) < 0) _exit(1);
+        _exit(1);
+    }
+    sigaction(SIGSEGV, &rt_old_segv, NULL); sigaction(SIGBUS, &rt_old_bus, NULL);       /* anything else: as if this were not here */
+    (void)sig;
+}
+static int (*rt_body)(void);
+static int rt_code = 0;
+static void *rt_thread(void *arg) {
+    static char spare[64 << 10];                /* the handler cannot run on the stack that is full */
+    stack_t st = {0}, before;
+    bool set;
+    struct sigaction act;
+    st.ss_sp = spare; st.ss_size = sizeof spare;
+    memset(&act, 0, sizeof act);
+    act.sa_sigaction = rt_out_of_stack; act.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    set = sigaltstack(&st, &before) == 0;
+    if (set) { sigaction(SIGSEGV, &act, &rt_old_segv); sigaction(SIGBUS, &act, &rt_old_bus); }
+    rt_code = rt_body();
+    if (set) sigaltstack(&before, NULL);
+    return arg;
+}
+static int rt_run(int (*body)(void)) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    rt_body = body;
+    rt_stack_low = (char *)mmap(NULL, RT_GUARD_BYTES + RT_STACK_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (rt_stack_low == (char *)MAP_FAILED) return body();      /* no room for it: the ordinary stack */
+    mprotect(rt_stack_low, RT_GUARD_BYTES, PROT_NONE);
+    if (pthread_attr_init(&attr) != 0 || pthread_attr_setstack(&attr, rt_stack_low + RT_GUARD_BYTES, RT_STACK_BYTES) != 0
+        || pthread_create(&thread, &attr, rt_thread, NULL) != 0) return body();
+    pthread_join(thread, NULL);
+    return rt_code;
 }
 
 /* ---- numbers as text ---------------------------------------------------------------------------------------- */
@@ -693,6 +742,18 @@ static void rt_init_shape_error(const int64_t *init, int ri, const int64_t *shap
     char x[80], y[80];
     rt_shape_text(x, init, ri); rt_shape_text(y, shape, rs);
     rt_fail(line, "initializer has shape %s, '%s' has shape %s", x, name, y);
+}
+
+/* the elements of an array field of an `out` record that have values: `leaf` is the field's own bit in w[0], set once all `n` do;
+   w[at] counts them and the bits after it say which */
+static inline void rt_out_set(uint64_t *w, int leaf, int64_t at, int64_t i, int64_t n) {
+    uint64_t bit = UINT64_C(1) << (i & 63), *word = &w[at + 1 + (i >> 6)];
+    if ((w[0] >> leaf & 1) || (*word & bit)) return;
+    *word |= bit;
+    if (++w[at] == (uint64_t)n) w[0] |= UINT64_C(1) << leaf;
+}
+static inline bool rt_out_has(const uint64_t *w, int leaf, int64_t at, int64_t i) {
+    return (w[0] >> leaf & 1) || (w[at + 1 + (i >> 6)] >> (i & 63) & 1);
 }
 
 /* the array given for a field of a record in its constructor has the field's shape, or the interpreter's message */
