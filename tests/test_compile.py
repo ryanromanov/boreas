@@ -998,10 +998,11 @@ class ErrorTests(unittest.TestCase):
         for name, body in ALIAS_CASES.items():
             with self.subTest(name):
                 source = prog(body, ALIAS_DEFS)
-                built = boreas("emit-c", self.write(source))
-                if name == "var_twice":                        # the same whole variable twice: `boreas check` stops it before it runs
+                path = self.write(source)
+                built = boreas("emit-c", path)
+                if name in ("var_twice", "fields_same", "nested_same"):     # the same variable or field twice: stopped before it runs
                     self.assertIn("arguments must not alias", built.stderr)
-                    self.assertNotEqual(built.returncode, 0)
+                    rejected_alike(self, path, built)
                     continue
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_interpreter(self, source)
