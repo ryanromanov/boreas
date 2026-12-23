@@ -54,13 +54,16 @@ static int (*rt_body)(void);
 static int rt_code = 0;
 static void *rt_thread(void *arg) {
     static char spare[64 << 10];                /* the handler cannot run on the stack that is full */
-    stack_t st = {0};
+    stack_t st = {0}, before;
+    bool set;
     struct sigaction act;
     st.ss_sp = spare; st.ss_size = sizeof spare;
     memset(&act, 0, sizeof act);
     act.sa_sigaction = rt_out_of_stack; act.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    if (sigaltstack(&st, NULL) == 0) { sigaction(SIGSEGV, &act, &rt_old_segv); sigaction(SIGBUS, &act, &rt_old_bus); }
+    set = sigaltstack(&st, &before) == 0;
+    if (set) { sigaction(SIGSEGV, &act, &rt_old_segv); sigaction(SIGBUS, &act, &rt_old_bus); }
     rt_code = rt_body();
+    if (set) sigaltstack(&before, NULL);
     return arg;
 }
 static int rt_run(int (*body)(void)) {

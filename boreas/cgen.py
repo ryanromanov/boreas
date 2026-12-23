@@ -314,7 +314,7 @@ class Compiler:
             return t.rank == 0 and (t.kind in KINDS or t.kind in ("string", "complex", "file") or
                                     (t.kind == "record" and t.name in self.records and not self.has_iface.get(t.name)))
         if isrec(t):
-            return t.rank in (0, 1) and (t.name in self.records or t.name in self.ifaces)
+            return 0 <= t.rank <= MAX_RANK and t.name in self.records or t.rank in (0, 1) and t.name in self.ifaces
         if t.kind == "file":
             return t.rank == 0
         if t.kind == "string":
@@ -347,10 +347,10 @@ class Compiler:
         return prod(self.shape_of(fd) or (1,))
 
     def dims_ok(self, fd):
-        """Are the extents of the array field `fd` whole numbers written out, one of them for records and interface values and up to
-        MAX_RANK for numbers, logicals and texts?"""
+        """Are the extents of the array field `fd` whole numbers written out, one of them for interface values and up to MAX_RANK
+        for anything else?"""
         return (all(isinstance(d, Num) and type(d.value) is int and d.value >= 0 for d in fd.dims)
-                and 1 <= len(fd.dims) <= (MAX_RANK if self.fbase(fd) in (*CKINDS, "string") else 1))
+                and 1 <= len(fd.dims) <= (1 if self.fbase(fd) in self.all_ifaces else MAX_RANK))
 
     def fcoll(self, fd):
         """The Type of a field that is a map or set of the kinds the runtime has (else None)."""
@@ -454,8 +454,8 @@ class Compiler:
                  (t.kind != "string" and self.c_literal(t.kind, value) is not None)
         elif isinstance(typ, str) and is_array and (typ in self.records or typ in self.ifaces):
             from .interp import Array                     # a fixed array of records or interface values, written out
-            if isinstance(value, Array) and value.rank == 1 and len(slot) <= 4:
-                t = Type("interface" if typ in self.ifaces else "record", 1, False, typ)
+            if isinstance(value, Array) and 1 <= value.rank <= (1 if typ in self.ifaces else MAX_RANK) and len(slot) <= 4:
+                t = Type("interface" if typ in self.ifaces else "record", value.rank, False, typ)
                 ok = all(self.fill("g", typ, x) is not None for x in value.data)
         elif isinstance(typ, str) and is_array and typ in (*CKINDS, "string"):       # an array of numbers, logicals or texts: fixed, or allocatable
             from .interp import Array
@@ -898,7 +898,7 @@ class Compiler:
                 self.multi_types(f)                      # (refuses what it cannot handle)
             elif f.ret is not None:
                 rt = self.param_type(f.ret)
-                records = rt is not None and rt.kind == "record" and rt.rank == 1 and not rt.optional       # (an array of records)
+                records = rt is not None and rt.kind == "record" and rt.rank >= 1 and not rt.optional       # (an array of records)
                 if rt is None or (rt.rank != 0 and not records and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
                     self.refuse(f"function '{f.name}' returns {f.ret if isinstance(f.ret, str) else str(f.ret) if isinstance(f.ret, (MapType, SetType)) else 'several values'}")
             for typ, name, intent in f.params:
@@ -1002,8 +1002,10 @@ class Compiler:
             return Type("record", 0, False, typ)
         if typ in self.ifaces:
             return Type("interface", 0, False, typ)
-        if typ.endswith("[]") and typ[:-2] in self.records:
-            return Type("record", 1, False, typ[:-2])
+        for rank in range(1, MAX_RANK + 1):
+            tail = "[" + "," * (rank - 1) + "]"
+            if typ.endswith(tail) and typ[:-len(tail)] in self.records:
+                return Type("record", rank, False, typ[:-len(tail)])
         if typ.endswith("[]") and typ[:-2] in self.ifaces:
             return Type("interface", 1, False, typ[:-2])
         if typ.endswith("?") and typ[:-1] in self.records:                  # an optional record
@@ -1624,7 +1626,9 @@ class Compiler:
                 self.refuse("a field of a type that is not handled", s)
             ft = self.types[id(root)]
             if ft.rank != 0 and self.field_section(root):                   # x.v[2:3] = ...: numbers or logicals, one or several
-                if not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
+                if isrec(ft):
+                    self.same_record(s.value, ft.name, s, rank=ft.rank)
+                elif not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
                     self.refuse("a value of another kind stored in a section of an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
                     self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
@@ -1633,7 +1637,7 @@ class Compiler:
                 if not self.whole_field_ok(root):
                     self.refuse("an assignment to a whole array field", s)
                 if isrec(ft):                                               # q.pts = [point(1.0), point(2.0)], or one, or a copy
-                    self.same_record(s.value, ft.name, s, rank=1)
+                    self.same_record(s.value, ft.name, s, rank=ft.rank)
                 elif not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
                     self.refuse("a value of another kind stored in an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
@@ -1714,9 +1718,9 @@ class Compiler:
                 self.check_store(s.value, tt, s)
         elif isrec(tt):
             if isinstance(root, Apply):
-                if tt.rank != 1 or not self.record_element(root):
+                if tt.rank == 0 or not self.record_element(root) and not self.record_section(root):
                     self.refuse("a subscript on a record", s)
-                self.same_record(s.value, tt.name, s)
+                self.same_record(s.value, tt.name, s, rank=self.types[id(root)].rank)
             else:
                 self.same_record(s.value, tt.name, s, tt.rank)
         if tt is not None and tt.kind == "file":
@@ -1804,7 +1808,7 @@ class Compiler:
 
     def same_record(self, value, name, node, rank=0):
         """`value` must be a record of the type `name` (anything else is the interpreter's runtime error: refused). Stored in an
-        array of records (rank 1) it may also be a single one, which fills the array."""
+        array of records (of that rank) it may also be a single one, which fills the array."""
         t = self.types.get(id(value))
         if name in self.ifaces and rank == 1 and isinstance(value, ArrayLit) and value.items \
                 and not any(isinstance(x, Gen) for x in value.items):      # ss = [circle(1.0), square(2.0)]: each one fits
@@ -1821,7 +1825,7 @@ class Compiler:
             if not ok:
                 self.refuse(f"a value that is not a {name} (or a record that fits it)", node)
             return
-        if t is None or t.kind != "record" or t.name != name or t.rank not in ((0, 1) if rank == 1 else (0,)):
+        if t is None or t.kind != "record" or t.name != name or t.rank not in (0, rank):
             self.refuse(f"a value that is not a {name}", node)
 
     FITS = {"complex": (*NUMERIC, "complex"), **{k: WHOLE for k in WHOLE}, "real": NUMERIC,
@@ -1836,7 +1840,7 @@ class Compiler:
             self.same_record(value, typ, node)
         elif self.param_type(typ).kind == "record":               # an array of records: one of the same record
             vt = self.types.get(id(value))
-            if vt is None or vt.kind != "record" or vt.name != self.param_type(typ).name or vt.rank != 1:
+            if vt is None or vt.kind != "record" or vt.name != self.param_type(typ).name or vt.rank != self.param_type(typ).rank:
                 self.refuse(f"a result that is not a {typ}", node)
         elif self.param_type(typ).rank != 0:                      # an array: the rank the header says, elements that fit its kind
             rt, vt = self.param_type(typ), self.types.get(id(value))
@@ -1870,11 +1874,21 @@ class Compiler:
         self.refuse("a field of an element", node)
 
     def record_element(self, e):
-        """Is `e` one element `a[i]` of an array of records (a variable `a`, a single subscript that is not a range)?"""
-        if not (isinstance(e, Apply) and e.bracket and not e.chain and len(e.args) == 1 and not isinstance(e.args[0], Slice)):
+        """Is `e` one element `a[i]` of an array of records (a variable `a`, no subscript a range)?"""
+        if not (isinstance(e, Apply) and e.bracket and not e.chain and e.args and not any(isinstance(a, (Slice, NamedArg)) for a in e.args)):
             return False
         t = self.types.get(id(e))
         return isrec(t) and t.rank == 0
+
+    def record_section(self, e):
+        """Is `e` a section `a[2:3]`, `a[1, :]` of an array of records (not of interface values)?"""
+        t, at = self.types.get(id(e)), self.vtypes.get(e.name) if isinstance(e, Apply) else None
+        if at is None and isinstance(e, Apply) and e.name not in self.vtypes and self.scope is not None and e.name in self.scope.consts:
+            g = self.global_for(e.name, self.scope.consts[e.name])                # (a module's array)
+            at = g[1] if g is not None else None
+        return (isinstance(e, Apply) and e.bracket and not e.chain and t is not None and t.kind == "record" and not t.optional
+                and not any(isinstance(a, NamedArg) for a in e.args) and at is not None and at.kind == "record" and at.rank == len(e.args)
+                and t.rank == sum(isinstance(a, Slice) for a in e.args) >= 1)
 
     def whole_field_ok(self, e):
         """Is `e` a whole array field `a.f` (no subscript) of a record that is a variable or an element of an array, an array of
@@ -1907,7 +1921,7 @@ class Compiler:
                 and any(isinstance(a, Slice) for a in e.args) and not any(isinstance(a, NamedArg) for a in e.args)
                 and self.field_array(e) and len(e.args) == len(self.field_shape(e))
                 and t is not None and t.rank == sum(isinstance(a, Slice) for a in e.args) and not t.optional
-                and t.kind in (*CKINDS, "string"))
+                and t.kind in (*CKINDS, "string", "record"))
 
     def field_array(self, e):
         """Is the field `e` names an array field of a record (its size is written in the record)?"""
@@ -2213,7 +2227,7 @@ class Compiler:
                 self.check_entry_arg(a, typ, intent, s)
             if intent in ("out", "inout") and self.field_section(a):          # @x.v[1:2]: a copy, written back after the call
                 at_ = self.types[id(a)]
-                if pk.kind != at_.kind or pk.rank != at_.rank or pk.optional or self.dotted(a) is None:
+                if pk.kind != at_.kind or pk.name != at_.name or pk.rank != at_.rank or pk.optional or self.dotted(a) is None:
                     self.refuse(f"a section of the field '{self.dotted(a) or a.field}' passed as {intent}", s)
             if intent in ("out", "inout") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) \
                     and not self.section_arg_ok(a, pk):
@@ -2300,11 +2314,11 @@ class Compiler:
         interpreter does (an out array starts as a copy too)."""
         t = self.vtypes.get(a.name)
         params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
-        if t is None or t.rank == 0 or t.optional or t.kind not in (*KINDS, "string") or a.chain is not None or not a.bracket \
+        if t is None or t.rank == 0 or t.optional or t.kind not in (*CKINDS, "string", "record") or a.chain is not None or not a.bracket \
                 or len(a.args) != t.rank or any(isinstance(x, NamedArg) for x in a.args) \
                 or (a.name not in self.locals_of_body and a.name not in params):
             return False
-        return pt is not None and pt.kind == t.kind and not pt.optional and pt.rank == sum(isinstance(x, Slice) for x in a.args)
+        return pt is not None and pt.kind == t.kind and pt.name == t.name and not pt.optional and pt.rank == sum(isinstance(x, Slice) for x in a.args)
 
     def sections_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` sections of it passed as inout or out? Whether two of them share an
@@ -2335,6 +2349,7 @@ class Compiler:
     def places_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` single out or inout places inside it: elements of an array, fields, elements of an
         array of records? They are passed by address, so whether two are the same place is settled when the call runs."""
+        names = set()
         for a, (typ, _, intent) in zip(args, params):
             if self.root_name(a) != root:
                 continue
@@ -2342,8 +2357,11 @@ class Compiler:
             if intent == "in" and self.plain_element(a):          # call two(@a[1], a[2]): the same element only if the subscripts agree
                 self.alias_ins.add(id(a))
                 continue
-            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*KINDS, "string"):
+            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*KINDS, "string", "record"):
                 return False
+            names.add(pt.name)                                    # (a record cannot hold one of its own type, so two of one type
+            if len(names) > 1:                                    # share something only when they are the same one; a record and
+                return False                                      # a field may be one inside the other)
             if id(a) in self.entry_infos or self.field_entry(a):
                 return False
             if isinstance(a, Apply):
@@ -2399,8 +2417,8 @@ class Compiler:
                 return Type("interface", 1, False, d.type)
             return None if d.dims is not None or d.allocatable else Type("interface", 0, False, d.type)
         if d.type in self.records:
-            if d.dims is not None and len(d.dims) == 1 and not d.allocatable:      # a fixed-size array of records
-                return Type("record", 1, False, d.type)
+            if d.dims is not None and len(d.dims) <= MAX_RANK and not d.allocatable:      # a fixed-size array of records
+                return Type("record", len(d.dims), False, d.type)
             return None if d.dims is not None or d.allocatable else Type("record", 0, False, d.type)
         if d.type == "file":
             return None if d.dims is not None or d.allocatable or d.const else Type("file")
@@ -2715,10 +2733,10 @@ class Compiler:
             self.types[id(src)] = st
             self.check_coll_value(src, st, s)
             kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
-        elif st is not None and st.rank >= 1 and st.kind in (*KINDS, "string"):
+        elif st is not None and st.rank >= 1 and st.kind in (*CKINDS, "string", "record"):
             kinds_ = [st.kind]
         else:
-            self.refuse("a do ... in loop over anything but a map or set variable or an array of numbers or texts", s)
+            self.refuse("a do ... in loop over anything but a map or set variable or an array of numbers, texts or records", s)
         if len(s.vars) != len(kinds_) or len(set(s.vars)) != len(s.vars):
             self.refuse("a do ... in loop with the wrong number of variables", s)
         for i, (name, want) in enumerate(zip(s.vars, kinds_)):
@@ -2729,7 +2747,7 @@ class Compiler:
                 ok = plain and vt.rank == nested.rank and vt.kind == nested.kind and (nested.kind != "set" or vt.args == nested.args)
                 if not ok:
                     self.refuse(f"the loop variable '{name}', which is not declared as a set or a fixed-size array the values fit", s)
-            elif not (plain and vt.rank == 0 and vt.kind == want):
+            elif not (plain and vt.rank == 0 and vt.kind == want and (want != "record" or vt.name == st.name)):
                 self.refuse(f"the loop variable '{name}', which is not declared as a plain {want}", s)
 
     def loop_kind(self, want, kind, nodes):
@@ -2993,8 +3011,6 @@ class Compiler:
         if kind is Binary and e.op in ("+%", "-%", "*%"):             # they wrap around, so only whole numbers
             if any(self.types.get(id(x)) is None or self.types[id(x)].kind not in WHOLE for x in (e, e.left, e.right)):
                 self.refuse(f"the operator '{e.op}' on anything but whole numbers", e)
-        if kind is MatrixLit and isrec(self.types.get(id(e))):
-            self.refuse("a matrix of records", e)
         if kind in (ArrayLit, MatrixLit):
             items = e.items if kind is ArrayLit else [x for row in e.rows for x in row]
             if kind is ArrayLit and any(isinstance(x, Gen) or (self.types.get(id(x)) is not None and self.types[id(x)].rank == 1) for x in items):
@@ -3061,7 +3077,7 @@ class Compiler:
                 if e.name not in self.vtypes and not (self.scope is not None and e.name in self.scope.consts):    # sqrt[4.0]: the interpreter's error
                     self.refuse(f"'{e.name}' with square brackets, which is not a variable", e)
                 rt = self.types.get(id(e))
-                if isrec(rt) and not self.record_element(e):
+                if isrec(rt) and not self.record_element(e) and not self.record_section(e):
                     self.refuse("part of an array of records", e)
                 at = vt
                 if at is None and e.name not in self.vtypes and self.scope is not None and e.name in self.scope.consts:
@@ -3103,7 +3119,7 @@ class Compiler:
             else:
                 for a in e.args:
                     at = self.types.get(id(a))
-                    if isrec(at) and at.rank == 1 and e.name == "size":
+                    if isrec(at) and at.rank >= 1 and e.name == "size":
                         continue
                     if at is not None and at.kind == "file" and not (e.name in ("read_line", "present") and at.rank == 0):
                         self.refuse(f"a file as an argument of '{e.name}'", e)
@@ -3158,11 +3174,12 @@ class Compiler:
             if by_name[fname].dims is not None:
                 ftp = self.field_type(by_name[fname])
                 vt = self.types.get(id(value))
-                if len(by_name[fname].dims) == 1 and isrec(ftp) and not ftp.optional and not by_name[fname].allocatable:
-                    if (vt is None or vt.rank != 1) and id(value) not in self.iface_literals:
+                if isrec(ftp) and not ftp.optional and not by_name[fname].allocatable:
+                    rank = len(by_name[fname].dims)
+                    if (vt is None or vt.rank != rank and not 1 <= vt.rank * (vt.kind == "record") <= MAX_RANK) and id(value) not in self.iface_literals:
                         if ftp.kind != "interface" or not isinstance(value, ArrayLit):
                             self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
-                    self.same_record(value, ftp.name, e, rank=1)           # an array of the records (or a literal of ones that fit)
+                    self.same_record(value, ftp.name, e, rank=vt.rank if vt is not None and vt.rank else rank)    # an array of the records (or a literal of ones that fit)
                     continue
                 if ftp.kind not in (*CKINDS, "string") or ftp.optional \
                         or not self.fits_array_field(ftp.kind, vt, ranks=(1, 2, 3)):
@@ -3564,6 +3581,11 @@ class Compiler:
         self.depth -= 1
         self.emit("}")
         return name
+
+    @staticmethod
+    def extents(v):
+        """The three extents rt_alloc_... takes for an array of the shape of the array value `v`."""
+        return ", ".join(f"{v.atom}.shape[{d}]" if d < v.t.rank else "1" for d in range(3))
 
     def tmp_array(self, kind, rank):
         """A new array temporary of the given kind and rank (allocated by the caller), freed after the statement."""
@@ -4068,12 +4090,15 @@ class Compiler:
         kind = self.types[id(e)].kind
         if kind == "record":
             name = self.types[id(e)].name
-            res = self.tmp_array(f"ra_{name}", 1)
-            self.emit(f"rt_alloc_ra_{name}(&{res}, 1, {len(e.items)}, 1, 1, {self.line});")
-            for n, x in enumerate(e.items):                                 # worked out in order, then each stored as a copy
-                atom = self.value(x).atom
-                self.store(f"{res}.data[{n}]", atom, name)
-            return V(Type("record", 1, False, name), res)
+            rows = [[x] for x in e.items] if rank == 1 else e.rows
+            cols = 1 if rank == 1 else len(rows[0])
+            res = self.tmp_array(f"ra_{name}", rank)
+            self.emit(f"rt_alloc_ra_{name}(&{res}, {rank}, {len(rows)}, {cols}, 1, {self.line});")
+            for i, row in enumerate(rows):                                  # worked out in order, then each stored as a copy
+                for j, x in enumerate(row):
+                    atom = self.value(x).atom
+                    self.store(f"{res}.data[{i + j * len(rows)}]", atom, name)
+            return V(Type("record", rank, False, name), res)
         if isinstance(e, ArrayLit) and any(isinstance(x, Gen) or self.types[id(x)].rank == 1 for x in e.items):
             return self.dynamic_literal(e, kind)
         if isinstance(e, ArrayLit):
@@ -4302,15 +4327,17 @@ class Compiler:
         if part is not None:
             self.section_loops(e, plan, lambda pos, k: self.emit(
                 f'if (!rt_out_has(set_{part[0]}, {part[1]}, {part[2]}, {pos})) rt_fail({self.line}, "field \'{e.field_of}\' is used before it is assigned");'))
-        res = self.tmp_array(t.kind, len(slices))
+        res = self.tmp_array(akind(t), len(slices))
         counts = [p[3] for p in slices] + ["1"] * (3 - len(slices))
-        self.emit(f"rt_alloc_{t.kind}(&{res}, {len(slices)}, {', '.join(counts)}, {self.line});")
+        self.emit(f"rt_alloc_{akind(t)}(&{res}, {len(slices)}, {', '.join(counts)}, {self.line});")
         arr = self.vars[e.name][1]
         if t.kind == "string":                                          # every text copied
             self.section_loops(e, plan, lambda pos, k: self.emit(f"rt_str_set(&{res}.data[{k}], {arr}.data[{pos}], {self.line});"))
+        elif isrec(t):
+            self.section_loops(e, plan, lambda pos, k: self.store(f"{res}.data[{k}]", f"{arr}.data[{pos}]", t.name))
         else:
             self.section_loops(e, plan, lambda pos, k: self.emit(f"{res}.data[{k}] = {arr}.data[{pos}];"))
-        return V(Type(t.kind, len(slices)), res)
+        return V(Type(t.kind, len(slices), False, t.name), res)
 
     def element(self, e):
         if any(isinstance(a, Slice) for a in e.args):
@@ -4381,7 +4408,7 @@ class Compiler:
                 sections.append((n, a, plan))
                 arr = self.vars[a.name][1]
                 start = len(self.lines)
-                self.section_loops(a, plan, lambda pos, k: self.emit(
+                self.section_loops(a, plan, lambda pos, k: self.store(f"{arr}.data[{pos}]", f"{v.atom}.data[{k}]", v.t.name) if isrec(v.t) else self.emit(
                     f"rt_str_set(&{arr}.data[{pos}], {v.atom}.data[{k}], {self.line});" if v.t.kind == "string" else f"{arr}.data[{pos}] = {v.atom}.data[{k}];"))
                 self.after_call += [line.strip() for line in self.lines[start:]]
                 del self.lines[start:]
@@ -4446,7 +4473,7 @@ class Compiler:
                 if pt.kind == "interface" and intent != "out":
                     self.check_assigned(lv, getattr(a, "name", None), isinstance(a, Apply))
                 ref = "&" + lv
-                if pt.kind in (*KINDS, "string") and info is None:
+                if pt.kind in (*KINDS, "string", "record") and info is None:
                     places[n] = ref
                 if intent == "out" and pt.kind == "record":                 # it starts with only the defaults given
                     rn = pt.name
@@ -4593,7 +4620,7 @@ class Compiler:
         """`x.v[2:3]`: the array field as a variable of its own that the section code can work on, as `entry_view` does for a
         map's entry. The interpreter's messages name the field (`x.v`)."""
         whole = FieldAccess(e.base, e.field, None, e.line)
-        t = Type(self.types[id(e)].kind, len(e.args))
+        t = Type(self.types[id(e)].kind, len(e.args), False, self.types[id(e)].name)
         self.types[id(whole)] = t
         part = self.out_array(e)                         # (of an out record: each element picked is checked, not the whole array)
         view = self.field_view(whole, read=part is None)
@@ -4643,8 +4670,8 @@ class Compiler:
                 self.emit(f"rt_map_set(&{res}.m_{fname}, &{src}, {self.line});")
                 continue
             if by_name[fname].dims is not None and isrec(ftp):     # an array field of records: an array of its size
-                n = by_name[fname].dims[0].value
-                self.store_records(lambda: self.tmp(f"rt_{akind(ftp)}_arr", f"{{ {res}.m_{fname}, {{ {n} }}, 1, {n} }}"),
+                view = self.view_of(f"{res}.m_{fname}", self.shape_of(by_name[fname]))
+                self.store_records(lambda: self.tmp(f"rt_{akind(ftp)}_arr", view),
                                    ftp, value, self.line, (fname, e.name))
                 continue
             if by_name[fname].dims is not None:                     # an array field: a value, or an array of its size
@@ -5905,7 +5932,7 @@ class Compiler:
         if field is None:
             self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
         else:
-            self.emit(f"if ({v.atom}.n != {name}.n) {shape(name + '.n', v.atom + '.n')}")
+            self.emit(f'rt_check_field_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, "{field[0]}", "{field[1]}", {line});')
         if t.kind == "interface":                         # (an element never given a value: the interpreter's error)
             k = self.loop_var()
             self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
@@ -6147,9 +6174,12 @@ class Compiler:
             parts = [("k", t.args[0])] + ([("v", t.args[1])] if t.kind == "map" else [])
         else:
             kind = t.kind
-            self.emit(f"rt_like_{kind}(&{sn}, {v.atom}.shape, {v.atom}.rank, {line});")
+            self.emit(f"rt_alloc_{akind(t)}(&{sn}, 1, {v.atom}.n, 1, 1, {line});" if isrec(t) else
+                      f"rt_like_{kind}(&{sn}, {v.atom}.shape, {v.atom}.rank, {line});")
             k = self.loop_var()
-            if kind == "string":                                      # each text is copied: the body may change the array
+            if isrec(t):
+                self.copy_records(sn, v.atom, t.name)
+            elif kind == "string":                                      # each text is copied: the body may change the array
                 self.emit(f"for (int64_t {k} = 0; {k} < {sn}.n; {k}++) rt_str_set(&{sn}.data[{k}], {v.atom}.data[{k}], {line});")
             else:
                 self.emit(f"for (int64_t {k} = 0; {k} < {sn}.n; {k}++) {sn}.data[{k}] = {self.elem(v, k)};")
@@ -6160,7 +6190,9 @@ class Compiler:
         for name, (which, kind) in zip(s.vars, parts):
             access = self.vars[name][1]
             if which is None:
-                if kind == "string":
+                if kind == "record":
+                    self.store(access, f"{sn}.data[i{ident}]", t.name)
+                elif kind == "string":
                     self.emit(f"rt_str_set(&{access}, {sn}.data[i{ident}], {line});")
                 else:
                     self.emit(f"{access} = {sn}.data[i{ident}];")
@@ -6349,7 +6381,7 @@ class Compiler:
             if (part := node.out_part) is not None:
                 self.section_loops(node, plan, lambda pos, k: self.emit(f"rt_out_set(set_{part[0]}, {part[1]}, {part[2]}, {pos}, {part[3]});"))
             return
-        if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1 and isrec(self.types[id(target)]):
+        if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1 and isrec(self.types[id(target)]):
             self.store_records(lambda: self.field_view(target, read=False), self.types[id(target)], s.value, line)     # q.pts = [...]
             self.out_mark(target)
             return
@@ -6477,15 +6509,27 @@ class Compiler:
         v = self.value(s.value)
         arr = self.vars[target.name][1]
         what = f"line {line}"
-        if v.t.rank > 0 and v.atom == arr:                              # the array itself: the interpreter has all of it before it stores any
-            old = v
-            v = V(old.t, self.tmp_array(t.kind, t.rank))
-            self.emit(f"rt_like_{t.kind}(&{v.atom}, {arr}.shape, {arr}.rank, {line});")
-            if t.kind == "string":
-                k = self.loop_var()
-                self.emit(f"for (int64_t {k} = 0; {k} < {arr}.n; {k}++) rt_str_set(&{v.atom}.data[{k}], {arr}.data[{k}], {line});")
+        if isrec(t):                                                    # a copy of all of it first: it may be a part of this array
+            held = self.tmp_array(akind(t), max(v.t.rank, 1))
+            count = "1, 1, 1" if v.t.rank == 0 else self.extents(v)
+            self.emit(f"rt_alloc_{akind(t)}(&{held}, {max(v.t.rank, 1)}, {count}, {line});")
+            if v.t.rank == 0:
+                self.store(f"{held}.data[0]", v.atom, t.name)
             else:
-                self.copy_into(v.atom, t.kind, old, line, what)
+                self.copy_records(held, v.atom, t.name)
+                self.n += 1
+                shape = f"sh{self.n}"
+                self.emit(f"int64_t {shape}[3] = {{{', '.join([p[3] for p in slices] + ['1'] * (3 - len(slices)))}}};")
+                self.emit(f"rt_same_shape({shape}, {len(slices)}, {held}.shape, {held}.rank, 1, {line});")
+            self.section_loops(target, plan, lambda pos, k: self.store(f"{arr}.data[{pos}]", f"{held}.data[{k if v.t.rank else 0}]", t.name))
+            return plan
+        in_place = isinstance(s.value, FieldAccess) or isinstance(s.value, Apply) and s.value.name in self.vars \
+            and self.vars[s.value.name][0].kind in COLLECTIONS                # (b.v, m["a"]: read where they are)
+        if v.t.rank > 0 and (v.atom == arr or in_place):                # maybe the array itself: the interpreter has all of it before it stores any
+            old = v
+            v = V(old.t, self.tmp_array(old.t.kind, old.t.rank))
+            self.emit(f"rt_like_{old.t.kind}(&{v.atom}, {old.atom}.shape, {old.atom}.rank, {line});")
+            self.copy_into(v.atom, old.t.kind, old, line, what)
         if t.kind == "string":                                          # every text stored is a copy
             if v.t.rank == 0:
                 one = self.tmp_str(f"rt_str_copy({v.atom}, {line})")           # (it may be an element of this array, replaced as we go)
@@ -6885,7 +6929,7 @@ class Compiler:
         is the caller's error): an array is a copy as the header's type, its shape from the value."""
         saved, self.line = self.line, "call_line"
         if rt.rank != 0 and isrec(rt):                             # an array of records: each element a copy
-            self.emit(f"rt_alloc_ra_{rt.name}(&{dst}, 1, {v.atom}.n, 1, 1, {self.line});")
+            self.emit(f"rt_alloc_ra_{rt.name}(&{dst}, {rt.rank}, {self.extents(v)}, {self.line});")
             self.copy_records(dst, v.atom, rt.name)
         elif rt.rank != 0:
             self.emit(f"rt_like_{rt.kind}(&{dst}, {v.atom}.shape, {v.atom}.rank, {self.line});")
@@ -7126,8 +7170,8 @@ class Compiler:
                     self.emit(f"rt_snap {name} = {{0}};")
                     self.arrays.append(("snap", name))
                 else:
-                    self.emit(f"rt_{st.kind}_arr {name} = {{0}};")
-                    self.arrays.append((st.kind, name))
+                    self.emit(f"rt_{akind(st)}_arr {name} = {{0}};")
+                    self.arrays.append((akind(st), name))
                 self.snaps[id(n)] = name
         declared = {name for _, name, _ in params}
         seen = set()
@@ -7276,15 +7320,15 @@ class Compiler:
                 f"w_{ft}" if ft in self.records or ft in self.ifaces or self.fopt(fd) else WRITERS[ft]
             label = f'rt_write_str({c_string((", " if i else "") + fd.name + "=")});'
             if fd.dims and len(fd.dims) > 1:                     # a matrix, by rows
-                parts.append(f"{label} {{ rt_{fd.type}_arr v = {self.view_of(f'r.m_{fd.name}', self.shape_of(fd))}; rt_write_{fd.type}_arr(&v); }}")
+                kind = f"ra_{fd.type}" if fd.type in self.records else fd.type
+                parts.append(f"{label} {{ rt_{kind}_arr v = {self.view_of(f'r.m_{fd.name}', self.shape_of(fd))}; rt_write_{kind}_arr(&v); }}")
             elif fd.dims:
                 parts.append(f'{label} rt_write_str("["); for (int i = 0; i < {fd.dims[0].value}; i++) {{ if (i) rt_write_str(", "); '
                              f'{writer}(r.m_{fd.name}[i]); }} rt_write_str("]");')
             else:
                 parts.append(f"{label} {writer}(r.m_{fd.name});")
         out.append(f"static void w_{name}(r_{name} r) {{ rt_write_str({c_string(name + '(')}); " + " ".join(parts) + ' rt_write_str(")"); }')
-        out.append(f"static void rt_write_ra_{name}_arr(const rt_ra_{name}_arr *a) {{ rt_write_str(\"[\"); "
-                   f"for (int64_t i = 0; i < a->n; i++) {{ if (i) rt_write_str(\", \"); w_{name}(a->data[i]); }} rt_write_str(\"]\"); }}")
+        out.append(f"RT_DEFINE_WRITE(ra_{name}, r_{name}, w_{name})")
         if self.has_iface[name]:
             out.extend(self.unassigned_code(name))
         return out
@@ -7447,7 +7491,7 @@ class Compiler:
         self.emit("fflush(stdout);")
         self.emit("return 0;")
         inits = [f"    {self.global_init(g)}" for g in self.globals.values() if g is not None]
-        main = ["static int rt_program(void) {"] + inits + self.lines + ["}", "",
+        main = ["static int __attribute__((noinline)) rt_program(void) {           /* (part of main, it would be on main's own stack) */"] + inits + self.lines + ["}", "",
                 "int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout;", "    return rt_run(rt_program);", "}"]
         runtime = open(os.path.join(HERE, "cruntime.h")).read()
         flags = []
