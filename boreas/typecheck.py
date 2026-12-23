@@ -1548,7 +1548,7 @@ class Checker:
                 if t.kind in ("string", "logical", "file"):
                     self.error(f"operator '{op}' needs numbers, got {t.kind}")
                     return
-            if op[-1] == "%" and all(t.known and t.rank == 0 and not t.optional and t.is_number for t in (lt, rt)) \
+            if op[-1] == "%" and all(t.known and t.is_number for t in (lt, rt)) \
                     and not (lt.kind in T.INTEGERS and rt.kind in T.INTEGERS):
                 self.error(f"operator '{op}' works on integers, got {lt.kind} and {rt.kind}")
 
