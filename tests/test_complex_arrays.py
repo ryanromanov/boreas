@@ -125,7 +125,7 @@ class ComplexArrayTests(unittest.TestCase):
             where k then; r = abs(v); elsewhere; r = aimag(v); end where|where k then; al = w; end where|where k then; v = w ** 2; end where
             where k then; v = cmplx(r, r); end where|where k then; v = cmplx(r); end where|where k then; v = ia; end where
             where k then; v = merge(v, w, k); end where|where k[1:2] then; v[1:2] = w[2:3]; end where|where k then; v = s; end where
-            where k then; v = dbl(v); end where|where v /= 0.0 then; v = 1.0 / v; end where|where k then; v = v * w + p; end where
+            where k then; v = dbl(v); end where|where v /= 0.0 then; v = cmplx(1.0, 0.0) / v; end where|where k then; v = v * w + p; end where
             where k then; v = exp(v); elsewhere; v = v ** 0.5; end where|where k then; r = abs(r); end where
             where abs(r) > 2.0 then; r = max(r, 2.0 * r); end where|where k then; r = min(r, 0.5); elsewhere; r = sum(r); end where
             where k then; ia = mod(ia, 2); end where|where k then; ia = mod(ia, n); end where|where k then; ia = modulo(ia, n); end where
