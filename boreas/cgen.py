@@ -2902,13 +2902,12 @@ class Compiler:
                     ok = self.types[id(e.left)].optional and self.types[id(e.right)].kind != "null" and \
                         self.coalesce_ok(e)
                 elif e.op in ("==", "/="):
-                    ok = "null" in kinds_ or ((withcx or kinds_ <= {"string", "logical"}) and
-                                              all(self.types[id(x)].rank == 0 for x in operands))       # (an array next to an optional: not compiled)
+                    ok = "null" in kinds_ or withcx or kinds_ in ({"string"}, {"logical"})
                 else:
-                    ok = (e.op in ("+", "-", "*", "/", "**", "<", "<=", ">", ">=") and numeric) \
+                    ok = (e.op in ("+", "-", "*", "/", "**", "+%", "-%", "*%", "<", "<=", ">", ">=") and numeric) \
                         or (e.op in ("+", "-", "*", "/", "**") and withcx) \
-                        or (e.op in ("and", "or") and kinds_ == {"logical"}) or (e.op == "+" and kinds_ == {"string"})
-                    ok = ok and all(self.types[id(x)].rank == 0 for x in operands)
+                        or (e.op in ("and", "or") and kinds_ == {"logical"}) \
+                        or (e.op in ("+", "<", "<=", ">", ">=") and kinds_ == {"string"})
                 if not ok:
                     self.refuse(f"an optional operand of '{e.op}'", e)
                 self.opt_ok.update(id(x) for x in operands)
@@ -3752,16 +3751,21 @@ class Compiler:
         kinds = self.types[id(e.left)].kind, self.types[id(e.right)].kind       # 1, 2: that side is an int; 4, 8: a narrower whole number
         flags = sum((n if k == "int" else 4 * n if k in WHOLE else 0) for n, k in zip((1, 2), kinds))
         lv, rv = self.value(e.left, exact=True), self.value(e.right, exact=True)
-        if any(v.t.optional or v.t.kind == "null" for v in (lv, rv)):
-            return self.optional_binary(op, lv, rv, flags, line)
         if op == "**" and "complex" in (lv.t.kind, rv.t.kind):
-            self.pow_ctx = (self.last_raw.get(id(e.left), lv), self.last_raw.get(id(e.right), rv))
+            self.pow_ctx = tuple(self.present_part(v) for v in (self.last_raw.get(id(e.left), lv), self.last_raw.get(id(e.right), rv)))
             if any(v.t.kind == "real32" for v in self.pow_ctx):
                 raise NotCompiled("a complex power with a real32 operand", line)
         try:
+            if any(v.t.optional or v.t.kind == "null" for v in (lv, rv)):
+                return self.optional_binary(op, lv, rv, flags, line)
             return self.binary_values(op, lv, rv, flags, line)
         finally:
             self.pow_ctx = None
+
+    @staticmethod
+    def present_part(v):
+        """The value in the optional `v`, for where it surely has one (any other value as it is)."""
+        return V(Type(v.t.kind, 0, False, v.t.name), f"{v.atom}.v") if v.t.optional else v
 
     def short_circuit(self, e, line):
         """`a and b`, `a or b` of single values: `b` is only worked out when `a` does not settle the answer."""
@@ -3784,10 +3788,12 @@ class Compiler:
         return V(Type("logical"), res)
 
     def optional_binary(self, op, lv, rv, flags, line):
-        """An operator with an optional operand: `==` and `/=` say whether both are absent or both are present and equal; any
-        other stops when an operand is absent."""
+        """An operator with an optional operand: `==` and `/=` say whether both are absent or both are present and equal (next
+        to an array, for each element: none equals an absent value); any other stops when an operand is absent."""
         has = lambda v: f"{v.atom}.has" if v.t.optional else ("false" if v.t.kind == "null" else "true")
-        plain = lambda v: V(Type(v.t.kind, 0, False, v.t.name), f"{v.atom}.v") if v.t.optional else v
+        plain = self.present_part
+        if op in ("==", "/=") and (lv.t.rank > 0 or rv.t.rank > 0) and "null" not in (lv.t.kind, rv.t.kind):
+            return self.binary_values(op, plain(lv), plain(rv), flags, line, has(lv if lv.t.optional else rv))
         if op in ("==", "/="):
             res = self.tmp("bool", "false")
             self.emit(f"if ({has(lv)} && {has(rv)}) {{")
@@ -3860,7 +3866,8 @@ class Compiler:
         self.emit("}")
         return V(nt, res)
 
-    def binary_values(self, op, lv, rv, flags, line):
+    def binary_values(self, op, lv, rv, flags, line, has=None):
+        """`has` (only for `==` and `/=` next to an array): whether the single operand has a value, as a C expression."""
         compare = op in ("==", "/=", "<", "<=", ">", ">=")
         logic = op in ("and", "or")
         if lv.t.kind == "string":
@@ -3868,7 +3875,7 @@ class Compiler:
                 if op == "+":
                     return V(Type("string"), self.tmp_str(f"rt_str_cat({lv.atom}, {rv.atom}, {line})"))
                 return V(Type("logical"), self.tmp("bool", f"(rt_str_cmp({lv.atom}, {rv.atom}) {'!=' if op == '/=' else op} 0)"))
-            return self.text_elementwise(op, lv, rv, line)
+            return self.text_elementwise(op, lv, rv, line, has)
         if lv.t.rank == 0 and rv.t.rank == 0:
             la, ra = lv.atom, rv.atom
             if logic:                                    # (short_circuit has seen to the order)
@@ -3909,10 +3916,12 @@ class Compiler:
             expr = f"({la} {'!=' if op == '/=' else op} {ra})"
         else:
             expr = self.arith(op, kind, lv.t.kind, la, rv.t.kind, ra, flags, line)
+        if has:
+            expr = f"({has} ? {expr} : {'true' if op == '/=' else 'false'})"
         self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {expr};")
         return V(Type(kind, shape_of.t.rank), res)
 
-    def text_elementwise(self, op, lv, rv, line):
+    def text_elementwise(self, op, lv, rv, line, has=None):
         """`+` or a comparison where one side (or both) is an array of texts: a single text goes with every element, two arrays
         must have the same shape."""
         arrays = [v for v in (lv, rv) if v.t.rank > 0]
@@ -3924,6 +3933,8 @@ class Compiler:
         la = f"{lv.atom}.data[{k}]" if lv.t.rank > 0 else lv.atom
         ra = f"{rv.atom}.data[{k}]" if rv.t.rank > 0 else rv.atom
         expr = f"rt_str_cat({la}, {ra}, {line})" if op == "+" else f"(rt_str_cmp({la}, {ra}) {'!=' if op == '/=' else op} 0)"
+        if has:
+            expr = f"({has} ? {expr} : {'true' if op == '/=' else 'false'})"
         self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {expr};")
         return V(Type(kind, arrays[0].t.rank), res)
 

@@ -2763,6 +2763,10 @@ class Interp:
             right = self.eval(e.right, env)
             if type(left) is not type(right):
                 left, right = self.adapt_literals(e, left, right)
+                if e.op in ("==", "/=") and (left is NULL and type(right) is Array and type(e.left) is not Null
+                                             or right is NULL and type(left) is Array and type(e.right) is not Null):
+                    items = right if left is NULL else left     # v == k, where k has no value: no element equals it
+                    return Array(items.shape, [e.op == "/="] * len(items.data))
             return self.binary(e.op, left, right)
         if k is Null: return NULL
         if k is Apply: return self.apply(e, env)

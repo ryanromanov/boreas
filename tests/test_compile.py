@@ -1254,7 +1254,7 @@ class RefusalTests(unittest.TestCase):
         for k, a, o in (("string", '["x", "y"]', '"x"'), ("int", "[1, 2]", "1")):
             for expr in ("a == o", "a /= o", "o == a"):
                 with self.subTest(f"{k} array next to an optional: {expr}"):
-                    self.refused(prog(f"  {k}[2] :: a = {a}\n  {k}? :: o = {o}\n  println({expr})"), "an optional operand")
+                    self.assertEqual(same_as_interpreter(self, prog(f"  {k}[2] :: a = {a}\n  {k}? :: o = {o}\n  println({expr})")).returncode, 0)
         for body in ['  int? :: o = 3\n  int[2] :: f = o\n  println(f)', '  int? :: o = 3\n  int[2] :: f\n  f = o\n  println(f)',
                      '  string? :: o = "v"\n  string[2] :: f = o\n  println(f)']:
             with self.subTest(body):                      # (refused until the tested optional rule: they compile now)
