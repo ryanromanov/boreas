@@ -2171,6 +2171,11 @@ class Checker:
                     and isinstance(a, Var) and ptype.name != atype.name and not ptype.optional and not atype.optional:
                 self.error(f"argument '{pname}' is {ptype.name} but '{a.name}' is {atype.name}", node)
                 continue
+            if intent in ("out", "inout") and atype.optional and not ptype.optional and atype.rank == ptype.rank == 0 \
+                    and (ptype.kind in T.SCALAR_KINDS or ptype.kind in ("record", "interface")) and isinstance(a, (Var, Apply, FieldAccess)):
+                from .printer import expr as text                 # (also one that was tested: the procedure works on the variable itself)
+                self.error(f"argument '{pname}' is {ptype.unwrapped()} but '{text(a)}' is {atype}", node)
+                continue
             if intent in ("out", "inout"):
                 if ptype.kind in T.SCALAR_KINDS and atype.kind in T.SCALAR_KINDS and ptype.rank >= 0 and atype.rank >= 0 \
                         and (ptype.kind != atype.kind or ptype.rank != atype.rank) and not ptype.optional:

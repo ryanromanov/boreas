@@ -284,6 +284,7 @@ class Compiler:
         self.nested_gets = set()        # get(m, k) of a map of sets or arrays where it is handled: the left of ??, printed, compared with null
         self.entry_ins = {}             # each map entry passed as `in` next to another entry of its map -> the same
         self.entry_infos = {}           # each map entry passed as out or inout -> what entry_arg found
+        self.copy_ins = set()           # `in` arguments that hold something the call may change: the procedure gets a copy
         self.alias_ins = set()          # `in` arguments `a[j]` beside an out or inout element of `a`: their address is compared too
         self.proc_errors = {}           # an argument for a procedure parameter that the interpreter stops at -> its message
         self.method_errors = {}         # x.f(...) that the interpreter stops at -> (whether the arguments run first, message or [(tags, message)])
@@ -443,9 +444,11 @@ class Compiler:
             g = (f"g{len(self.globals)}_{name}", t, value, name) if ok else None
             self.globals[key] = g
             return g
-        t = self.param_type(typ) if isinstance(typ, str) and not is_array else None
-        ok = t is not None and t.rank == 0 and not t.optional and (t.kind in CKINDS or t.kind in ("string", "file") or isrec(t))
-        if ok and t.kind == "file":                         # only one that is not open yet (it is opened by the program)
+        t = (Type("file", 0, True) if typ == "file?" else self.param_type(typ)) if isinstance(typ, str) and not is_array else None
+        ok = t is not None and t.rank == 0 and (t.kind in CKINDS or t.kind in ("string", "file") or isrec(t) or t.optional and t.kind == "record")
+        if ok and t.optional:                               # `int? :: limit`: absent, or there with its value
+            ok = self.kind_ok(t) and self.fill("g", typ, value) is not None
+        elif ok and t.kind == "file":                         # only one that is not open yet (it is opened by the program)
             from .interp import FileHandle
             ok = isinstance(value, FileHandle) and not value.is_open and value.name is None
         elif ok and isrec(t):                               # a record or interface value the compiler writes out (or none yet)
@@ -500,6 +503,8 @@ class Compiler:
 
     def global_init(self, g):
         cname, t, v, _ = g
+        if t.optional:
+            return "\n    ".join(self.fill(cname, (t.name if t.kind in ("record", "interface") else t.kind) + "?", v))
         if t.kind in COLLECTIONS:
             lines = [f"rt_map_reset(&{cname}, {KEYKINDS[t.args[0]]}, {VALKINDS[t.args[1]] if t.kind == 'map' else -1});"]
             for k, x in v.data.items():
@@ -543,8 +548,8 @@ class Compiler:
         for g in self.globals.values():
             if g is not None:
                 t = g[1]
-                ct = "rt_map" if t.kind in COLLECTIONS else f"rt_{akind(t)}_arr" if t.rank > 0 else f"r_{t.name}" if isrec(t) else CSCALAR[t.kind]
-                out.append(f"static {ct} {g[0]}{' = {0}' if t.rank > 0 or t.kind == 'string' or isrec(t) or t.kind in COLLECTIONS else ''};")
+                ct = "rt_map" if t.kind in COLLECTIONS else ctype(t)
+                out.append(f"static {ct} {g[0]}{' = {0}' if t.optional or t.rank > 0 or t.kind == 'string' or isrec(t) or t.kind in COLLECTIONS else ''};")
         return out
 
     def check_records(self):
@@ -636,6 +641,9 @@ class Compiler:
         for r in self.records.values():
             for fd in r.fields:
                 note(fd.type)
+        for scope in [self.interp.program_scope, *self.interp.scopes.values()]:      # module variables and constants
+            for slot in (scope.consts.values() if scope is not None else ()):
+                note(slot[0])
         ifuncs = [f for idef in self.all_ifaces.values() for f in idef.functions.values()]
         for f in [*all_functions(self), *ifuncs]:
             for typ in (f.ret.types if isinstance(f.ret, ResultList) else [f.ret]):     # (each of several results too)
@@ -2174,24 +2182,28 @@ class Compiler:
     def check_module_arguments(self, s, f, args):
         """A module variable (or part of one) handed to a procedure that could tell it from the parameter. The interpreter gives
         an `inout` or `out` parameter a value of its own and stores it afterwards, so the procedure must not look at the variable
-        any other way; an `in` parameter keeps the value it was given, so the procedure must not assign the variable. (A single
-        number or logical passed `in` is a copy in both.)"""
+        any other way; an `in` parameter keeps the value it was given, so when the procedure may assign the variable it is given a
+        copy (`copy_ins`). (A single number or logical passed `in` is a copy in both.)"""
         targets = None if isinstance(f, ProcFn) else self.callees(s, self.cur_fn)
-        for a, (typ, _, intent) in zip(args, f.params):
-            root = root_of(a)
-            if root is None or root in self.locals_of_body or self.scope is None or root not in self.scope.consts \
-                    or self.scope.consts[root][3] != "module":
-                continue
-            pt = self.param_type(typ)
-            if intent == "in" and pt is not None and pt.rank == 0 and not pt.optional and pt.kind in CKINDS:
-                continue
-            found = self.module_effects()[1 if intent in CHANGES else 0]
-            slot = id(self.scope.consts[root])
-            touched = set().union(set(), *found.values()) if targets is None else \
+        changed = {root_of(a) for a, (_, _, intent) in zip(args, f.params) if intent in CHANGES}      # what this very call hands over to be changed
+
+        def touched(name, reads):
+            """May the call assign (or, with `reads`, also look at) the module variable `name`?"""
+            if name in self.locals_of_body or self.scope is None or name not in self.scope.consts or self.scope.consts[name][3] != "module":
+                return False
+            found = self.module_effects()[1 if reads else 0]
+            slots = set().union(set(), *found.values()) if targets is None else \
                 set().union(set(), *(found.get(id(g), {None}) for g in targets))
-            if slot in touched or None in touched:
-                what = "use" if intent in CHANGES else "assign"
-                self.refuse(f"the module variable '{root}' passed to a procedure that may {what} it", s)
+            return id(self.scope.consts[name]) in slots or None in slots
+        for a, (typ, _, intent) in zip(args, f.params):
+            pt, root = self.param_type(typ), root_of(a)
+            if intent in CHANGES:
+                if root is not None and touched(root, True):
+                    self.refuse(f"the module variable '{root}' passed to a procedure that may use it", s)
+            elif pt is not None and pt.kind not in ("proc", "file") and not (pt.rank == 0 and pt.kind in CKINDS):
+                names = {n.name for n in walk(a) if isinstance(n, Var) or isinstance(n, Apply) and n.bracket}
+                if any(touched(name, False) for name in names) or root is None and names & changed:
+                    self.copy_ins.add(id(a))
 
     def field_entry(self, a):
         """Is `a` an entry of a map that is a field (`r.m[k]`), or an element of an array that is one (`r.m[k][i]`)?"""
@@ -3872,6 +3884,32 @@ class Compiler:
         self.n += 1
         return f"k{self.n}"
 
+    def own_copy(self, x, t):
+        """A temporary that owns a copy of the single value or collection `x` (as an argument of the type `t` is passed)."""
+        if t.kind in COLLECTIONS:
+            res = self.tmp("rt_map", "{0}")
+            self.temps.append(("map", res))
+            self.emit(f"rt_map_copy(&{res}, (const rt_map *)({x}), {self.line});")
+            return "&" + res
+        if t.kind == "string" and not t.optional:
+            return self.tmp_str(f"rt_str_copy({x}, {self.line})")
+        if (isrec(t) or t.optional) and self.deep[skind(t)]:
+            res = self.tmp(cscalar(t), f"rt_copy_rec_{skind(t)}({x})")
+            self.temps.append((f"rec_{skind(t)}", res))
+            return res
+        return x
+
+    def own_array(self, v):
+        """A temporary array that owns a copy of the array value `v`."""
+        kind, k = akind(v.t), self.loop_var()
+        res = self.tmp_array(kind, v.t.rank)
+        self.emit(f"rt_alloc_{kind}(&{res}, {v.t.rank}, {self.extents(v)}, {self.line});")
+        src = self.elem(v, k)
+        put = f"rt_set_rec_{v.t.name}(&{res}.data[{k}], {src});" if isrec(v.t) and self.deep[v.t.name] else \
+            f"rt_str_set(&{res}.data[{k}], {src}, {self.line});" if v.t.kind == "string" else f"{res}.data[{k}] = {src};"
+        self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {put}")
+        return res
+
     def array_like(self, v, kind):
         """A new temporary array of `kind` with the shape of the array value `v`."""
         res = self.tmp_array(kind, v.t.rank)
@@ -4472,7 +4510,8 @@ class Compiler:
                 out.append("&" + res)
                 continue
             if pt.kind in COLLECTIONS:                       # passed by address (an `in` literal is built first)
-                out.append("&" + (self.coll_value(a, pt, f"argument '{pname}'") if intent == "in" else self.coll_ref(a)[1]))
+                x = "&" + (self.coll_value(a, pt, f"argument '{pname}'") if intent == "in" else self.coll_ref(a)[1])
+                out.append(self.own_copy(x, pt) if id(a) in self.copy_ins else x)
                 continue
             info = self.entry_infos.get(id(a)) if intent in ("inout", "out") else None
             if info is not None and info[1] == "array":                   # an array in a map: the callee works on it where it is
@@ -4601,12 +4640,13 @@ class Compiler:
                 if store is not None:
                     after.append(store)
             elif pt.rank == 0:
-                out.append(self.typed(a, pt, f"argument '{pname}'"))
+                x = self.typed(a, pt, f"argument '{pname}'")
+                out.append(self.own_copy(x, pt) if id(a) in self.copy_ins else x)
                 if id(a) in self.alias_ins:                               # its address, to compare with the out or inout ones
                     places[n] = "&" + self.lvalue(a)
             else:
                 v = self.value(a)
-                out.append(v.atom)
+                out.append(self.own_array(v) if id(a) in self.copy_ins else v.atom)
         for typ, pname, intent in f.params[len(args):]:               # optional parameters left off arrive absent
             out.append(f"(({cscalar(self.param_type(typ))}){{0}})")
         for n, (a, p) in enumerate(zip(args, f.params)):              # an entry passed as `in`: which one it is, to compare

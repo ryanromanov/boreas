@@ -1221,19 +1221,18 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(body):
                 self.refused(prog(body), "'v' used where its declaration may not have run")
 
-    def test_a_module_variable_passed_to_a_procedure_that_may_assign_it_is_refused(self):
-        why = "the module variable 'mv' passed to a procedure that may assign it"
+    def test_a_module_variable_passed_to_a_procedure_that_may_change_it(self):
         used = "the module variable 'mv' passed to a procedure that may use it"
         def module(decl, body, more=""):
             return (f"module keep\n  public {decl}\n\n  public subroutine s({body}\n  end subroutine\n{more}end module\n\n")
         def main(setup, arg, names="mv, s"):
             return f"program t\n  use keep: {names}\n  {setup}\n  call s({arg})\nend program\n"
         text = 'string :: a)\n    @mv = "new"\n    println(a)'
-        self.refused(module("string :: mv", text) + main('@mv = "old"', "mv"), why)
-        self.refused(module("string :: mv", "string :: a)\n    call other()\n    println(a)",
-                            '\n  public subroutine other()\n    @mv = "new"\n  end subroutine\n') + main('@mv = "old"', "mv"), why)
+        same_as_interpreter(self, module("string :: mv", text) + main('@mv = "old"', "mv"))
+        same_as_interpreter(self, module("string :: mv", "string :: a)\n    call other()\n    println(a)",
+                            '\n  public subroutine other()\n    @mv = "new"\n  end subroutine\n') + main('@mv = "old"', "mv"))
         self.refused(module("int :: mv", "inout int :: a)\n    @mv = mv + 1\n    @a = a + 10") + main("@mv = 1", "@mv"), used)
-        self.refused(module("allocatable int[] :: mv", "int[] :: a)\n    @mv = [7, 8, 9]\n    println(a)") + main("@mv = [1, 2]", "mv"), why)
+        same_as_interpreter(self, module("allocatable int[] :: mv", "int[] :: a)\n    @mv = [7, 8, 9]\n    println(a)") + main("@mv = [1, 2]", "mv"))
         # an inout or out parameter is a value of its own in the interpreter: looking at the variable inside the call tells them apart
         self.refused(module("int :: mv", "inout int :: a)\n    @a = a + 10\n    println(mv)") + main("@mv = 1", "@mv"), used)
         self.refused(module("int[2] :: mv", "inout int[] :: a)\n    @a[1] = 5\n    println(mv)") + main("@mv = [1, 2]", "@mv"), used)
@@ -1308,7 +1307,8 @@ class RefusalTests(unittest.TestCase):
             self.refused(prog(body, MAP_DEFS), text)
         self.refused(prog('  println(argument(0))'), "argument() of anything but a literal position")
         self.refused(prog('  real :: x = 1.5\n  println(bessel_jn(x, 1.0))'), "a whole-number order")
-        self.refused("module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n", "module constant or variable 'v'")
+        same_as_interpreter(self, "module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n")
+        self.refused("module m\n  public interface f\n    function a(self) -> int\n  end interface\n  public record r\n    f :: x\n  end record\n  public r? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n", "module constant or variable 'v'")
         self.refused("record p\n  string[2] :: s = [\"\u00e9\", \"b\"]\nend record\nprogram t\n  p :: x\n  println(x)\nend program\n", "the default of field 's'")
         self.refused("record p\n  string :: s = \"h\u00e9\"\nend record\nprogram t\nend program\n", "the default of field 's'")
         self.refused("record p\n  string :: s\nend record\nprogram t\n  p :: q\n  q.s = 5\nend program\n", "cannot assign int to string")
