@@ -2861,6 +2861,8 @@ class Interp:
             values.append(self.procedure_argument(f, n, a, env, e.line) if isinstance(typ, ProcType) else self.eval(a, env))
         return self.call_function(f, values, e.line, e)
 
+    shape_arg = None                                  # the argument of size(), shape() and the like being worked out
+
     def field_value(self, e, env):
         if e.args is not None and not e.bracket:
             v = self.method_value(e, env)
@@ -2870,7 +2872,15 @@ class Interp:
         v = self.read(ref)
         if v is None:
             raise LangError(f"line {e.line}: field '{ref[2]}' is used before it is assigned")
+        if type(v) is Array and e is not self.shape_arg:
+            self.whole_array(v, ref, e.line)
         return v
+
+    def whole_array(self, v, ref, line):
+        """Every element of the array field `ref` (or the part `v` of it) must have a value: those of an `out` record start with
+        none. (An element of an interface type is looked at where it is used.)"""
+        if ref[0][TYPE] in DEFAULTS and any(x is None for x in v.data):
+            raise LangError(f"line {line}: field '{ref[2]}' is used before it is assigned")
 
     # -- select case
     def select_type(self, s, env):
@@ -3165,6 +3175,8 @@ class Interp:
         if any(isinstance(a, NamedArg) for a in e.args):
             raise LangError(f"line {e.line}: named arguments are only for building records")
         f = self.scope.funcs.get(e.name)
+        if f is None and e.args and e.name in ("size", "shape", "lbound", "ubound"):
+            self.shape_arg = e.args[0]                # only its shape is looked at, so its elements need no values yet
         args = self.eval_args(f, e.args, env, e.line)
         if f is not None:
             if f.is_sub:
@@ -3654,6 +3666,8 @@ class Interp:
                 values.append(self.new_record(sub, blank=True) if sub else
                               current.copy() if current is not None else None)
             elif isinstance(current, (Array, Record)):
+                if type(current) is Array and intent == "inout" and ref.fpath:
+                    self.whole_array(current, ref, s.line)
                 values.append(current.copy())                     # copy in
             elif intent == "out":
                 values.append(None)                               # out: starts unassigned

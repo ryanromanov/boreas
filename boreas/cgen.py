@@ -289,6 +289,8 @@ class Compiler:
         self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
+        self.size_known = set()                    # arguments of size() that are array fields of a variable: the record says the size
+        self.shape_only = set()                    # arguments of shape(), lbound() and ubound(): no element is read
         self.iface_literals = set()      # the array literals stored item by item into an array of interface values (for every body)
         self.filled = {}                 # id(field) -> (record, field, the interpreter's value of its default), for fill_field
         self.opt_lits = {}               # id of an array literal with optional items -> the kind its store names, or "print"
@@ -1339,7 +1341,7 @@ class Compiler:
                     done |= bits(op[1])
         allowed, targets = set(), set()
         for n in walk(f.body):
-            if isinstance(n, FieldAccess) and isinstance(n.base, Var) and n.base.name == pname and n.args is None and not n.chain:
+            if isinstance(n, FieldAccess) and isinstance(n.base, Var) and n.base.name == pname and (n.args is None or n.bracket) and not n.chain:
                 allowed.add(id(n.base))
             elif isinstance(n, Assign) and isinstance(n.target, Var) and n.target.name == pname and n.update:
                 allowed.add(id(n.target))
@@ -1414,12 +1416,36 @@ class Compiler:
                 out.extend(((fd.name, *p), st, miss) for p, st, miss in inner)
                 continue
             if fd.dims is not None:
-                if not (fd.init is not None and fd.type in PLAIN_FIELD and fd.type != "string"):
+                if self.fbase(fd) not in (*CKINDS, "string") or self.fopt(fd):
                     return None
+                if fd.init is None and self.count_of(fd) == 0:       # nothing in it to assign
+                    out.append(((fd.name,), True, False))
+                    continue
             elif not (self.fbase(fd) in PLAIN_FIELD or self.fopt(fd) and self.fbase(fd) in self.records or fd.init is not None):
                 return None
             out.append(((fd.name,), fd.init is not None, fd.init is None))
         return out
+
+    def out_arrays(self, rn):
+        """The array fields of the out record `rn` that start with no values: {path: (leaf, where its words start, elements)}, and how
+        many words the flags of `rn` take (see rt_out_set: the leaves' bits, then for each such array a count and a bit per element)."""
+        out, at = {}, 1
+        for i, (path, start, _) in enumerate(self.out_leaves(rn)):
+            fields, fd = self.records[rn].fields, None
+            for name in path:
+                fd = next(x for x in fields if x.name == name)
+                fields = self.records[self.fbase(fd)].fields if self.fbase(fd) in self.records else ()
+            if fd.dims is not None and not start:
+                out[path] = (i, at, self.count_of(fd))
+                at += 1 + (self.count_of(fd) + 63) // 64
+        return out, at
+
+    def out_array(self, e):
+        """(out record parameter, leaf, first word, elements) when `e` is an array field of an out record that starts with no values
+        (whole, or part of it), else None."""
+        op = self.out_path(e)
+        found = self.out_arrays(self.out_recs[op[0]])[0].get(op[1]) if op is not None else None
+        return None if found is None else (op[0], *found)
 
     def out_start_mask(self, rn):
         """The leaves of an `out` record `rn` that count as assigned when the call starts: those with a default, the maps
@@ -1442,14 +1468,21 @@ class Compiler:
     def out_read_check(self, e):
         """Before reading the field `e`: when it is a field of an out record, stop if a leaf it covers has no value yet."""
         op = self.out_path(e)
-        if op is not None:
+        arr = self.out_array(e) if op is not None and e.args is not None else None
+        if arr is not None:                              # one element (its place has just been worked out)
+            self.emit(f'if (!rt_out_has(set_{arr[0]}, {arr[1]}, {arr[2]}, {self.last_offset})) rt_fail({self.line}, '
+                      f'"field \'{self.dotted(e)}\' is used before it is assigned");')
+        elif op is not None:
             self.emit(f'if ((*set_{op[0]} & UINT64_C({self.out_bits(*op)})) != UINT64_C({self.out_bits(*op)})) rt_fail({self.line}, '
                       f'"field \'{self.dotted(e)}\' is used before it is assigned");')
 
     def out_mark(self, target):
         """After assigning the field `target`: when it is a field of an out record, the leaves it covers have values."""
         op = self.out_path(target)
-        if op is not None:
+        arr = self.out_array(target) if op is not None and target.args is not None else None
+        if arr is not None:
+            self.emit(f"rt_out_set(set_{arr[0]}, {arr[1]}, {arr[2]}, {self.last_offset}, {arr[3]});")
+        elif op is not None:
             self.emit(f"*set_{op[0]} |= UINT64_C({self.out_bits(*op)});")
 
     def out_bits(self, pname, path):
@@ -1515,7 +1548,18 @@ class Compiler:
             if k is Apply and not n.bracket and not n.chain and n.name in self.WHERE_MATHS + self.WHERE_CONVERSIONS + ("need",) and len(n.args) == 1 and n.name not in self.vtypes \
                     and self.fn(n.name) is None:
                 continue
+            if k is FieldAccess and not self.is_method_call(n) and not n.chain and self.types.get(id(n)) is not None \
+                    and (self.types[id(n)].kind in self.FITS or self.types[id(n)].kind == "record") and self.where_field_ok(n.base):
+                continue                                   # b.v, b.v[1:2], bs[i].v (the record itself is looked at below)
+            if k is Apply and self.record_element(n):
+                continue
             self.refuse("an expression inside where that is not numbers, subscripts and math functions", node)
+
+    def where_field_ok(self, b):
+        """Can a field of `b` be used inside a `where`: is `b` a record that is a variable, an element
+        of an array of records or a field of such a one?"""
+        t = self.types.get(id(b))
+        return t is not None and t.kind == "record" and t.rank == 0 and (isinstance(b, (Var, FieldAccess)) or self.record_element(b))
 
     def check_where(self, s, fixed, body, f):
         """`where mask then ... elsewhere ... end where`: the mask is an array of logicals, and each statement inside is an assignment
@@ -1598,13 +1642,6 @@ class Compiler:
             if root.args is not None:
                 if not self.field_element(root):
                     self.refuse("a field with subscripts", s)
-            b = root.base
-            while isinstance(b, FieldAccess) or isinstance(b, Var):      # not through a record that may be absent
-                if self.types.get(id(b)) is not None and self.types[id(b)].optional:
-                    self.refuse("an assignment through a record that may be absent", s)
-                if isinstance(b, Var):
-                    break
-                b = b.base
             if ft.optional or self.is_optional_value(s.value):
                 self.check_store(s.value, ft, s)
             elif isrec(ft):
@@ -1662,7 +1699,7 @@ class Compiler:
         vt = self.types.get(id(s.value))
         gt = tt if tt is not None else self.types.get(id(root))            # (a module's variable: what the checker says)
         held = gt is not None and not gt.optional and (tt is None or tt.rank > 0 or isinstance(root, Apply)) and vt is not None \
-            and vt.optional and vt.rank == 0 and vt.kind in self.FITS.get(gt.kind, ())
+            and vt.optional and vt.rank == 0 and (vt.kind in self.FITS.get(gt.kind, ()) or gt.kind == vt.kind == "record" and gt.name == vt.name)
         if held:                                              # a[i] = k, a = k with `k` optional: it must hold a value
             self.may_be_null(s.value, f"cannot assign null to {gt.kind} (declare it '{gt.kind}?' to allow null)")
         elif tt is not None and (tt.optional or self.is_optional_value(s.value)):
@@ -1844,8 +1881,7 @@ class Compiler:
         numbers or logicals with its size written in the record?"""
         t = self.types.get(id(e))
         return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank >= 1
-                and not t.optional and (t.kind in (*CKINDS, "string") or isrec(t)) and self.field_array(e)
-                and not (self.types.get(id(e.base)) is not None and self.types[id(e.base)].optional))
+                and not t.optional and (t.kind in (*CKINDS, "string") or isrec(t)) and self.field_array(e))
 
     def field_element(self, e):
         """Is `e` one element `a.f[i]` or `a.f[i, j]` of an array field (no subscript is a range)? With the wrong number of
@@ -1867,10 +1903,9 @@ class Compiler:
     def field_section(self, e):
         """Is `e` a section `a.f[lo:hi:step]` or `a.f[i, :]` of an array field of numbers, logicals or texts of a record?"""
         t = self.types.get(id(e))
-        bt = self.types.get(id(e.base)) if isinstance(e, FieldAccess) else None
         return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and not e.call
                 and any(isinstance(a, Slice) for a in e.args) and not any(isinstance(a, NamedArg) for a in e.args)
-                and self.field_array(e) and not bt.optional and len(e.args) == len(self.field_shape(e))
+                and self.field_array(e) and len(e.args) == len(self.field_shape(e))
                 and t is not None and t.rank == sum(isinstance(a, Slice) for a in e.args) and not t.optional
                 and t.kind in (*CKINDS, "string"))
 
@@ -2151,15 +2186,17 @@ class Compiler:
                 self.refuse(f"a computed value passed as {intent}", s)
             if self.field_entry(a) and intent in ("out", "inout"):
                 self.field_root(a.base, s)                   # an entry of a map that is a field: only its record must be a plain variable
-            elif intent == "out" and isinstance(a, FieldAccess) and not self.field_section(a):     # (a section goes in as a copy)
-                self.refuse("a field passed as out", s)
-            elif intent == "inout" and isinstance(a, FieldAccess):
+            elif intent == "out" and isinstance(a, FieldAccess) and self.root_name(a) in self.out_param_names(self.cur_fn):
+                self.refuse("a field of an out parameter passed as out", s)
+            elif intent in ("out", "inout") and isinstance(a, FieldAccess):
                 self.field_root(a, s)
             pk = self.param_type(typ) or Type("int")
             if intent == "out" and pk.kind == "record" and pk.rank == 0:
                 if not self.out_record_ok(pk.name):
                     self.refuse(f"a record passed as out with a field that is a record, or an array without a default ({pk.name})", s)
-                if not isinstance(a, Var) or a.name not in self.locals_of_body or a.name in self.out_param_names(self.cur_fn):
+                root = self.root_name(a)
+                if not (isinstance(a, (Var, FieldAccess)) or self.record_element(a)) or root not in self.locals_of_body \
+                        or root in self.out_param_names(self.cur_fn):
                     self.refuse("a record passed as out that is not a variable of this procedure", s)
             elif intent == "out" and pk.kind in ("record", "interface") and pk.rank != 0:
                 self.refuse("an array of records passed as out", s)
@@ -3354,9 +3391,11 @@ class Compiler:
                 self.refuse("size() of anything but an array and a literal dimension", e)
             a = e.args[0]
             if isinstance(a, FieldAccess) and not self.field_section(a):     # the array field of a record: its size is in the record
-                if a.args is not None or self.field_source(a, e) is None or not self.field_array(a):
+                if a.args is not None or not self.field_array(a):
                     self.refuse("size() of anything but a whole array field", e)
-                self.skip.add(id(a))
+                if self.field_source(a, e) is not None and not self.types[id(a.base)].optional:
+                    self.skip.add(id(a))
+                    self.size_known.add(id(a))          # (what a call gives, an element or an optional record is worked out first)
         elif name in ("maxval", "minval", "sum", "product"):
             if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not self.literal_dim(e.args[1])):
                 self.refuse(f"{name}() of anything but a whole array (and a dimension written out as a whole number)", e)
@@ -3447,9 +3486,12 @@ class Compiler:
             if len(e.args) != 1 or ranks[0] != 2:
                 self.refuse("transpose() of anything but a matrix", e)
         elif name in ("flatten", "shape"):
+            if name == "shape":
+                self.shape_only.add(id(e.args[0]) if e.args else None)
             if len(e.args) != 1 or ranks[0] < 1:
                 self.refuse(f"{name}() of anything but an array", e)
         elif name in ("lbound", "ubound"):
+            self.shape_only.add(id(e.args[0]) if e.args else None)
             if len(e.args) not in (1, 2) or ranks[0] < 1:
                 self.refuse(f"{name}() of anything but an array", e)
             if len(e.args) == 2 and not (isinstance(e.args[1], Num) and isinstance(e.args[1].value, int) and 1 <= e.args[1].value <= ranks[0]):
@@ -3668,15 +3710,6 @@ class Compiler:
             bt = self.types[id(e.base)]
             f = self.iface_function(bt.name, e.field) if bt.kind == "interface" else self.methods[(bt.name, e.field)]
             return self.call_function(f, [e.base] + list(e.args), self.line)
-        if t is FieldAccess and self.types[id(e.base)].optional:         # a field of a record that may be absent
-            ft = self.types[id(e)]
-            b = self.value(e.base)
-            message = "'" + self.dotted(e.base) + "' is null, so it has no fields (check with present())"
-            self.emit(f"if (!{b.atom}.has) rt_fail({self.line}, {c_string(message)});")
-            place = f"{b.atom}.v.m_{e.field}"
-            if e.args is not None:
-                place += f"[{self.field_offset(e)}]"
-            return V(ft, self.tmp(cscalar(ft), place))
         if t is FieldAccess and e.chain and self.entry_map(e, True) is not None:     # r.m["a"][i]
             arr, i = self.map_element(e)
             return V(Type(arr.t.kind), self.tmp(CSCALAR[arr.t.kind], f"{arr.atom}.data[{i} - 1]"))
@@ -3697,8 +3730,9 @@ class Compiler:
                     place += f"[{self.field_offset(e)}]"
                 res = self.tmp(cscalar(ft), place)
             else:
+                place = self.field_lvalue(e) if e.args is not None else None
                 self.out_read_check(e)                                      # a field of an out record: assigned yet?
-                res = self.tmp(cscalar(ft), self.field_lvalue(e))
+                res = self.tmp(cscalar(ft), place or self.field_lvalue(e))
             if ft.kind == "interface":                              # a field that was never given a value
                 self.emit(f'if ({res}.tag == 0) rt_fail({self.line}, "field \'{self.dotted(e)}\' is used before it is assigned");')
             return V(ft, res)
@@ -4264,6 +4298,10 @@ class Compiler:
     def section_from(self, e, plan):
         t = self.vars[e.name][0]
         slices = [p for p in plan if p[0] == "s"]
+        part = getattr(e, "out_part", None)
+        if part is not None:
+            self.section_loops(e, plan, lambda pos, k: self.emit(
+                f'if (!rt_out_has(set_{part[0]}, {part[1]}, {part[2]}, {pos})) rt_fail({self.line}, "field \'{e.field_of}\' is used before it is assigned");'))
         res = self.tmp_array(t.kind, len(slices))
         counts = [p[3] for p in slices] + ["1"] * (3 - len(slices))
         self.emit(f"rt_alloc_{t.kind}(&{res}, {len(slices)}, {', '.join(counts)}, {self.line});")
@@ -4352,7 +4390,8 @@ class Compiler:
                 if isinstance(a, Var) and a.name in self.outs and intent == "inout":     # an unassigned out parameter is read
                     self.emit(f'if (!*set_{a.name}) rt_fail({self.line}, "\'{a.name}\' is used before it is assigned");')
                 op = self.out_path(a) if intent == "inout" and isinstance(a, FieldAccess) else None
-                if op is not None:                                        # a field of an out record with no value yet is read
+                inner = self.out_array(a) if op is not None else None
+                if op is not None and inner is None:                                        # a field of an out record with no value yet is read
                     bits = self.out_bits(*op)
                     self.emit(f'if ((*set_{op[0]} & UINT64_C({bits})) != UINT64_C({bits})) rt_fail({self.line}, '
                               f'"\'{self.dotted(a)}\' is used before it is assigned");')
@@ -4378,6 +4417,9 @@ class Compiler:
                     entries.append((a, n, vt, kn, intent))
                 else:
                     lv = self.lvalue(a)
+                    if inner is not None:
+                        self.emit(f'if (!rt_out_has(set_{inner[0]}, {inner[1]}, {inner[2]}, {self.last_offset})) rt_fail({self.line}, '
+                                  f'"\'{self.dotted(a)}\' is used before it is assigned");')
                 at_ = self.types.get(id(a))
                 if intent in ("out", "inout") and pt.kind == "interface" and at_ is not None and at_.kind == "record":
                     iname, rn = pt.name, at_.name           # a record where an interface is wanted: it goes in wrapped, and must come back the same kind
@@ -4412,13 +4454,13 @@ class Compiler:
                     self.n += 1
                     mask = f"mask{self.n}"
                     self.emit(f"rt_set_rec_{rn}(&{lv}, d_{rn}());" if self.deep[rn] else f"{lv} = d_{rn}();")
-                    self.emit(f"uint64_t {mask} = UINT64_C({self.out_start_mask(rn)});")
+                    self.emit(f"uint64_t {mask}[{self.out_arrays(rn)[1]}] = {{UINT64_C({self.out_start_mask(rn)})}};")
                     out.append(ref)
-                    out.append("&" + mask)
+                    out.append(mask)
                     for i, (path, _, miss) in enumerate(self.out_leaves(rn)):
                         if not miss:                                              # a default, or a map, set or interface
                             continue
-                        self.after_call.append(f'if (!({mask} & (UINT64_C(1) << {i}))) rt_fail({self.line}, '
+                        self.after_call.append(f'if (!({mask}[0] & (UINT64_C(1) << {i}))) rt_fail({self.line}, '
                                                f'"out parameter \'{pname}\' was not fully assigned in {f.name}: \'{".".join((pname, *path))}\' has no value");')
                     continue
                 if intent == "out" and pt.kind == "interface":           # it starts as it is, if it has a value
@@ -4504,8 +4546,9 @@ class Compiler:
     def store_whole(self, view, ft, v, line):
         """The value `v` (one value for every element, or an array of the same shape) stored in the array `view`."""
         if v.t.rank == 0 and ft.kind == "string":                       # each element gets its own copy of the text
+            one = self.tmp_str(f"rt_str_copy({v.atom}, {line})")           # (it may be an element of this array, replaced as we go)
             k = self.loop_var()
-            self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) rt_str_set(&{view}.data[{k}], {v.atom}, {line});")
+            self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) rt_str_set(&{view}.data[{k}], {one}, {line});")
         elif v.t.rank == 0:
             atom = self.narrow(v.atom, v.t.kind, ft.kind, line, f"line {line}")
             k = self.loop_var()
@@ -4532,10 +4575,11 @@ class Compiler:
         """The C initializer of an array descriptor over the values at `place` (which it does not own)."""
         return f"{{ {place}, {{ {', '.join(map(str, shape))} }}, {len(shape)}, {prod(shape)} }}"
 
-    def field_view(self, e):
-        """An array descriptor that points at the array field `e` (not owning it: it is never freed)."""
+    def field_view(self, e, read=True):
+        """An array descriptor that points at the array field `e` (not owning it: it is never freed), to read it or to store in it."""
         ft = self.types[id(e)]
-        self.out_read_check(e)                                              # a field of an out record: assigned yet?
+        if read and id(e) not in self.shape_only:
+            self.out_read_check(e)                                              # a field of an out record: assigned yet?
         if self.is_method_call(e.base) or (isinstance(e.base, Apply) and not e.base.bracket):       # a field of what a call gives
             place = f"{self.value(e.base).atom}.m_{e.field}"
         else:
@@ -4551,13 +4595,15 @@ class Compiler:
         whole = FieldAccess(e.base, e.field, None, e.line)
         t = Type(self.types[id(e)].kind, len(e.args))
         self.types[id(whole)] = t
-        view = self.field_view(whole)
+        part = self.out_array(e)                         # (of an out record: each element picked is checked, not the whole array)
+        view = self.field_view(whole, read=part is None)
         self.types.pop(id(whole), None)                  # (`whole` is gone after this: its id may be another node's later)
         self.n += 1
         name = f"$field{self.n}"
         self.vars[name] = (t, view)
         node = Apply(name, e.args, e.line, 0, True)
         node.msg_name = node.field_of = self.dotted(e)
+        node.out_part = part
         return node
 
     def field_lvalue(self, e):
@@ -4567,8 +4613,15 @@ class Compiler:
         if isinstance(e, Apply):                                      # an element of an array of records
             return self.lvalue(e)
         base = self.field_lvalue(e.base)
+        if self.types[id(e.base)].optional:                           # a field of a record that may be missing
+            message = f"'{self.dotted(e.base)}' is null, so it has no fields (check with present())"
+            self.emit(f"if (!{base}.has) rt_fail({self.line}, {c_string(message)});")
+            base += ".v"
         if e.args is not None:                                        # an element of an array field: checked against its size
-            return f"{base}.m_{e.field}[{self.field_offset(e)}]"
+            off = self.field_offset(e)
+            if self.out_array(e) is not None:
+                off = self.last_offset = self.tmp("int64_t", off)
+            return f"{base}.m_{e.field}[{off}]"
         return f"{base}.m_{e.field}"
 
     def constructor(self, e):
@@ -5424,7 +5477,7 @@ class Compiler:
         if name == "need":                                        # the value, or the interpreter's message when there is none
             v = self.value(e.args[0])
             return self.unwrap(v, NEED_NULL, self.where_top) if v.t.optional else v
-        if name == "size" and isinstance(e.args[0], FieldAccess) and e.args[0].args is None:       # the size written in the record
+        if name == "size" and isinstance(e.args[0], FieldAccess) and id(e.args[0]) in self.size_known:       # the size written in the record
             a = e.args[0]
             shape = self.field_shape(a)
             if len(e.args) == 1 or e.args[1].value in range(1, len(shape) + 1):
@@ -6292,16 +6345,18 @@ class Compiler:
             return
         if isinstance(target, FieldAccess) and self.field_section(target):            # x.v[2:3] = [8.0, 9.0]
             node = self.field_section_view(target)
-            self.assign_section(SimpleNamespace(target=node, value=s.value), self.vars[node.name][0])
+            plan = self.assign_section(SimpleNamespace(target=node, value=s.value), self.vars[node.name][0])
+            if (part := node.out_part) is not None:
+                self.section_loops(node, plan, lambda pos, k: self.emit(f"rt_out_set(set_{part[0]}, {part[1]}, {part[2]}, {pos}, {part[3]});"))
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1 and isrec(self.types[id(target)]):
-            self.store_records(lambda: self.field_view(target), self.types[id(target)], s.value, line)     # q.pts = [...]
+            self.store_records(lambda: self.field_view(target, read=False), self.types[id(target)], s.value, line)     # q.pts = [...]
             self.out_mark(target)
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1:      # a whole array field
             ft = self.types[id(target)]
+            view = self.field_view(target, read=False)
             v = self.value(s.value)
-            view = self.field_view(target)
             self.store_whole(view, ft, v, line)
             self.out_mark(target)
             return
@@ -6313,7 +6368,9 @@ class Compiler:
         if isinstance(target, FieldAccess):
             ft = self.types[id(target)]
             lv = self.field_lvalue(target)
+            off = self.last_offset
             self.store(lv, self.typed(s.value, ft, f'line {line}'), skind(ft))
+            self.last_offset = off
             self.out_mark(target)                                                   # now assigned
             return
         t = self.vars[target.name][0]
@@ -6433,18 +6490,18 @@ class Compiler:
             if v.t.rank == 0:
                 one = self.tmp_str(f"rt_str_copy({v.atom}, {line})")           # (it may be an element of this array, replaced as we go)
                 self.section_loops(target, plan, lambda pos, k: self.emit(f"rt_str_set(&{arr}.data[{pos}], {one}, {line});"))
-                return
+                return plan
             self.n += 1
             shape = f"sh{self.n}"
             counts = ", ".join([p[3] for p in slices] + ["1"] * (3 - len(slices)))
             self.emit(f"int64_t {shape}[3] = {{{counts}}};")
             self.emit(f"rt_same_shape({shape}, {len(slices)}, {v.atom}.shape, {v.atom}.rank, 1, {line});")
             self.section_loops(target, plan, lambda pos, k: self.emit(f"rt_str_set(&{arr}.data[{pos}], {v.atom}.data[{k}], {line});"))
-            return
+            return plan
         if v.t.rank == 0:
             atom = self.narrow(v.atom, v.t.kind, t.kind, line, what)
             self.section_loops(target, plan, lambda pos, k: self.emit(f"{arr}.data[{pos}] = {atom};"))
-            return
+            return plan
         self.n += 1
         shape = f"sh{self.n}"
         counts = ", ".join([p[3] for p in slices] + ["1"] * (3 - len(slices)))
@@ -6452,6 +6509,7 @@ class Compiler:
         self.emit(f"rt_same_shape({shape}, {len(slices)}, {v.atom}.shape, {v.atom}.rank, 1, {line});")
         x = lambda k: self.narrow(self.elem(v, k), v.t.kind, t.kind, line, what)
         self.section_loops(target, plan, lambda pos, k: self.emit(f"{arr}.data[{pos}] = {x(k)};"))
+        return plan
 
     def st_allocate(self, s):
         line, t = self.line, self.vars[s.name][0]
@@ -6992,6 +7050,7 @@ class Compiler:
             else:
                 self.vars[name] = (g[1], g[0])
         self.outs = set()                                   # out parameters that are single values (they start unassigned)
+        self.last_offset = None                             # where the last element of an out record's array field lies
         self.out_recs = {}                                  # out parameters that are records: name -> the record (a flag for each field)
         self.allocs = self.allocs_of(body, None)
         for typ, name, intent in params:
@@ -7388,7 +7447,8 @@ class Compiler:
         self.emit("fflush(stdout);")
         self.emit("return 0;")
         inits = [f"    {self.global_init(g)}" for g in self.globals.values() if g is not None]
-        main = ["int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout;"] + inits + self.lines + ["}"]
+        main = ["static int rt_program(void) {"] + inits + self.lines + ["}", "",
+                "int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout;", "    return rt_run(rt_program);", "}"]
         runtime = open(os.path.join(HERE, "cruntime.h")).read()
         flags = []
         if self.release:
@@ -7479,7 +7539,7 @@ def build(src_c, output, release=False, keep=False):
             f.write(src_c)
         if keep:
             shutil.copy(path, output + ".c")
-        r = subprocess.run([cc, *flags, "-o", output, path, "-lm"], capture_output=True, text=True)
+        r = subprocess.run([cc, *flags, "-o", output, path, "-lm", "-pthread"], capture_output=True, text=True)
     return None if r.returncode == 0 else r.stderr.strip() or "the C compiler failed"
 
 

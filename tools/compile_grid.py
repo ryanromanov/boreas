@@ -209,7 +209,7 @@ def run(item):
             return name, "invalid", e.stderr.strip()[-200:]
         c = os.path.join(t, "p.c"); open(c, "w").write(e.stdout)
         b = go(["cc", *c_flags("cc"), "-g", "-O0", "-fsanitize=address,undefined", "-ftrivial-auto-var-init=pattern",
-                "-fno-sanitize-recover=undefined", "-o", "prog", "p.c", "-lm"])
+                "-fno-sanitize-recover=undefined", "-o", "prog", "p.c", "-lm", "-pthread"])
         if b.returncode: return name, "BROKEN", b.stderr[:400]
         r = go(["./prog"], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
         if "AddressSanitizer" in r.stderr or "runtime error:" in r.stderr: return name, "SAN", r.stderr[:500]
