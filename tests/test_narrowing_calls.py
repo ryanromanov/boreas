@@ -91,9 +91,11 @@ class NarrowingCalls(unittest.TestCase):
         self.refused(convert, own="n")
 
     def test_an_array_given_to_a_subroutine_is_not_told_to_convert(self):
+        """A subroutine never runs once per element, so the mistake is the array itself, not its kind."""
         for where in ({"main": "call gs(v)"}, {"main": "call a.p(v)"}, {"main": "call b.p(v)"}, {"inside": "call hs(v)"}):
             with self.subTest(where):
-                self.assertEqual(check_errors(program(**where)), [])
+                (error,) = check_errors(program(**where))
+                self.assertRegex(error[2], "is an array: declare it as|takes a single int8, not an array")
 
     def test_a_map_given_to_a_procedure_parameter_is_declined_not_a_crash(self):
         source = "function t1(function(int) -> int :: h) -> int\n  map[int, int] :: q\n  return h(q)\nend function\n" \
