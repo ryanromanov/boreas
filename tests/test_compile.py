@@ -743,7 +743,7 @@ class ErrorTests(unittest.TestCase):
                 same_as_interpreter(self, source)
 
     def test_conversions_inside_where_match_the_interpreter(self):
-        """`real32(b)`, `int32(n)`, `real(n / 2)` in the value or the mask; one that does not fit names the line of the `where`."""
+        """`real32(b)`, `int32(n)`, `real(n / 2)` in the value or the mask; one that does not fit names its own line."""
         for mask, statement, error in [("b > 2.0", "s = real32(b)", None), ("real32(b) > 2.0", "k = int32(n)", None), ("b > 2.0", "b = real(n / 2)", None),
                                        ("b > 2.0", "b = real(n) / 2", None), ("b > 2.0", "b = sqrt(real(n))", None), ("b > 2.0", "k = int32(b)", None),
                                        ("b > 2.0", "s = real32(b * 1.0e38)", "too large for real32"), ("b > 2.0", "b = real(1 / n[3])", "division by zero"),
@@ -753,11 +753,11 @@ class ErrorTests(unittest.TestCase):
                                                       f"  where {mask} then\n    {statement}\n  end where\n  println(n, b, s, k)"))
                 self.assertEqual(done.returncode, 1 if error else 0, done.stderr)
                 if error:
-                    self.assertIn("line 6: ", done.stderr)
+                    self.assertIn("line 7: ", done.stderr)
                     self.assertIn(error, done.stderr)
 
     def test_need_without_a_value_stops_as_in_the_interpreter(self):
-        """`need(x)` of an absent value: the message, the line (of the whole `where` inside one) and what was printed before."""
+        """`need(x)` of an absent value: the message, the line and what was printed before."""
         rec = "record r\n  int :: a\nend record\nrecord q\n  r? :: at\nend record\n"
         for body in ("int? :: x\nprintln(1)\nprintln(need(x) + 1)", "string? :: x\nstring :: y\nprintln(1)\ny = need(x)",
                      "r? :: x\nr :: y\nprintln(1)\ny = need(x)", "q :: x\nprintln(1)\nprintln(need(x.at).a)",
@@ -799,7 +799,7 @@ class ErrorTests(unittest.TestCase):
 
     def test_where_is_compiled_and_matches_the_interpreter(self):
         """`where mask ... elsewhere ... end where`: masks, nesting, sections, a mask that changes as the body runs, and the error
-        messages and lines (an operator's error names the `where`, a subscript's or a math function's its own line)."""
+        messages and lines (an error names the line of its own statement)."""
         for name, body in WHERE_CASES.items():
             for ieee in (False, True):
                 with self.subTest(name, ieee=ieee):
@@ -1306,8 +1306,6 @@ class RefusalTests(unittest.TestCase):
             self.refused(prog(body), text)
         for body, text in MAP_REFUSED:
             self.refused(prog(body, MAP_DEFS), text)
-        self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  println(floor(z))'), "floor() of a complex number")
-        self.refused(prog('  complex :: z = cmplx(1.0, 2.0)\n  allocatable complex[] :: v\n  allocate v[2]\n  println(sum(v))'), "may be empty")
         self.refused(prog('  println(argument(0))'), "argument() of anything but a literal position")
         self.refused(prog('  real :: x = 1.5\n  println(bessel_jn(x, 1.0))'), "a whole-number order")
         self.refused("module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n", "module constant or variable 'v'")
@@ -1339,7 +1337,7 @@ class RefusalTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmp, "p")))
 
     def test_the_line_is_named(self):
-        self.refused(prog("  complex :: z = cmplx(1.0, 2.0)\n  println(floor(z))"), "(line 3)")
+        self.refused(prog("  println(1)\n  println(argument(0))"), "(line 3)")
 
 
 ARRAY_FIELD_GROUPS = [

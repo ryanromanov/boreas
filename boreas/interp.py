@@ -532,6 +532,15 @@ def _reshape(src, shp):
     return Array(shp.data, list(src.data))
 
 
+def located(err, line):
+    """The error `err`, saying that it happened on `line` when it does not say where yet."""
+    if not line or str(err).startswith("line "):
+        return err
+    found = LangError(f"line {line}: {err}")
+    found.col = err.col
+    return found
+
+
 def _plain_sum(values):
     """The sum, added one at a time from the left starting at 0, as Fortran adds. (Python's own sum() of floats changed in
     3.12 to a compensated sum, so it would print different last digits on different Pythons.)"""
@@ -1930,13 +1939,7 @@ class Interp:
             try:
                 self.exec(s, env)
             except LangError as err:
-                if not str(err).startswith("line "):          # a runtime error says where it happened
-                    line = getattr(s, "line", None)
-                    if line:
-                        located = LangError(f"line {line}: {err}")
-                        located.col = err.col
-                        raise located from None
-                raise
+                raise located(err, getattr(s, "line", None)) from None
 
     def exec(self, s, env):
         k = type(s)
@@ -1953,14 +1956,16 @@ class Interp:
                                 f"out or inout parameter or a module variable ('{ref[2]}')")
             self.write(ref, self.stored(s.value, env) if type(s.target) is Var else self.eval(s.value, env), s.line)
         elif k is If:
-            for cond, body in s.branches:
-                if isinstance(cond, IsType):
-                    inner = self.type_test(cond, env)
-                    if inner is not None:
-                        self.exec_block(body, inner)
-                        return
-                elif self.truth(self.eval(cond, env)):
-                    self.exec_block(body, env)
+            for i, (cond, body) in enumerate(s.branches):
+                try:
+                    if isinstance(cond, IsType):
+                        inner = self.type_test(cond, env)
+                    else:
+                        inner = env if self.truth(self.eval(cond, env)) else None
+                except LangError as err:                   # an `else if` names its own line, not the line of the `if`
+                    raise located(err, s.lines[i] if s.lines and len(s.lines) == len(s.branches) else s.line) from None
+                if inner is not None:
+                    self.exec_block(body, inner)
                     return
             self.exec_block(s.orelse, env)
         elif k is Where:
@@ -2385,9 +2390,9 @@ class Interp:
         if not empty:
             return result
         t = self.static_type(e)
-        if t is None or t.kind not in ("real", "real32", "int8", "int16", "int32"):
+        if t is None or t.kind not in ("real", "real32", "complex", "int8", "int16", "int32"):
             return result
-        make = float if t.kind == "real" else Real32 if t.kind == "real32" else INT_CLASS[t.kind]
+        make = float if t.kind == "real" else complex if t.kind == "complex" else Real32 if t.kind == "real32" else INT_CLASS[t.kind]
         if any(x not in (0, 1) for x in (result.data if isinstance(result, Array) else [result])):
             return result
         if isinstance(result, Array):
@@ -3462,22 +3467,29 @@ class Interp:
             for st in body:
                 if isinstance(st, Comment):
                     continue
-                if isinstance(st, Where):
-                    self.exec_where(st, env, chosen)
-                    continue
-                current = self.eval(st.target, env)
-                value = self.eval(st.value, env)
-                if not isinstance(current, Array) or current.shape != mask.shape:
-                    raise LangError(f"line {st.line}: inside 'where' every target must be an array with the "
-                                    f"mask's shape {list(mask.shape)}")
-                if isinstance(value, Array):
-                    if value.shape != mask.shape:
-                        raise LangError(f"line {st.line}: the value has shape {list(value.shape)}, "
-                                        f"but the mask has shape {list(mask.shape)}")
-                    new = [v if m else c for m, v, c in zip(chosen.data, value.data, current.data)]
-                else:
-                    new = [value if m else c for m, c in zip(chosen.data, current.data)]
-                self.exec(Assign(st.target, Evaluated(Array(mask.shape, new)), st.line, st.update), env)
+                try:                                      # an error names the line of its own statement, not of the whole `where`
+                    if isinstance(st, Where):
+                        self.exec_where(st, env, chosen)
+                    else:
+                        self.where_assign(st, env, mask, chosen)
+                except LangError as err:
+                    raise located(err, st.line) from None
+
+    def where_assign(self, st, env, mask, chosen):
+        """One assignment inside a `where`: the elements `chosen` get the new value, the others keep what they have."""
+        current = self.eval(st.target, env)
+        value = self.eval(st.value, env)
+        if not isinstance(current, Array) or current.shape != mask.shape:
+            raise LangError(f"line {st.line}: inside 'where' every target must be an array with the "
+                            f"mask's shape {list(mask.shape)}")
+        if isinstance(value, Array):
+            if value.shape != mask.shape:
+                raise LangError(f"line {st.line}: the value has shape {list(value.shape)}, "
+                                f"but the mask has shape {list(mask.shape)}")
+            new = [v if m else c for m, v, c in zip(chosen.data, value.data, current.data)]
+        else:
+            new = [value if m else c for m, c in zip(chosen.data, current.data)]
+        self.exec(Assign(st.target, Evaluated(Array(mask.shape, new)), st.line, st.update), env)
 
     def result_value(self, f, typ, value):
         """One result of `f`, converted to its declared type."""
