@@ -695,6 +695,14 @@ static void rt_init_shape_error(const int64_t *init, int ri, const int64_t *shap
     rt_fail(line, "initializer has shape %s, '%s' has shape %s", x, name, y);
 }
 
+/* the array given for a field of a record in its constructor has the field's shape, or the interpreter's message */
+static inline void rt_check_field_shape(const int64_t *want, int rw, const int64_t *got, int rg, const char *field, const char *rec, int line) {
+    if (rt_shape_same(want, rw, got, rg)) return;
+    char x[96], y[96];
+    rt_shape_text(x, want, rw); rt_shape_text(y, got, rg);
+    rt_fail(line, "field '%s' of %s is an array of shape %s, got shape %s", field, rec, x, y);
+}
+
 /* an array as text: [1, 2, 3], and a matrix by rows: [[1, 2], [3, 4]] */
 #define RT_DEFINE_WRITE(NAME, T, WRITE)                                                                            \
     static void rt_write_##NAME##_arr(const rt_##NAME##_arr *a) {                                                  \
