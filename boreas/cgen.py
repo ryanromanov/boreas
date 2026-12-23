@@ -6244,13 +6244,13 @@ class Compiler:
     def map_element(self, e):
         """`m["a"][i]` of an array in a map: the element (the key is looked up first, then the subscript checked)."""
         arr = self.map_read(e)
-        self.element_entry = self.last_entry               # (the subscript may read another map)
+        entry = self.last_entry
         rank, idx = arr.t.rank, []
         for d, x in enumerate(e.chain):                   # each subscript checked as soon as it is worked out
             i = self.tmp("int64_t", self.scalar(x, "int"))
             self.emit(f"rt_check_index({i}, {arr.atom}.shape[{d}], {d + 1}, {rank}, {self.line});")
             idx.append(i)
-        self.element_at = idx
+        self.element_entry, self.element_at = entry, idx    # (set last: a subscript may itself read an element of a map)
         if rank == 1:
             return arr, idx[0]
         off = f"({idx[-1]} - 1)"

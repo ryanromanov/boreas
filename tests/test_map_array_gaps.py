@@ -503,6 +503,14 @@ end program
 """)
         self.assertEqual(out.stdout.count("i 1"), 2)
 
+    def test_a_subscript_that_reads_the_same_map(self):
+        for body in ('call two(@m["b"][m["a"][1]:1], @m["a"][m["b"][1] - 3:1])', 'call pel(@m["b"][m["a"][1]], m["a"][1])',
+                     'call vecel(@m["b"], @m["a"][m["b"][1] - 2])', 'call vecel(@m["b"][m["a"][1]:1], @m["a"][m["a"][2]])',
+                     'call vecel(@b.m["a"], @m["a"][b.m["a"][2]])'):
+            with self.subTest(body):
+                out = same_as_interpreter(self, program(DEFS, body + "; println(m, b)", "int"))
+                self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_two_entries_of_a_map_field_in_one_call(self):
         out = same_as_interpreter(self, """record box
   map[string, int[]] :: m
