@@ -13,7 +13,7 @@ import re
 from types import SimpleNamespace
 from . import types as T
 from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Deallocate, Decl, ResultList, ReturnMany, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
-                     CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Return, Select, SelectExpr, Break, Exit, SelectType, Slice, Str, Unary, Var,
+                     CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Print, Return, Select, SelectExpr, Break, Exit, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
 from .tree import STATEMENTS, bodies, children, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
@@ -271,6 +271,11 @@ def empty_literal(e):
     return type(e) is ArrayLit and all(empty_literal(x) for x in e.items)
 
 
+def null_item(items):
+    """The place (from 1) of the first `null` written among the items of an array literal, generators included, or None."""
+    return next((n for n, x in enumerate(items, 1) if type(x) is Null or type(x) is Gen and null_item(x.body)), None)
+
+
 def leaves(items):
     """The values of an array literal's items, with each generator's body in place of the generator."""
     for x in items:
@@ -346,6 +351,7 @@ class Checker:
         self.errors = []                # (line, col, message, length): mistakes the checker is sure of
         self.conv = {}                  # id(node) -> the type its value is converted to where it is used (for the compiler)
         self.map_fields = {}            # id(`r.m[k]`) -> the type of the map that is a field
+        self.printed = ()               # ids of the arguments of the println being looked at
         self.where = {}                 # error -> the statement it was found in
         self.line = 0                   # the line of the statement being looked at
         self.stmt = None                # ... and the statement itself
@@ -465,6 +471,7 @@ class Checker:
             self.line = getattr(s, "line", 0) or self.line
             self.stmt = s
             here = {**env, **over[id(s)]} if id(s) in over else env
+            self.printed = {id(a) for a in s.args} if isinstance(s, Print) else ()
             for operand in self.operands(s):
                 self.expr(operand, here)
             self.check_statement(s, here)
@@ -536,6 +543,7 @@ class Checker:
             return REAL if e.name == "pi" else UNKNOWN
         if k is Unary:
             t = self.expr(e.operand, env)
+            self.bare_empty([e.operand])
             if not t.known:
                 return UNKNOWN
             if self.plain(t) and t.kind in ("map", "set"):
@@ -553,6 +561,8 @@ class Checker:
             return self.field(e, env)
         if k is ArrayLit:
             t = self.array_literal(e.items, 1, env)
+            if id(e) not in self.printed and (n := null_item(e.items)):
+                self.error(f"an array cannot hold null: item {n} of the array literal is null")
             for x in e.items:
                 xt = self.type_of_node(x) if not isinstance(x, Gen) else UNKNOWN
                 if xt.known and xt.rank >= 2:
@@ -564,6 +574,10 @@ class Checker:
                 self.expr(row, env)
             bad = next(((n, m) for n, row in enumerate(e.rows, 1) for m, x in enumerate(row, 1)
                         if self.type_of_node(x).known and self.type_of_node(x).rank > 0), None)
+            for n, row in enumerate(e.rows, 1):
+                if id(e) not in self.printed and (m := null_item(row)):
+                    self.error(f"an array cannot hold null: row {n}, item {m} of the matrix literal is null")
+                    break
             if bad:
                 self.error(f"a matrix literal holds single values, but row {bad[0]}, item {bad[1]} is an array; "
                            f"use reshape() or build the rows separately", e)
@@ -580,8 +594,9 @@ class Checker:
                     self.error(f"the {what} of a generator must be an integer, got {t.kind}", e)
                     break
             ts = self.expr(e.body, inner)
+            ts = [t for t in ts if t.kind != "null"] or ts[:1]            # (null has no kind; println shows it)
             if len(ts) == 1:
-                return ts[0]
+                return ts[0].unwrapped() if ts[0].optional else ts[0]      # (the body says whether the value may be missing)
             if ts and all(t.known and t.rank <= 1 for t in ts):          # `(k, -k do k = 1, 3)`: one kind
                 if len({t.kind for t in ts}) == 1 and ts[0].kind != "record":
                     return Type(ts[0].kind, 0)
@@ -670,6 +685,8 @@ class Checker:
             return LOGICAL
         if "map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind):
             self.collection_binary(e, lt, rt)
+        if empty_literal(e.left) and empty_literal(e.right):
+            self.bare_empty([e.left])
         for node, other in ((e.left, rt), (e.right, lt)):    # v == []
             if empty_literal(node) and (op in ("==", "/=") or other.is_number and op not in ("and", "or")
                                         or other.kind == "string" and op in ("+", "<", "<=", ">", ">=")):
@@ -725,6 +742,14 @@ class Checker:
             for x in node.items:                             # [[], []]
                 self.settle_empty(x, target)
 
+    def bare_empty(self, nodes):
+        """`[]` among `nodes`, values that nothing gives a kind (printed, given to a built-in, walked by a loop): a mistake."""
+        for x in nodes:
+            inner = x.values or () if isinstance(x, CollLit) else [x, *x.items] if isinstance(x, ArrayLit) else [x]
+            if any(empty_literal(y) and not self.type_of_node(y).known for y in inner):
+                return self.error("nothing here says what kind of array '[]' is; store it in a declared array first, "
+                                  "such as 'allocatable int[] :: a'")
+
     def items_type(self, items, rank, env, infer_items=True):
         ts = [self.types[id(x)] if id(x) in self.types else (self.expr(x, env) if infer_items else UNKNOWN) for x in items]
         if any(empty_literal(x) for x in items):             # [a, []]: an empty array adds nothing, so not a kind either
@@ -735,13 +760,12 @@ class Checker:
             return t
         if not ts or not all(t.known for t in ts):
             return UNKNOWN
+        if len({t.kind == "null" for t in ts}) == 2:         # [1, 2.5, null]: the kind of the other items (null has no kind)
+            return self.items_type([x for x, t in zip(items, ts) if t.kind != "null"], rank, env, infer_items)
         if all(t.is_number and t.rank in (0, 1) for t in ts):
-            kind = self.one_kind(list(leaves(items)), "items of the array literal", None)
+            kind = self.one_kind([x for x in leaves(items) if type(x) is not Null], "items of the array literal", None)
             return Type(kind, rank) if kind is not None else UNKNOWN
         kinds = {(t.kind, t.name) for t in ts}
-        if len(kinds) == 2 and ("null", "") in kinds and all(t.rank == 0 for t in ts) \
-                and next(k for k in kinds if k[0] != "null")[0] in (*NARROW_INTS, "int", "real", "real32", "logical", "string"):
-            kinds.discard(("null", ""))                     # [1, null]: the kind of the other items (null has no kind)
         if len(kinds) == 1 and all(t.rank in (0, 1) for t in ts):
             kind, name = next(iter(kinds))
             return Type(kind, rank, False, name)
@@ -885,6 +909,7 @@ class Checker:
         if name in scope.funcs:
             if not scope.funcs[name].is_sub:
                 self.check_call(scope.funcs[name], arg_nodes, e)
+                args = [self.type_of_node(a) if empty_literal(a) else t for a, t in zip(arg_nodes, args)]
             return self.call_result(scope.funcs[name], args)
         from .interp import ELEMENTAL
         if name in ELEMENTAL and name not in ("merge", "max", "min"):
@@ -892,6 +917,12 @@ class Checker:
                 if a.known and a.kind in ("string", "logical"):
                     self.error(f"{name}(): needs numbers, got {a.kind}", e, len(name))
                     break
+        if name == "merge" and len(args) == 3:               # merge([], v, mask)
+            self.settle_empty(arg_nodes[0], args[1])
+            self.settle_empty(arg_nodes[1], args[0])
+            args = [self.type_of_node(a) if empty_literal(a) else t for a, t in zip(arg_nodes, args)]
+        if name in ELEMENTAL_OR_BUILTIN():
+            self.bare_empty(arg_nodes)
         self.check_builtin(name, arg_nodes, args, e)
         if name in VALUE_DEPENDENT:
             self.value_dependent.append((e.line, f"{name}() gives an int or an int32 depending on its value"))
@@ -1524,7 +1555,7 @@ class Checker:
     def constant(cls, e):
         """Whether `e` is made only of number literals (`100`, `-1`, `2 * 50`, `[1, 2, 3]`, `nan()`, `-infinity()`): such a value is stored in a
         narrower kind without a conversion, as in Go and Swift, and checked against the value."""
-        if type(e) is Num:
+        if type(e) in (Num, Null):                       # (null in a literal is its own mistake)
             return True
         if type(e) is Apply and e.name in ("nan", "infinity") and not e.args and not e.bracket:
             return True                                  # exact in a real32 too
@@ -1758,6 +1789,10 @@ class Checker:
 
     def check_statement(self, s, env):
         self.check_fixed_writes(s)
+        if isinstance(s, Print):
+            self.bare_empty(s.args)
+        elif isinstance(s, DoEach):
+            self.bare_empty([s.source])
         if isinstance(s, Assign):
             self.settle_empty(s.value, self.type_of_node(s.target))
         elif isinstance(s, Decl) and s.init is not None:
@@ -2021,7 +2056,7 @@ class Checker:
             return
         scope = self.interp.scopes.get(id(f), self.scope)
         for (typ, _, intent), a in zip(f.params, args):
-            if intent == "in" and isinstance(typ, str) and typ.endswith("]"):
+            if intent == "in" and isinstance(typ, str) and (typ.endswith("]") or typ in SCALAR_TYPES() and not f.is_sub):
                 self.settle_empty(a, parse(typ, scope))
         types = [self.type_of_node(a) for a in args]
         each = f.ret is not None and any(isinstance(typ, str) and typ in SCALAR_TYPES() and t.known and t.rank > 0

@@ -3061,6 +3061,8 @@ class Compiler:
             self.refuse("a map or set used in an expression", e)
         if id(e) in self.iface_literals:                  # (records of several types, stored item by item: st_assign)
             return
+        if kind in (ArrayLit, MatrixLit, Gen) and t is not None and t.kind == "null" and (kind is Gen or id(e) in self.opt_lits):
+            return                                        # println([null, null])
         if not self.kind_ok(t):
             self.refuse(f"an expression of type {t if t is not None else 'unknown'}", e)
 
@@ -3164,11 +3166,16 @@ class Compiler:
             and (not absent_ok(x) or id(e) in self.opt_lits)
             for item in e.items)                         # (an optional one only where it is stored or printed: see opt_literal)
 
+    def strung(self, e):
+        """Does the array literal `e` have a generator or an array in it, so that its length is only known when it has run?"""
+        return isinstance(e, ArrayLit) and any(isinstance(x, Gen) or (t := self.types.get(id(x))) is not None and t.rank == 1 for x in e.items)
+
     def check_dynamic_literal(self, e):
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
         together; the literal's length is only known when it has run."""
         lt = self.types.get(id(e))
-        if lt is None or lt.kind not in (*CKINDS, "string") or lt.rank != 1 or lt.optional:
+        if lt is None or lt.rank != 1 or lt.optional or lt.kind not in (*CKINDS, "string") \
+                and not (lt.kind == "null" and id(e) in self.opt_lits):
             self.refuse("an array literal with a generator or an array in it whose type is not known", e)
 
         def widens(kind):                  # (every item that is not a number written out has the literal's kind: see one_kind)
@@ -3186,6 +3193,8 @@ class Compiler:
                     continue
                 t = self.types.get(id(x))
                 written = literal_number(x) is not None and t is not None and t.rank == 0
+                if absent_ok(t) and id(e) in self.opt_lits and (t.kind == "null" or widens(t.kind)):
+                    continue                          # null, or an optional value (see opt_literal)
                 if t is None or t.rank > 1 or t.optional or t.kind not in (*CKINDS, "string") \
                         or not (widens(t.kind) or written):
                     self.refuse("an array literal with items that are not numbers, logicals or texts of one kind", e)
@@ -4055,9 +4064,11 @@ class Compiler:
     def dynamic_literal(self, e, kind):
         """An array literal with generators or arrays in it: every value is pushed on a list in order, then the array is made."""
         line = self.line
-        vec = self.tmp(f"rt_vec_{kind}", "{0}")
-        self.temps.append((f"vec_{kind}", vec))
-        self.splice(e.items, vec, kind)
+        vec, has = self.strung_items(e, kind)
+        if has is not None:
+            k = self.loop_var()
+            self.emit(f'for (int64_t {k} = 0; {k} < {has}.n; {k}++) if (!{has}.p[{k}]) rt_fail({line}, "an array cannot hold null: '
+                      f'item %lld of the array literal has no value (check with present() or use ?\\?)", (long long)({k} + 1));')
         res = self.tmp_array(kind, 1)
         if kind == "string":
             self.emit(f"rt_vec_to_string(&{res}, &{vec}, {line});")
@@ -4066,21 +4077,51 @@ class Compiler:
         self.emit(f"if ({vec}.n) memcpy({res}.data, {vec}.p, (size_t){vec}.n * sizeof({res}.data[0]));")
         return V(Type(kind, 1), res)
 
-    def splice(self, nodes, vec, kind):
+    def strung_items(self, e, kind):
+        """The values of the array literal `e` pushed on a list in order; and, when some may be absent, a list that says for
+        each whether it is there (an absent one is a zero value in the first)."""
+        vec = self.tmp(f"rt_vec_{kind}", "{0}")
+        self.temps.append((f"vec_{kind}", vec))
+        has = None
+        if id(e) in self.opt_lits:
+            has = self.tmp("rt_vec_logical", "{0}")
+            self.temps.append(("vec_logical", has))
+        self.splice(e.items, vec, kind, has)
+        return vec, has
+
+    def splice(self, nodes, vec, kind, has=None):
+        zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
         for x in nodes:
             if isinstance(x, Gen):
-                self.generator(x, vec, kind)
+                self.generator(x, vec, kind, has)
                 continue
             t = self.types[id(x)]
+            if absent_ok(t):
+                there, value = "false", zero
+                if t.kind != "null":
+                    v = self.raw(x)
+                    held = self.tmp(cscalar(v.t), v.atom)
+                    there = f"{held}.has"
+                    value = f"({there} ? {held + '.v' if kind == 'string' else self.cast(held + '.v', t.kind, kind)} : {zero})"
+                self.emit(f"rt_push_{kind}(&{vec}, {value}, {self.line});")
+                self.emit(f"rt_push_logical(&{has}, {there}, {self.line});")
+                continue
             if t.rank == 0:
+                if has is not None:
+                    self.emit(f"rt_push_{kind}(&{vec}, {self.scalar(x, kind)}, {self.line});")
+                    self.emit(f"rt_push_logical(&{has}, true, {self.line});")
+                    continue
                 self.emit(f"rt_push_{kind}(&{vec}, {self.scalar(x, kind)}, {self.line});")
                 continue
             v = self.value(x)
             k = self.loop_var()
             self.emit(f"for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) rt_push_{kind}(&{vec}, "
                       f"{f'{v.atom}.data[{k}]' if kind == 'string' else self.cast(self.elem(v, k), v.t.kind, kind)}, {self.line});")
+            if has is not None:
+                k = self.loop_var()
+                self.emit(f"for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) rt_push_logical(&{has}, true, {self.line});")
 
-    def generator(self, g, vec, kind):
+    def generator(self, g, vec, kind, has=None):
         """`(value do i = lo, hi, step)`: the bounds are worked out (in that order) and checked, then the body runs for each i,
         which exists only inside and hides any variable of the same name."""
         line = g.line or self.line
@@ -4096,7 +4137,7 @@ class Compiler:
         saved = self.vars.get(g.var)
         self.vars[g.var] = (Type("int"), name)
         saved_temps, self.temps = self.temps, []
-        self.splice(g.body, vec, kind)
+        self.splice(g.body, vec, kind, has)
         for k_, name_ in self.temps:
             self.emit(f"rt_free_{k_}(&{name_});")
         self.temps = saved_temps
@@ -4617,19 +4658,22 @@ class Compiler:
         t = self.types.get(id(e))
         if not (isinstance(e, (ArrayLit, MatrixLit)) and lit_items(e) and t is not None and not t.optional
                 and t.rank == (1 if isinstance(e, ArrayLit) else 2)
-                and t.kind in (*KINDS, "string")):
+                and (t.kind in (*CKINDS, "string") or t.kind == "null" and use == "print")):
             return
-        items = lit_items(e)
+        items = opened(lit_items(e))
         its = [self.types.get(id(x)) for x in items]
-        if any(isinstance(x, Gen) or xt is None or xt.rank != 0 for x, xt in zip(items, its)) or not any(absent_ok(xt) for xt in its):
+        if any(xt is None or xt.rank not in (0, 1) or xt.rank == 1 and xt.optional for xt in its) or not any(absent_ok(xt) for xt in its):
             return
-        if any(xt.kind != "null" and ((xt.kind == "string") != (t.kind == "string") or xt.kind == "complex") for xt in its):
+        if any(xt.kind != "null" and ((xt.kind == "string") != (t.kind == "string") or xt.kind == "complex" and t.kind != "complex") for xt in its):
             return
+        if use != "print" and self.strung(e):
+            use = "hold"                 # (a value the program has tested: the checker reports any other)
         if use != "print" and ((t.kind in WHOLE and use in WHOLE and WHOLE.index(use) < WHOLE.index(t.kind))
                                or (t.kind == "real" and use == "real32")):
             return          # (an item that does not fit would be the interpreter's error before a later absent one)
         self.opt_lits[id(e)] = use
         self.opt_ok.update(id(x) for x, xt in zip(items, its) if absent_ok(xt))
+        self.opt_ok.update(id(g) for g in walk(e) if isinstance(g, Gen))
 
     def may_be_null(self, node, message):
         """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with the
@@ -6779,6 +6823,11 @@ class Compiler:
     def st_print(self, s):
         parts = []
         for a in s.args:
+            if self.opt_lits.get(id(a)) == "print" and self.strung(a):          # [v, k]: as a list, with the absent items marked
+                kind = self.types[id(a)].kind
+                kind = "logical" if kind == "null" else kind             # (nothing but nulls: any kind will do)
+                parts.append(("strung", kind, self.strung_items(a, kind)))
+                continue
             if self.opt_lits.get(id(a)) == "print":            # [k, 1]: every item worked out (held), then written one by one
                 kind = self.types[id(a)].kind
                 items = []
@@ -6812,6 +6861,12 @@ class Compiler:
                 self.emit("rt_write_sep();")
             if kind == "null":
                 self.emit('rt_write_str("null");')
+            elif kind == "strung":
+                (vec, has), k = atom, self.loop_var()
+                self.emit("fputc('[', rt_out);")
+                self.emit(f'for (int64_t {k} = 0; {k} < {vec}.n; {k}++) {{ if ({k}) fputs(", ", rt_out); '
+                          f'if ({has}.p[{k}]) {WRITERS[rank]}({vec}.p[{k}]); else rt_write_str("null"); }}')
+                self.emit("fputc(']', rt_out);")
             elif kind == "optlit":                     # a matrix literal is written by rows: [[1, 2], [3, 4]]
                 items, cols = atom
                 self.emit("fputc('[', rt_out);")
@@ -7326,6 +7381,11 @@ def is_clang(cc):
 def lit_items(e):
     """The items of an array or matrix literal, in reading order."""
     return list(e.items) if isinstance(e, ArrayLit) else [x for row in e.rows for x in row]
+
+
+def opened(items):
+    """The items of an array literal, with what a generator gives in its place."""
+    return [y for x in items for y in (opened(x.body) if isinstance(x, Gen) else [x])]
 
 
 def absent_ok(t):
