@@ -689,7 +689,8 @@ class Checker:
             self.bare_empty([e.left])
         for node, other in ((e.left, rt), (e.right, lt)):    # v == []
             if empty_literal(node) and (op in ("==", "/=") or other.is_number and op not in ("and", "or")
-                                        or other.kind == "string" and op in ("+", "<", "<=", ">", ">=")):
+                                        or other.kind == "string" and op in ("+", "<", "<=", ">", ">=")
+                                        or other.kind == "logical" and op in ("and", "or")):
                 self.settle_empty(node, other)
         lt, rt = self.type_of_node(e.left), self.type_of_node(e.right)
         if not (lt.known and rt.known):
@@ -743,12 +744,24 @@ class Checker:
                 self.settle_empty(x, target)
 
     def bare_empty(self, nodes):
-        """`[]` among `nodes`, values that nothing gives a kind (printed, given to a built-in, walked by a loop): a mistake."""
-        for x in nodes:
-            inner = x.values or () if isinstance(x, CollLit) else [x, *x.items] if isinstance(x, ArrayLit) else [x]
-            if any(empty_literal(y) and not self.type_of_node(y).known for y in inner):
-                return self.error("nothing here says what kind of array '[]' is; store it in a declared array first, "
-                                  "such as 'allocatable int[] :: a'")
+        """`[]` among `nodes`, values of one kind (the values of a map literal, the arguments of max): it takes the kind of
+        another one. When there is none (`println([])`, `sum([])`) nothing says what kind of array it is: a mistake."""
+        empties = [x for x in nodes if empty_literal(x) and not self.type_of_node(x).known]
+        if not empties:
+            return
+        others = [t for x in nodes if not empty_literal(x) and (t := self.type_of_node(x)).kind != "null"]
+        for t in others:
+            for x in empties:
+                self.settle_empty(x, t)
+        if not others:                                       # (one whose type is not known may still say it)
+            self.error("nothing here says what kind of array '[]' is; store it in a declared array first, "
+                       "such as 'allocatable int[] :: a'")
+
+    def alone(self, x):
+        """`x` is printed, given to a built-in or walked by a loop: no place says what kind a `[]` in it is."""
+        self.bare_empty(x.values or () if isinstance(x, CollLit) else [x])
+        if isinstance(x, ArrayLit) and not empty_literal(x):
+            self.bare_empty(x.items)                         # [[], null]
 
     def items_type(self, items, rank, env, infer_items=True):
         ts = [self.types[id(x)] if id(x) in self.types else (self.expr(x, env) if infer_items else UNKNOWN) for x in items]
@@ -917,12 +930,12 @@ class Checker:
                 if a.known and a.kind in ("string", "logical"):
                     self.error(f"{name}(): needs numbers, got {a.kind}", e, len(name))
                     break
-        if name == "merge" and len(args) == 3:               # merge([], v, mask)
-            self.settle_empty(arg_nodes[0], args[1])
-            self.settle_empty(arg_nodes[1], args[0])
-            args = [self.type_of_node(a) if empty_literal(a) else t for a, t in zip(arg_nodes, args)]
         if name in ELEMENTAL_OR_BUILTIN():
-            self.bare_empty(arg_nodes)
+            together = 2 if name in ("merge", "dot_product", "matmul") else len(args) if name in ELEMENTAL else 0
+            self.bare_empty(arg_nodes[:together])            # max(a, []): the kind of the other
+            for a in arg_nodes[together:]:
+                self.alone(a)
+            args = [self.type_of_node(a) if empty_literal(a) else t for a, t in zip(arg_nodes, args)]
         self.check_builtin(name, arg_nodes, args, e)
         if name in VALUE_DEPENDENT:
             self.value_dependent.append((e.line, f"{name}() gives an int or an int32 depending on its value"))
@@ -1790,9 +1803,13 @@ class Checker:
     def check_statement(self, s, env):
         self.check_fixed_writes(s)
         if isinstance(s, Print):
-            self.bare_empty(s.args)
+            for a in s.args:
+                self.alone(a)
         elif isinstance(s, DoEach):
-            self.bare_empty([s.source])
+            if isinstance(s.source, CollLit) and len(s.vars) == 2 and s.source.kind == "map":     # do k, v in {"a": []}
+                for x in s.source.values:
+                    self.settle_empty(x, env.get(s.vars[1], UNKNOWN))
+            self.alone(s.source)
         if isinstance(s, Assign):
             self.settle_empty(s.value, self.type_of_node(s.target))
         elif isinstance(s, Decl) and s.init is not None:

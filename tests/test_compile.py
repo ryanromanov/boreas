@@ -105,6 +105,8 @@ NULL_LITERAL_CASES = {
 # the ones refused before running: they use a value that may be missing
 NULL_LITERAL_MISSING = {
     "matrix size k absent", "matrix stored k absent", "matrix assigned k absent", "matrix wrong shape k absent"}
+# ... and the ones that write null in a literal that is not printed directly: a mistake found before running
+NULL_LITERAL_MISTAKES = {"size null", "stored null", "assigned null", "null in matrix", "null in sum", "string null stored", "string null size"}
 
 
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
@@ -112,6 +114,15 @@ class NullLiteralTests(unittest.TestCase):
     def test_optional_and_null_items_of_literals_are_the_interpreters(self):
         for name, (defs, body) in NULL_LITERAL_CASES.items():
             with self.subTest(name):
+                if name in NULL_LITERAL_MISTAKES:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = os.path.join(tmp, "p.bor")
+                        with open(path, "w") as f:
+                            f.write(prog(body, defs))
+                        built = boreas("emit-c", path)
+                        self.assertIn("an array cannot hold null", built.stderr)
+                        self.assertTrue(rejected_alike(self, path, built), built.stderr)
+                    continue
                 same_or_missing(self, prog(body, defs), name in NULL_LITERAL_MISSING)
 
 

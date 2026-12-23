@@ -22,6 +22,8 @@ program t
   V? :: p
   int? :: n
   int :: i
+  string :: s
+  V[0] :: w
   a = [L]
 """
 BARE = "nothing here says what kind of array '[]' is"
@@ -75,9 +77,15 @@ class NullItems(unittest.TestCase):
 
     def test_an_empty_array_of_no_kind_is_a_mistake(self):
         for line in ("println([])", "print([])", "println([[], []])", "println([[], null])", 'println({"a": []})', "println(size([]))",
-                     "println(sum([]))", "println(sqrt([]))", "println([] == [])", "println(-[])", "do i in []; println(i); end do"):
+                     "println(sum([]))", "println(sqrt([]))", 'println({"a": [], "b": [[], []]})', "println([] == [])", "println(-[])", "do i in []; println(i); end do"):
             with self.subTest(line):
                 self.refused(BARE, line)
+
+    def test_an_empty_array_takes_the_kind_of_its_neighbour(self):
+        self.assertEqual(self.out("int", 'println({"a": [], "b": [1]}, size({"a": [], "b": [1.5]}), max([], 3), mod([], 3))',
+                                  "g = {}; a = a[1:0]; println(max(a, []), dot_product([], a), (a == a) and [], [] or (a == a))",
+                                  's = "z"; do s, w in {"a": [], "b": []}; println(s, w); end do'),
+                         "{a: [], b: [1]} 2 [] []\n[] 0 [] []\na []\nb []\n")
 
     def test_an_empty_array_with_a_kind(self):
         self.assertEqual(self.out("int", "println([] + 1, [a, []], f([]), size(f([])))"),
