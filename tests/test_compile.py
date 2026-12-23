@@ -1288,7 +1288,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
                      "'a' passed as inout and as another argument of the same call")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
-        self.refused("record r\n  string[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
+        self.refused("record p\n  int :: x\nend record\nrecord r\n  p[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
         self.refused("subroutine s(out string :: x)\n  @x[1] = \"a\"\nend subroutine\n\n" + prog("  string :: w = \"abc\"\n  call s(@w)"),
                      "an assignment to part of a text that is an out parameter")

@@ -16,6 +16,7 @@ import sys
 import subprocess
 import tempfile
 from dataclasses import fields as dataclass_fields
+from math import prod
 from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, CollLit, Comment, Cycle, Deallocate, Decl, Do, DoEach, DoWhile, MapType, SetType, Exit, FieldAccess, If, IsType,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
@@ -334,6 +335,21 @@ class Compiler:
         """The type of a field without its `?`."""
         return fd.type[:-1] if isinstance(fd.type, str) and fd.type.endswith("?") else fd.type
 
+    @staticmethod
+    def shape_of(fd):
+        """The extents of the array field `fd` (written out in the record), or None when it is a single value."""
+        return tuple(d.value for d in fd.dims) if fd.dims else None
+
+    def count_of(self, fd):
+        """How many values the field `fd` holds: they lie one after another in the record, the first dimension fastest."""
+        return prod(self.shape_of(fd) or (1,))
+
+    def dims_ok(self, fd):
+        """Are the extents of the array field `fd` whole numbers written out, one of them for records and interface values and up to
+        MAX_RANK for numbers, logicals and texts?"""
+        return (all(isinstance(d, Num) and type(d.value) is int and d.value >= 0 for d in fd.dims)
+                and 1 <= len(fd.dims) <= (MAX_RANK if self.fbase(fd) in (*CKINDS, "string") else 1))
+
     def fcoll(self, fd):
         """The Type of a field that is a map or set of the kinds the runtime has (else None)."""
         if isinstance(fd.type, (MapType, SetType)):
@@ -529,8 +545,7 @@ class Compiler:
                 iface = base in self.all_ifaces
                 if fd.init is not None and (base in todo or iface or fd.dims is not None and base == "string") \
                         and not (iface and self.fopt(fd)) and not fd.allocatable:
-                    if fd.dims is not None and not (len(fd.dims) == 1 and isinstance(fd.dims[0], Num) and type(fd.dims[0].value) is int
-                                                    and fd.dims[0].value >= 0):
+                    if fd.dims is not None and not self.dims_ok(fd):
                         self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type}[])", line=fd.line)
                     value = self.fold_default(fd, r)              # a record, interface value or text, or an array of them:
                     if value is None:                             # worked out now, written into the record (fill)
@@ -542,8 +557,7 @@ class Compiler:
                 if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None and self.fbase(fd) not in PLAIN_FIELD):
                     self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
                 if fd.dims is not None:                        # a fixed-size array of numbers, records or interface values
-                    d = fd.dims[0] if len(fd.dims) == 1 else None
-                    if not (isinstance(d, Num) and type(d.value) is int and d.value >= 0) or \
+                    if not self.dims_ok(fd) or \
                             (fd.init is not None and (iface or fd.type in todo or fd.type == "string")):
                         self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type}[])", line=fd.line)
                 if iface and fd.init is not None:
@@ -691,7 +705,7 @@ class Compiler:
             return None
         for n in walk(fd.init):
             k = type(n)
-            if k in (Num, Bool, Str, Unary, Binary, ArrayLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
                     or (k is Apply and not n.bracket and not n.chain and n.name in PURE_BUILTINS and n.name not in owner.funcs
                         and n.name not in owner.records):
                 continue
@@ -699,9 +713,9 @@ class Compiler:
         saved, self.interp.scope = self.interp.scope, owner
         try:
             value = self.interp.eval(fd.init, dict(owner.consts))
-            count = fd.dims[0].value if fd.dims else 1
+            count = self.count_of(fd)
             if isinstance(value, Array):
-                if not fd.dims or value.rank != 1 or value.shape[0] != count:
+                if tuple(value.shape) != self.shape_of(fd):
                     return None
                 values = list(value.data)
             else:
@@ -740,7 +754,7 @@ class Compiler:
             return None
         for n in walk(fd.init):
             k = type(n)
-            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
                     or (k is Apply and not n.bracket and not n.chain and n.name not in owner.funcs
                         and (n.name in PURE_BUILTINS or n.name in owner.records)):
                 continue
@@ -760,8 +774,8 @@ class Compiler:
         if fd.dims is None:
             return self.fill(path, fd.type, value)
         if not isinstance(value, Array):                       # one value for every element
-            value = Array((fd.dims[0].value,), [value] * fd.dims[0].value)
-        if len(value.shape) != 1 or value.shape[0] != fd.dims[0].value:
+            value = Array(self.shape_of(fd), [value] * self.count_of(fd))
+        if tuple(value.shape) != self.shape_of(fd):
             return None
         out = []
         for i, x in enumerate(value.data):
@@ -780,7 +794,7 @@ class Compiler:
                 return [f"memset(&{path}, 0, sizeof {path});"]
             inner = self.fill(f"{path}.v", typ[:-1], x)
             return None if inner is None else [f"{path}.has = true;"] + inner
-        if typ in KINDS:
+        if typ in CKINDS:
             lit = self.c_literal(typ, x)
             return None if lit is None else [f"{path} = {lit};"]
         if typ == "string":
@@ -817,7 +831,7 @@ class Compiler:
                 return f"d_{self.ftype(fd)}()"
             inner = self.field_default(SimpleNamespace(name=fd.name, type=self.fbase(fd), init=fd.init, dims=None, line=fd.line), todo, rdef)
             return f"((r_{self.ftype(fd)}){{true, {inner}}})"
-        if not isinstance(fd.init, ArrayLit):
+        if not isinstance(fd.init, (ArrayLit, MatrixLit)):
             try:
                 return self.literal_default(fd)
             except NotCompiled:
@@ -1566,7 +1580,7 @@ class Compiler:
                 self.refuse("a field of a type that is not handled", s)
             ft = self.types[id(root)]
             if ft.rank != 0 and self.field_section(root):                   # x.v[2:3] = ...: numbers or logicals, one or several
-                if not self.fits_array_field(ft.kind, self.types.get(id(s.value))):
+                if not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
                     self.refuse("a value of another kind stored in a section of an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
                     self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
@@ -1576,7 +1590,7 @@ class Compiler:
                     self.refuse("an assignment to a whole array field", s)
                 if isrec(ft):                                               # q.pts = [point(1.0), point(2.0)], or one, or a copy
                     self.same_record(s.value, ft.name, s, rank=1)
-                elif not self.fits_array_field(ft.kind, self.types.get(id(s.value))):
+                elif not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
                     self.refuse("a value of another kind stored in an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
                     self.refuse(f"an assignment to a field of the parameter '{self.root_name(root)}'", s)
@@ -1829,14 +1843,16 @@ class Compiler:
         """Is `e` a whole array field `a.f` (no subscript) of a record that is a variable or an element of an array, an array of
         numbers or logicals with its size written in the record?"""
         t = self.types.get(id(e))
-        return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank == 1
-                and not t.optional and (t.kind in (*KINDS, "string") or isrec(t)) and self.field_array(e)
+        return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank >= 1
+                and not t.optional and (t.kind in (*CKINDS, "string") or isrec(t)) and self.field_array(e)
                 and not (self.types.get(id(e.base)) is not None and self.types[id(e.base)].optional))
 
     def field_element(self, e):
-        """Is `e` one element `a.f[i]` of an array field (a single subscript that is not a range)?"""
-        return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and len(e.args) == 1
-                and not isinstance(e.args[0], Slice) and self.field_array(e))
+        """Is `e` one element `a.f[i]` or `a.f[i, j]` of an array field (no subscript is a range)? With the wrong number of
+        subscripts it is one that stops the program when it gets there."""
+        return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and len(e.args) >= 1
+                and not any(isinstance(a, (Slice, NamedArg)) for a in e.args) and self.field_array(e)
+                and (len(e.args) == len(self.field_shape(e)) or self.dotted(e) is not None))
 
     def fits_array_field(self, kind, vt, ranks=(0, 1)):
         """Can the value of type `vt` be stored in an array field of `kind` (numbers, logicals or texts), as the interpreter does?"""
@@ -1844,20 +1860,24 @@ class Compiler:
             return False
         if kind == "string" or vt.kind == "string":
             return kind == vt.kind
+        if kind == "complex" or vt.kind == "complex":
+            return vt.kind in self.FITS.get(kind, ())
         return vt.kind in KINDS and (vt.kind == "logical") == (kind == "logical")
 
     def field_section(self, e):
-        """Is `e` a section `a.f[lo:hi:step]` of an array field of numbers or logicals of a record?"""
+        """Is `e` a section `a.f[lo:hi:step]` or `a.f[i, :]` of an array field of numbers, logicals or texts of a record?"""
         t = self.types.get(id(e))
         bt = self.types.get(id(e.base)) if isinstance(e, FieldAccess) else None
         return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and not e.call
-                and len(e.args) == 1 and isinstance(e.args[0], Slice) and self.field_array(e) and not bt.optional
-                and t is not None and t.rank == 1 and not t.optional and t.kind in (*KINDS, "string"))
+                and any(isinstance(a, Slice) for a in e.args) and not any(isinstance(a, NamedArg) for a in e.args)
+                and self.field_array(e) and not bt.optional and len(e.args) == len(self.field_shape(e))
+                and t is not None and t.rank == sum(isinstance(a, Slice) for a in e.args) and not t.optional
+                and t.kind in (*CKINDS, "string"))
 
     def field_array(self, e):
         """Is the field `e` names an array field of a record (its size is written in the record)?"""
         bt = self.types.get(id(e.base))
-        return bt is not None and bt.kind == "record" and bt.rank == 0 and self.field_size(bt.name, e.field) is not None
+        return bt is not None and bt.kind == "record" and bt.rank == 0 and self.field_shape(e) is not None
 
     def field_root(self, e, node):
         """The variable a chain of fields `a.b.c` starts at (anything but a plain variable is refused)."""
@@ -2156,7 +2176,7 @@ class Compiler:
                 self.check_entry_arg(a, typ, intent, s)
             if intent in ("out", "inout") and self.field_section(a):          # @x.v[1:2]: a copy, written back after the call
                 at_ = self.types[id(a)]
-                if pk.kind != at_.kind or pk.rank != 1 or pk.optional or self.dotted(a) is None:
+                if pk.kind != at_.kind or pk.rank != at_.rank or pk.optional or self.dotted(a) is None:
                     self.refuse(f"a section of the field '{self.dotted(a) or a.field}' passed as {intent}", s)
             if intent in ("out", "inout") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args) \
                     and not self.section_arg_ok(a, pk):
@@ -2850,9 +2870,10 @@ class Compiler:
                 return
             if e.args is not None:                      # one element of an array field: the subscript is a whole number
                 self.null_subscripts(e.args)            # (r.v[k?])
-                at = self.types.get(id(e.args[0]))
-                if at is None or at.rank != 0 or at.kind not in WHOLE:
-                    self.refuse("an array field subscript that is not a whole number", e)
+                for a in e.args:
+                    at = self.types.get(id(a))
+                    if at is None or at.rank != 0 or at.kind not in WHOLE:
+                        self.refuse("an array field subscript that is not a whole number", e)
             if t.kind == "interface" and self.dotted(e) is None:
                 self.refuse("an interface field of a computed value", e)
             return
@@ -3106,8 +3127,8 @@ class Compiler:
                             self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
                     self.same_record(value, ftp.name, e, rank=1)           # an array of the records (or a literal of ones that fit)
                     continue
-                if len(by_name[fname].dims) != 1 or ftp.kind not in (*KINDS, "string") or ftp.optional \
-                        or not self.fits_array_field(ftp.kind, vt, ranks=(1,)):
+                if ftp.kind not in (*CKINDS, "string") or ftp.optional \
+                        or not self.fits_array_field(ftp.kind, vt, ranks=(1, 2, 3)):
                     self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
                 continue
             if self.fopt(by_name[fname]) or self.is_optional_value(value):
@@ -3654,9 +3675,7 @@ class Compiler:
             self.emit(f"if (!{b.atom}.has) rt_fail({self.line}, {c_string(message)});")
             place = f"{b.atom}.v.m_{e.field}"
             if e.args is not None:
-                i = self.tmp("int64_t", self.scalar(e.args[0], "int"))
-                self.emit(f"rt_check_index({i}, {self.field_size(self.types[id(e.base)].name, e.field)}, 1, 1, {self.line});")
-                place += f"[{i} - 1]"
+                place += f"[{self.field_offset(e)}]"
             return V(ft, self.tmp(cscalar(ft), place))
         if t is FieldAccess and e.chain and self.entry_map(e, True) is not None:     # r.m["a"][i]
             arr, i = self.map_element(e)
@@ -3667,7 +3686,7 @@ class Compiler:
             return V(self.types[id(e)], self.field_lvalue(e))
         if t is FieldAccess and self.field_section(e):              # x.v[1:2]: a copy of the section
             return self.section(self.field_section_view(e))
-        if t is FieldAccess and self.types[id(e)].rank == 1:         # a whole array field: a view of it, in place
+        if t is FieldAccess and self.types[id(e)].rank >= 1:         # a whole array field: a view of it, in place
             return V(self.types[id(e)], self.field_view(e))
         if t is FieldAccess:
             ft = self.types[id(e)]
@@ -3675,9 +3694,7 @@ class Compiler:
                 base = self.value(e.base)
                 place = f"{base.atom}.m_{e.field}"
                 if e.args is not None:
-                    i = self.tmp("int64_t", self.scalar(e.args[0], "int"))
-                    self.emit(f"rt_check_index({i}, {self.field_size(self.types[id(e.base)].name, e.field)}, 1, 1, {self.line});")
-                    place += f"[{i} - 1]"
+                    place += f"[{self.field_offset(e)}]"
                 res = self.tmp(cscalar(ft), place)
             else:
                 self.out_read_check(e)                                      # a field of an out record: assigned yet?
@@ -4497,10 +4514,27 @@ class Compiler:
             self.emit(f"rt_same_shape({view}.shape, {view}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
             self.copy_into(view, ft.kind, v, line, f"line {line}")
 
+    def field_offset(self, e):
+        """Where the element `a.f[i, j]` lies in the array field `a.f`, each subscript checked as soon as it is worked out."""
+        shape = self.field_shape(e)
+        if len(e.args) != len(shape):                                  # the interpreter stops before any subscript is worked out
+            self.emit(f'rt_fail({self.line}, "\'{self.dotted(e)}\' has {len(shape)} dimension(s) but {len(e.args)} subscript(s) were given");')
+            return "0"
+        off, stride = [], 1
+        for d, (a, n) in enumerate(zip(e.args, shape)):
+            i = self.tmp("int64_t", self.scalar(a, "int"))
+            self.emit(f"rt_check_index({i}, {n}, {d + 1}, {len(shape)}, {self.line});")
+            off.append(f"({i} - 1)" if stride == 1 else f"({i} - 1) * {stride}")
+            stride *= n
+        return " + ".join(off)
+
+    def view_of(self, place, shape):
+        """The C initializer of an array descriptor over the values at `place` (which it does not own)."""
+        return f"{{ {place}, {{ {', '.join(map(str, shape))} }}, {len(shape)}, {prod(shape)} }}"
+
     def field_view(self, e):
         """An array descriptor that points at the array field `e` (not owning it: it is never freed)."""
         ft = self.types[id(e)]
-        n = self.field_size(self.types[id(e.base)].name, e.field)
         self.out_read_check(e)                                              # a field of an out record: assigned yet?
         if self.is_method_call(e.base) or (isinstance(e.base, Apply) and not e.base.bracket):       # a field of what a call gives
             place = f"{self.value(e.base).atom}.m_{e.field}"
@@ -4508,19 +4542,20 @@ class Compiler:
             place = self.field_lvalue(e)
         self.n += 1
         name = f"t{self.n}"
-        self.emit(f"rt_{akind(ft)}_arr {name} = {{ {place}, {{ {n} }}, 1, {n} }};")
+        self.emit(f"rt_{akind(ft)}_arr {name} = {self.view_of(place, self.field_shape(e))};")
         return name
 
     def field_section_view(self, e):
         """`x.v[2:3]`: the array field as a variable of its own that the section code can work on, as `entry_view` does for a
         map's entry. The interpreter's messages name the field (`x.v`)."""
         whole = FieldAccess(e.base, e.field, None, e.line)
-        self.types[id(whole)] = Type(self.types[id(e)].kind, 1)
+        t = Type(self.types[id(e)].kind, len(e.args))
+        self.types[id(whole)] = t
         view = self.field_view(whole)
         self.types.pop(id(whole), None)                  # (`whole` is gone after this: its id may be another node's later)
         self.n += 1
         name = f"$field{self.n}"
-        self.vars[name] = (Type(self.types[id(e)].kind, 1), view)
+        self.vars[name] = (t, view)
         node = Apply(name, e.args, e.line, 0, True)
         node.msg_name = node.field_of = self.dotted(e)
         return node
@@ -4533,10 +4568,7 @@ class Compiler:
             return self.lvalue(e)
         base = self.field_lvalue(e.base)
         if e.args is not None:                                        # an element of an array field: checked against its size
-            bt = self.types[id(e.base)]
-            i = self.tmp("int64_t", self.scalar(e.args[0], "int"))
-            self.emit(f"rt_check_index({i}, {self.field_size(bt.name, e.field)}, 1, 1, {self.line});")
-            return f"{base}.m_{e.field}[{i} - 1]"
+            return f"{base}.m_{e.field}[{self.field_offset(e)}]"
         return f"{base}.m_{e.field}"
 
     def constructor(self, e):
@@ -4563,13 +4595,12 @@ class Compiler:
                                    ftp, value, self.line, (fname, e.name))
                 continue
             if by_name[fname].dims is not None:                     # an array field: a value, or an array of its size
-                n = by_name[fname].dims[0].value
+                shape = self.shape_of(by_name[fname])
                 self.n += 1
                 view = f"t{self.n}"
                 v = self.value(value)
-                self.emit(f"rt_{akind(Type(ftp.kind, 1))}_arr {view} = {{ {res}.m_{fname}, {{ {n} }}, 1, {n} }};")
-                self.emit(f'if ({v.atom}.shape[0] != {n}) rt_fail({self.line}, "field \'{fname}\' of {e.name} is an array of shape '
-                          f'({n}), got shape (%lld)", (long long){v.atom}.shape[0]);')
+                self.emit(f"rt_{akind(Type(ftp.kind, 1))}_arr {view} = {self.view_of(f'{res}.m_{fname}', shape)};")
+                self.emit(f'rt_check_field_shape({view}.shape, {len(shape)}, {v.atom}.shape, {v.atom}.rank, "{fname}", "{e.name}", {self.line});')
                 self.copy_into(view, ftp.kind, v, self.line, f"line {self.line}")
                 continue
             atom = self.typed(value, ftp, f"field '{fname}' of {e.name}")
@@ -5395,9 +5426,9 @@ class Compiler:
             return self.unwrap(v, NEED_NULL, self.where_top) if v.t.optional else v
         if name == "size" and isinstance(e.args[0], FieldAccess) and e.args[0].args is None:       # the size written in the record
             a = e.args[0]
-            n = self.field_size(self.types[id(a.base)].name, a.field)
-            if len(e.args) == 1 or e.args[1].value == 1:
-                return V(Type("int"), self.tmp("int64_t", f"INT64_C({n})"))
+            shape = self.field_shape(a)
+            if len(e.args) == 1 or e.args[1].value in range(1, len(shape) + 1):
+                return V(Type("int"), self.tmp("int64_t", f"INT64_C({prod(shape) if len(e.args) == 1 else shape[e.args[1].value - 1]})"))
             raise NotCompiled("size() with that dimension", line)
         if name == "allocated":
             return V(Type("logical"), self.tmp("bool", f"({self.vars[e.args[0].name][1]}.data != NULL)"))
@@ -6261,13 +6292,13 @@ class Compiler:
             return
         if isinstance(target, FieldAccess) and self.field_section(target):            # x.v[2:3] = [8.0, 9.0]
             node = self.field_section_view(target)
-            self.assign_section(SimpleNamespace(target=node, value=s.value), Type(self.vars[node.name][0].kind, 1))
+            self.assign_section(SimpleNamespace(target=node, value=s.value), self.vars[node.name][0])
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1 and isrec(self.types[id(target)]):
             self.store_records(lambda: self.field_view(target), self.types[id(target)], s.value, line)     # q.pts = [...]
             self.out_mark(target)
             return
-        if isinstance(target, FieldAccess) and self.types[id(target)].rank == 1:      # a whole array field
+        if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1:      # a whole array field
             ft = self.types[id(target)]
             v = self.value(s.value)
             view = self.field_view(target)
@@ -7109,18 +7140,18 @@ class Compiler:
             return "rt_map"
         return f"r_{t}" if t in self.records or t in self.ifaces or t.startswith(OPT) else CSCALAR[t]
 
-    def field_size(self, rec, field):
-        """The size of the array field `field` of record `rec`, or None when it is a single value."""
-        for fd in self.records[rec].fields:
-            if fd.name == field:
-                return fd.dims[0].value if fd.dims else None
+    def field_shape(self, e):
+        """The extents of the array field that `e` (`a.f`, `a.f[i]`) names, or None when it is a single value."""
+        for fd in self.records[self.types[id(e.base)].name].fields:
+            if fd.name == e.field:
+                return self.shape_of(fd)
         return None
 
     def record_block(self, name):
         """The C struct of a record, how it is copied, freed, made with its defaults and printed (`point(x=1.0, y=2.0)`)."""
         r = self.records[name]
         out = []
-        decls = [f"{self.field_ctype(fd)} m_{fd.name}{f'[{max(fd.dims[0].value, 1)}]' if fd.dims else ''};" for fd in r.fields]
+        decls = [f"{self.field_ctype(fd)} m_{fd.name}{f'[{max(self.count_of(fd), 1)}]' if fd.dims else ''};" for fd in r.fields]
         out.append("typedef struct { " + " ".join(decls) + f" }} r_{name};")
         if self.deep[name]:                                   # free, copy, and store (copy, then free the old)
             free, copy = [], []
@@ -7134,14 +7165,14 @@ class Compiler:
                     free.append(f"rt_map_free(&r->{m});")
                     copy.append(f"memset(&r.{m}, 0, sizeof r.{m}); rt_map_copy(&r.{m}, &a.{m}, 0);")
                 elif ft == "string" and fd.dims:                    # a fixed array of texts: each one its own
-                    n = fd.dims[0].value
+                    n = self.count_of(fd)
                     free.append(f"for (int i = 0; i < {n}; i++) rt_free_str(&r->{m}[i]);")
                     copy.append(f"for (int i = 0; i < {n}; i++) r.{m}[i] = rt_str_new(rt_cs(a.{m}[i]), a.{m}[i].n, 0);")
                 elif ft == "string":
                     free.append(f"rt_free_str(&r->{m});")
                     copy.append(f"r.{m} = rt_str_new(rt_cs(a.{m}), a.{m}.n, 0);")
                 elif fd.dims:
-                    n = fd.dims[0].value
+                    n = self.count_of(fd)
                     free.append(f"for (int i = 0; i < {n}; i++) rt_free_rec_{ft}(&r->{m}[i]);")
                     copy.append(f"for (int i = 0; i < {n}; i++) r.{m}[i] = rt_copy_rec_{ft}(a.{m}[i]);")
                 else:
@@ -7173,9 +7204,9 @@ class Compiler:
                 value = self.zero(fd.type)
             if fd.dims and isinstance(value, list):
                 ct = CSCALAR[fd.type]
-                body.append(f"{{ static const {ct} init[] = {{{', '.join(value)}}}; for (int i = 0; i < {fd.dims[0].value}; i++) {m}[i] = init[i]; }}")
+                body.append(f"{{ {'const' if fd.type == 'complex' else 'static const'} {ct} init[] = {{{', '.join(value)}}}; for (int i = 0; i < {self.count_of(fd)}; i++) {m}[i] = init[i]; }}")
             elif fd.dims:
-                body.append(f"for (int i = 0; i < {fd.dims[0].value}; i++) {m}[i] = {value};")
+                body.append(f"for (int i = 0; i < {self.count_of(fd)}; i++) {m}[i] = {value};")
             else:
                 body.append(f"{m} = {value};")
         out.append(f"static r_{name} d_{name}(void) {{ r_{name} r; " + " ".join(body) + " return r; }")
@@ -7185,7 +7216,9 @@ class Compiler:
             writer = "rt_write_collection" if self.fcoll(fd) is not None else \
                 f"w_{ft}" if ft in self.records or ft in self.ifaces or self.fopt(fd) else WRITERS[ft]
             label = f'rt_write_str({c_string((", " if i else "") + fd.name + "=")});'
-            if fd.dims:
+            if fd.dims and len(fd.dims) > 1:                     # a matrix, by rows
+                parts.append(f"{label} {{ rt_{fd.type}_arr v = {self.view_of(f'r.m_{fd.name}', self.shape_of(fd))}; rt_write_{fd.type}_arr(&v); }}")
+            elif fd.dims:
                 parts.append(f'{label} rt_write_str("["); for (int i = 0; i < {fd.dims[0].value}; i++) {{ if (i) rt_write_str(", "); '
                              f'{writer}(r.m_{fd.name}[i]); }} rt_write_str("]");')
             else:
@@ -7214,7 +7247,7 @@ class Compiler:
         for fd in self.records[name].fields:
             if not reach(fd.type):
                 continue
-            n = fd.dims[0].value if fd.dims else 1
+            n = self.count_of(fd)
             loop = f"for (int i = 0; i < {n}; i++) " if fd.dims else ""
             item = f"r->m_{fd.name}[i]" if fd.dims else f"r->m_{fd.name}"
             one = ""
