@@ -544,6 +544,9 @@ class Checker:
         if k is Unary:
             t = self.expr(e.operand, env)
             self.bare_empty([e.operand])
+            if type(e.operand) is Null:                      # -null, not null
+                self.error(f"'{e.op}' cannot be used with null; check with present() or use ??")
+                return UNKNOWN
             if not t.known:
                 return UNKNOWN
             if self.plain(t) and t.kind in ("map", "set"):
@@ -670,11 +673,18 @@ class Checker:
                 if mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ARRAY_VALUES:
                     self.settle_empty(e.right, ARRAY_VALUES[mt.args[1]])
                     rt = self.type_of_node(e.right)
+            if lt.known and rt.known and "null" not in (lt.kind, rt.kind) and min(lt.rank, rt.rank) == 0 < max(lt.rank, rt.rank):
+                one, many = "a single value", "an array"     # the answer would be one or the other, known only when it runs
+                self.error(f"the two sides of '??' must both be single values or both be arrays: the left side is "
+                           f"{many if lt.rank else one}, the right side {many if rt.rank else one}")
             if lt.known and rt.known and lt.kind == rt.kind and lt.rank == rt.rank:
                 return Type(lt.kind, lt.rank, rt.optional, lt.name)
             if lt.known and rt.known and lt.is_number and rt.is_number and lt.rank == rt.rank == 0 \
                     and "complex" not in (lt.kind, rt.kind):
                 return Type(lt.kind, 0, rt.optional)     # the fallback takes the kind of x: `real32? ?? 0.5` is a real32
+            return UNKNOWN
+        if op not in ("==", "/=") and (type(e.left) is Null or type(e.right) is Null):     # v + null can only stop
+            self.error(f"operator '{op}' cannot be used with null; check with present() or use ??")
             return UNKNOWN
         for node, other in ((e.left, rt), (e.right, lt)):    # m == {"a": []}
             if isinstance(node, CollLit) and other.kind == "map" and len(other.args) == 2 and other.args[1] in ARRAY_VALUES:

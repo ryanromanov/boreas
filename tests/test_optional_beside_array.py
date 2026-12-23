@@ -111,6 +111,28 @@ class OptionalBesideArray(unittest.TestCase):
         self.refused(r + "real and int", "r = 0.5; println(r +% 1)")
         self.refused(r + "int and real", "println(v +% 0.5)")
 
+    def test_null_with_an_operator_is_a_mistake(self):
+        for op in ("+", "-", "*", "/", "**", "<", ">=", "+%"):
+            for line in (f"println(v {op} null)", f"println(null {op} v)", f"println(k {op} null)", f"println(1 {op} null)",
+                         f"if false then; println(v {op} null); end if"):
+                with self.subTest(line):
+                    self.refused(f"operator '{op}' cannot be used with null", line)
+        self.refused("operator 'and' cannot be used with null", "println(false and null)")
+        self.refused("operator 'or' cannot be used with null", "f = [true]; println(f or null)")
+        self.refused("'-' cannot be used with null", "println(-null)")
+        self.refused("'not' cannot be used with null", "println(not null)")
+        self.assertEqual(self.out("int", "println(n == null, null /= k, v == null, null == null, n ?? 3)"), "true true false true 3\n")
+
+    def test_a_fallback_has_the_shape_of_the_value(self):
+        both = "the two sides of '??' must both be single values or both be arrays: the left side is "
+        for line in ("println(k ?? v)", "v = k ?? v", "println(k ?? [1, 2])", "println(none() ?? m)", "println(b.x ?? v)"):
+            with self.subTest(line):
+                self.refused(both + "a single value, the right side an array", line)
+        for line in ("println(v ?? 0)", "println(v ?? k)"):
+            with self.subTest(line):
+                self.refused(both + "an array, the right side a single value", line)
+        self.assertEqual(self.out("int", "println(n ?? 0, k ?? 0, v + (n ?? 5), (n ?? k) ?? 1)"), "0 2 [6, 7] 2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

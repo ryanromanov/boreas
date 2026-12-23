@@ -737,7 +737,8 @@ and the variable may instead be absent (`null`):
     println(n ?? 10)                       ! 4; `a ?? b` is a, or b when a is null
     n = null
 
-- `null` only goes into a `?` type; assigning it to a plain one is an error. An optional variable
+- `null` only goes into a `?` type; assigning it to a plain one is an error. Written next to an operator it can only be compared (`==`, `/=`)
+  or given a fallback; `v + null` is an error. An optional variable
   starts as `null`, where a plain one starts at its type's zero.
 - A value that may be missing cannot be used as a plain one: arithmetic, ordering, conditions, subscripts, a plain
   variable or a plain parameter all need the missing case dealt with first, or the program does not run
@@ -762,7 +763,7 @@ and the variable may instead be absent (`null`):
   A tested `string?` can be cut up too (`s[1:2]`, `s[i] = "x"`).
 - `??` is the loosest operator (`n ?? 0 + 1` is `n ?? (0 + 1)`), chains left to right, and only evaluates its right side
   when the left is null. A number on the right takes the kind of the optional on the left: `real32? :: x` with `x ?? 0.5`
-  is a `real32`.
+  is a `real32`. Both sides are single values or both are arrays: `n ?? v` with an array `v` is an error.
 - `need(x)` is the value of `x`, and stops the program when there is none (`need(): there is no value (null)`):
   `n = need(to_integer(s))`. It also reaches a field of an optional record, `need(p.home).city`. It takes a
   single value, not an array, a map or a set. A function or variable of your own called `need` wins over it.
