@@ -1192,7 +1192,7 @@ class RefusalTests(unittest.TestCase):
             self.assertEqual(done.stdout, "")                  # never partial code
 
     def test_what_out_records_cannot_do_yet_is_refused(self):
-        rec = "record big\n  int[2] :: v\nend record\n\n"
+        rec = "record one\n  int :: k\nend record\n\nrecord big\n  one[2] :: v\nend record\n\n"
         self.refused(prog("  big :: b\n  call s(@b)", rec + "subroutine s(out big :: b)\n  println(1)\nend subroutine\n"), "out parameter 'b'")
         pt = "record pt\n  real :: x\n  real :: y\nend record\n\n"
         self.refused(prog("  pt :: p\n  call s(@p)", pt + "subroutine s(out pt :: p)\n  println(p)\nend subroutine\n"), "used as a whole")
@@ -1208,7 +1208,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  scene :: sc\n  call s(@sc)", shape + "subroutine s(out scene :: x)\n  call @x.top.grow(2.0)\nend subroutine\n"),
                      "a field or function of a field of the out record 'x'")
         arr = "record w\n  real[3] :: v = 0.5\nend record\n\n"
-        self.refused(prog("  w :: x\n  call s(@x)", arr + "subroutine s(out w :: x)\n  @x.v[2] = 9.0\nend subroutine\n"), "used as a whole")
+        self.refused(prog("  w :: x\n  call s(@x)", arr + "subroutine s(out w :: x)\n  println(x)\nend subroutine\n"), "used as a whole")
 
     def test_a_variable_used_before_its_declaration_has_run_is_refused(self):
         """The interpreter stops there; the compiled program used to read whatever was in memory."""
@@ -1288,7 +1288,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
                      "'a' passed as inout and as another argument of the same call")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
-        self.refused("record p\n  int :: x\nend record\nrecord r\n  p[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
+        self.refused("interface p\n  function x(self) -> int\nend interface\nrecord r\n  p[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
         self.refused("subroutine s(out string :: x)\n  @x[1] = \"a\"\nend subroutine\n\n" + prog("  string :: w = \"abc\"\n  call s(@w)"),
                      "an assignment to part of a text that is an out parameter")
@@ -1298,7 +1298,8 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  f :: x\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\nend program\n", "can be itself")
-        self.refused(OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\nend program\n", "through a record that may be absent")
+        r = same_as_interpreter(self, OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\n  println(p)\nend program\n")
+        self.assertIn("z", r.stdout)                       # (through a record that may be absent: compiles now)
         for body, text in FUNC_REFUSED:
             self.refused(prog(body), text)
         for body, text in MAP_REFUSED:
