@@ -70,9 +70,9 @@ KEYKINDS = {**{k: 0 for k in WHOLE}, "string": 1}             # the keys a compi
 VALKINDS = {**dict.fromkeys(WHOLE, 0), "real": 1, "string": 2, "logical": 3, "real32": 7, "complex": 8}  # the values a compiled map can have
 CELLS = {**dict.fromkeys(WHOLE, ("i", "rt_ki")), "real": ("d", "rt_vd"), "real32": ("d", "rt_vd"), "string": ("s", "rt_ks"),
          "logical": ("b", "rt_vb"), "complex": ("z", "rt_vz")}             # the part of the runtime's cell each kind is kept in, and what makes one
-ARRAY_CELLS = {"int": 5, "real": 6, "int32": 9, "int8": 10, "int16": 11, "real32": 12, "logical": 13, "complex": 14}     # (arrays, by their elements)
+ARRAY_CELLS = {"int": 5, "real": 6, "int32": 9, "int8": 10, "int16": 11, "real32": 12, "logical": 13, "complex": 14, "string": 15}     # (arrays, by their elements)
 NESTED = {"set[string]": 4, **{f"set[{k}]": 4 for k in WHOLE},                    # a value can be a set or an array: a heap object the map owns
-          **{f"{k}[{',' * (r - 1)}]": n for k, n in ARRAY_CELLS.items() for r in (1, 2, 3)}, "string[]": 15}
+          **{f"{k}[{',' * (r - 1)}]": n for k, n in ARRAY_CELLS.items() for r in (1, 2, 3)}}
 VALKINDS.update(NESTED)
 CSCALAR.update(map="rt_map", set="rt_map")
 WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt_write_complex")
@@ -315,7 +315,7 @@ class Compiler:
         if t.kind == "file":
             return t.rank == 0
         if t.kind == "string":
-            return t.rank == 0 or t.rank == 1
+            return 0 <= t.rank <= MAX_RANK
         return t.kind in CKINDS and 0 <= t.rank <= MAX_RANK
 
     @staticmethod
@@ -434,19 +434,19 @@ class Compiler:
         elif ok:
             ok = (t.kind == "string" and isinstance(value, str) and all(0 < ord(ch) < 128 for ch in value)) or \
                  (t.kind != "string" and self.c_literal(t.kind, value) is not None)
-        elif isinstance(typ, str) and is_array and (typ in self.records or typ in self.ifaces or typ == "string"):
-            from .interp import Array                     # a fixed array of records, interface values or texts, written out
+        elif isinstance(typ, str) and is_array and (typ in self.records or typ in self.ifaces):
+            from .interp import Array                     # a fixed array of records or interface values, written out
             if isinstance(value, Array) and value.rank == 1 and len(slot) <= 4:
-                t = Type("string", 1) if typ == "string" else Type("interface" if typ in self.ifaces else "record", 1, False, typ)
+                t = Type("interface" if typ in self.ifaces else "record", 1, False, typ)
                 ok = all(self.fill("g", typ, x) is not None for x in value.data)
-        elif isinstance(typ, str) and is_array and typ in CKINDS:        # an array of numbers or logicals: fixed, or allocatable
+        elif isinstance(typ, str) and is_array and typ in (*CKINDS, "string"):       # an array of numbers, logicals or texts: fixed, or allocatable
             from .interp import Array
             rank = slot[4] if len(slot) > 4 else (value.rank if isinstance(value, Array) else 0)
             if value is None and len(slot) > 4:
                 t, ok = Type(typ, rank), 1 <= rank <= MAX_RANK       # allocatable, not allocated yet
             elif isinstance(value, Array) and 1 <= value.rank <= MAX_RANK:
                 t = Type(typ, value.rank)
-                ok = all(self.c_literal(typ, x) is not None for x in value.data)
+                ok = all((self.fill("g", typ, x) if typ == "string" else self.c_literal(typ, x)) is not None for x in value.data)
         g = (f"g{len(self.globals)}_{name}", t, value, name) if ok else None
         self.globals[key] = g
         return g
@@ -475,7 +475,10 @@ class Compiler:
                 lines.append(f"rt_map_put(&{cname}, {self.cell_for(k, t.args[0])}, {val}, 0);")
             return "\n    ".join(lines)
         if t.rank > 0 and (isrec(t) or t.kind == "string"):         # each element written out as the interpreter has it
-            lines = [f"rt_alloc_{akind(t)}(&{cname}, 1, {len(v.data)}, 1, 1, 0);"]
+            if v is None:
+                return f"/* {cname}: not allocated */"
+            shape = list(v.shape) + [1] * (3 - len(v.shape))
+            lines = [f"rt_alloc_{akind(t)}(&{cname}, {t.rank}, {shape[0]}, {shape[1]}, {shape[2]}, 0);"]
             for i, x in enumerate(v.data):
                 place = f"{cname}.data[{i}]"
                 if t.kind != "string" and self.deep[t.name]:
@@ -923,7 +926,7 @@ class Compiler:
                     return None
             else:
                 rt = self.param_type(pf.ret)
-                if rt is None or rt.kind == "proc" or (rt.rank != 0 and (rt.kind not in KINDS or rt.optional)):
+                if rt is None or rt.kind == "proc" or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string") or rt.optional)):
                     return None
         if ptype not in self.procs:
             self.procs[ptype] = len(self.procs)
@@ -994,7 +997,7 @@ class Compiler:
             return t
         if t.known and t.kind == "file" and t.rank == 0 and not t.optional:
             return t
-        if t.known and t.kind == "string" and t.rank == 1 and not t.optional:         # an array of texts (only as an `in` parameter)
+        if t.known and t.kind == "string" and 1 <= t.rank <= MAX_RANK and not t.optional:       # an array of texts
             return t
         if t.known and t.optional:
             return t if (t.kind in KINDS or t.kind == "complex") and t.rank == 0 else None
@@ -1671,17 +1674,17 @@ class Compiler:
                 self.refuse("a value that is not a file stored in a file", s)
             if vt.optional or vt.kind == "null":               # a file that may be absent: kept as one, or present (else the interpreter's message)
                 self.opt_ok.add(id(s.value))
-        elif tt is not None and tt.kind == "string" and tt.rank == 1 and not tt.optional:         # an array of texts
+        elif tt is not None and tt.kind == "string" and tt.rank >= 1 and not tt.optional:         # an array of texts
             vt = self.types.get(id(s.value))
             if isinstance(root, Apply):                                  # one element: some text; a section: some text or an array of texts
-                if len(root.args) != 1 or isinstance(root.args[0], NamedArg):
+                if any(isinstance(a, NamedArg) for a in root.args):
                     self.refuse("an assignment to part of an array of texts", s)
-                if vt is None or vt.kind != "string" or vt.rank not in ((0, 1) if isinstance(root.args[0], Slice) else (0,)) or vt.optional and not held:
+                if vt is None or vt.kind != "string" or vt.rank > 0 and not any(isinstance(a, Slice) for a in root.args) or vt.optional and not held:
                     self.refuse("a value that is not text stored in an element of an array of texts", s)
             elif isinstance(s.value, Binary) and s.value.op == "??" and self.nested_get(s.value.left) \
-                    and self.nested_type(self.coll_type(s.value.left.args[0]).args[1]) == Type("string", 1):
+                    and self.nested_type(self.coll_type(s.value.left.args[0]).args[1]) == Type("string", tt.rank):
                 pass                                                     # get(m, k) ?? []: a copy of the entry, or the fallback
-            elif vt is None or vt.kind != "string" or vt.rank not in (0, 1) or vt.optional and not held:        # one text fills every element
+            elif vt is None or vt.kind != "string" or vt.optional and not held:        # one text fills every element
                 self.refuse("a value that is not text or an array of texts stored in an array of texts", s)
         elif tt is not None and tt.kind == "string" and (not tt.optional or isinstance(root, Apply)) and (held or not self.is_optional_value(s.value)):
             vt = self.types.get(id(s.value))
@@ -1711,7 +1714,7 @@ class Compiler:
             return self.module_colls[name]
         slot = self.scope.consts.get(name) if self.scope is not None else None
         g = self.global_for(name, slot) if slot is not None else None
-        if g is not None and (isrec(g[1]) or g[1].kind == "string" and g[1].rank == 1):     # a module record, interface value or array of them
+        if g is not None and (isrec(g[1]) or g[1].kind == "string" and g[1].rank >= 1):     # a module record, interface value or array of them
             return g[1]
         return None
 
@@ -1937,7 +1940,7 @@ class Compiler:
             self.proc_errors[id(a)] = f"{where} is {want}, but '{a.name}' is {sig}"
         self.skip.add(id(a))
 
-    ELEMENT_KINDS = CKINDS
+    ELEMENT_KINDS = (*CKINDS, "string")
 
     def elementwise_ok(self, f, args):
         """Is this a call of a function that takes single numbers or logicals, given an array of them (or several of one shape) in some place?
@@ -2345,8 +2348,8 @@ class Compiler:
         if d.type == "file":
             return None if d.dims is not None or d.allocatable or d.const else Type("file")
         if d.type == "string":
-            if d.dims is not None and len(d.dims) == 1:                       # a text array: fixed in size, or allocatable
-                return Type("string", 1)
+            if d.dims is not None and len(d.dims) <= MAX_RANK:                 # a text array: fixed in size, or allocatable
+                return Type("string", len(d.dims))
             return None if d.dims is not None or d.allocatable else Type("string")
         if d.type not in CKINDS:
             return None
@@ -2594,7 +2597,7 @@ class Compiler:
                 return "key", f"an entry of '{name}' is a set, so test a member with has(m[key], x)"
             if val in CELLS:
                 return "key", f"an entry of '{name}' is one {val}, not an array, so it takes no second subscript"
-            if val.endswith("]") and val[:val.index("[")] in KINDS:
+            if val.endswith("]") and val[:val.index("[")] in ARRAY_CELLS:
                 rank = val.count(",") + 1
                 if len(e.chain) != rank:
                     return "entry", (f"this entry of '{name}' is {describe_array_type(val)}, so it takes {rank} "
@@ -2942,8 +2945,9 @@ class Compiler:
                 pass
             elif not items and self.types[id(e)].known:
                 pass                                         # `[]`: it has the kind of the place it goes to
-            elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or self.types[id(x)].kind == "string"
-                     or isinstance(x, Gen) for x in items) or not items:
+            elif any(self.types.get(id(x)) is None or self.types[id(x)].rank != 0 or isinstance(x, Gen)
+                     or self.types[id(x)].kind == "string" and not (kind is MatrixLit and self.types[id(e)].kind == "string")
+                     for x in items) or not items:
                 self.refuse("an array literal of anything but single values", e)
         if kind is Apply and not e.bracket and e.name in NULL_CALL and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) > 1 and not any(isinstance(a, NamedArg) for a in e.args):
@@ -3001,12 +3005,17 @@ class Compiler:
                 rt = self.types.get(id(e))
                 if isrec(rt) and not self.record_element(e):
                     self.refuse("part of an array of records", e)
-                if vt is not None and vt.kind == "string" and vt.rank == 1:        # an element or a section of an array of texts
-                    if len(e.args) != 1 or isinstance(e.args[0], NamedArg):
+                at = vt
+                if at is None and e.name not in self.vtypes and self.scope is not None and e.name in self.scope.consts:
+                    g = self.global_for(e.name, self.scope.consts[e.name])            # (a module's array)
+                    at = g[1] if g is not None else None
+                if at is not None and at.kind == "string" and at.rank >= 1:           # an element or a section of an array of texts
+                    if any(isinstance(a, NamedArg) for a in e.args):
                         self.refuse("a part of an array of texts", e)
-                    xt = self.types.get(id(e.args[0]))
-                    if not isinstance(e.args[0], Slice) and (xt is None or xt.rank != 0 or xt.kind not in WHOLE):
-                        self.refuse("a subscript that is not a whole number", e)
+                    for a in e.args:
+                        xt = self.types.get(id(a))
+                        if not isinstance(a, Slice) and (xt is None or xt.rank != 0 or xt.kind not in WHOLE):
+                            self.refuse("a subscript that is not a whole number", e)
                 elif rt is not None and rt.kind == "string":                  # s[i] or s[lo:hi] of a text variable
                     a = e.args[0] if len(e.args) == 1 else None
                     if a is None or isinstance(a, NamedArg):            # (a step is the interpreter's error, made when it runs)
@@ -3043,11 +3052,12 @@ class Compiler:
                     if e.name in ("max", "min", "merge") and self.text_pick(e):
                         continue
                     if at is not None and at.kind == "string" and at.rank > 0:
-                        if e.name not in ("size", "allocated", "join", "maxloc", "minloc", "findloc", "cshift", "text"):
+                        if e.name not in ("size", "allocated", "join", "maxloc", "minloc", "findloc", "cshift", "text", "reshape", "transpose",
+                                          "flatten", "shape", "lbound", "ubound", "pack", "spread"):
                             self.refuse(f"an array of texts as an argument of '{e.name}'", e)
                         continue
-                    if e.name == "findloc" and at is not None and at.kind == "string" and at.rank == 0 and not at.optional:
-                        continue                                    # (the text to look for in an array of texts)
+                    if e.name in ("findloc", "spread") and at is not None and at.kind == "string" and at.rank == 0 and not at.optional:
+                        continue                                    # (the text to look for in an array of texts, or to copy)
                     if at is not None and (isrec(at) or (at.kind == "string" and e.name not in STRFUNCS | FORMATFUNCS | COLLFUNCS | SYSTEM | TEXTARR | FILEFUNCS | MORETEXT)):
                         self.refuse(f"{'a record' if at.kind == 'record' else 'text'} as an argument of '{e.name}'", e)
                 if any(isinstance(a, NamedArg) for a in e.args):
@@ -3435,11 +3445,11 @@ class Compiler:
                 self.refuse(f"{name}() of anything but an array of numbers or texts", e)
             self.check_loc_options(e, e.args[1:], ts[1:], ranks)
         elif name == "pack":
-            if len(e.args) != 2 or not 1 <= ranks[0] <= MAX_RANK or ts[0].kind == "string" or ts[1].kind != "logical" \
+            if len(e.args) != 2 or not 1 <= ranks[0] <= MAX_RANK or ts[1].kind != "logical" \
                     or ranks[1] not in (0, ranks[0]):
                 self.refuse("pack() of anything but an array and a mask of logicals", e)
         elif name == "spread":
-            if len(e.args) != 3 or not 0 <= ranks[0] < MAX_RANK or ranks[1] != 0 or ranks[2] != 0 or ts[0].kind == "string" \
+            if len(e.args) != 3 or not 0 <= ranks[0] < MAX_RANK or ranks[1] != 0 or ranks[2] != 0 \
                     or any(t.kind not in WHOLE for t in ts[1:]):
                 self.refuse("spread() of anything but a value or array, a dimension and a number of copies", e)
         elif name == "findloc":
@@ -4015,13 +4025,6 @@ class Compiler:
             return V(Type("record", 1, False, name), res)
         if isinstance(e, ArrayLit) and any(isinstance(x, Gen) or self.types[id(x)].rank == 1 for x in e.items):
             return self.dynamic_literal(e, kind)
-        if kind == "string":
-            res = self.tmp_array(kind, 1)
-            self.emit(f"rt_alloc_string(&{res}, 1, {len(e.items)}, 1, 1, {self.line});")
-            for n, x in enumerate(e.items):               # each copied at once: a later item may change what it came from
-                self.emit(f"rt_str_set(&{res}.data[{n}], {self.lit_item(e, x, kind)}, {self.line});")
-            self.lit_hold_check(e)
-            return V(Type(kind, 1), res)
         if isinstance(e, ArrayLit):
             items, rows, cols = e.items, len(e.items), 1
         else:
@@ -4029,12 +4032,21 @@ class Compiler:
         res = self.tmp_array(kind, rank)
         shape = f"{rows}, {cols}, 1" if rank == 2 else f"{rows}, 1, 1"
         self.emit(f"rt_alloc_{kind}(&{res}, {rank}, {shape}, {self.line});")
+        place = lambda n: f"{res}.data[{n if rank == 1 else (n // cols) + (n % cols) * rows}]"
+        if kind == "string":
+            for n, x in enumerate(items):                 # each copied at once: a later item may change what it came from
+                self.emit(self.put(place(n), kind, self.lit_item(e, x, kind)))
+            self.lit_hold_check(e)
+            return V(Type(kind, rank), res)
         values = [self.lit_item(e, x, kind) for x in items]       # in order, then stored
         self.lit_hold_check(e)
         for n, atom in enumerate(values):
-            pos = n if rank == 1 else (n // cols) + (n % cols) * rows
-            self.emit(f"{res}.data[{pos}] = {atom};")
+            self.emit(f"{place(n)} = {atom};")
         return V(Type(kind, rank), res)
+
+    def put(self, place, kind, atom):
+        """The C statement that stores `atom` in an array's element `place`, which keeps its own copy of a text."""
+        return f"rt_str_set(&{place}, {atom}, {self.line});" if kind == "string" else f"{place} = {atom};"
 
     def lit_item(self, e, x, kind):
         """An item of the array literal `e` as a value of `kind`. An optional one (in a literal that is stored or printed) is
@@ -4755,7 +4767,7 @@ class Compiler:
             return V(Type(arr.t.kind), self.tmp(CSCALAR[arr.t.kind], f"{arr.atom}.data[{i} - 1]"))
         if e.bracket and vt is not None and vt.kind in COLLECTIONS:
             return self.map_read(e)
-        if e.bracket and self.types[id(e)].kind == "string" and not (vt is not None and vt.kind == "string" and vt.rank == 1):
+        if e.bracket and self.types[id(e)].kind == "string" and not (vt is not None and vt.kind == "string" and vt.rank >= 1):
             return self.string_part(e)
         if e.bracket:
             return self.element(e)
@@ -5035,7 +5047,7 @@ class Compiler:
             res = self.tmp_array(kind, r)
             self.emit(f"rt_alloc_{kind}(&{res}, {r}, {sh}[0], {sh}[1], {sh}[2], {line});")
             k = self.loop_var()
-            self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {self.elem(a, k)};")
+            self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {self.put(f'{res}.data[{k}]', kind, self.elem(a, k))}")
             return V(Type(kind, r), res)
         if name in ("transpose", "flatten", "shape"):
             kind = "int" if name == "shape" else a.t.kind
@@ -5049,13 +5061,13 @@ class Compiler:
             if name == "flatten":
                 self.emit(f"rt_alloc_{kind}(&{res}, 1, {a.atom}.n, 1, 1, {line});")
                 k = self.loop_var()
-                self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {self.elem(a, k)};")
+                self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {self.put(f'{res}.data[{k}]', kind, self.elem(a, k))}")
                 return V(Type(kind, 1), res)
             self.emit(f"rt_alloc_{kind}(&{res}, 2, {a.atom}.shape[1], {a.atom}.shape[0], 1, {line});")
             i, j = self.loop_var(), self.loop_var()
             src = self.elem(V(a.t, a.atom, a.src), f"({i} + {j} * {a.atom}.shape[0])")
             self.emit(f"for (int64_t {j} = 0; {j} < {a.atom}.shape[1]; {j}++) for (int64_t {i} = 0; {i} < {a.atom}.shape[0]; {i}++) "
-                      f"{res}.data[{j} + {i} * {a.atom}.shape[1]] = {src};")
+                      + self.put(f"{res}.data[{j} + {i} * {a.atom}.shape[1]]", kind, src))
             return V(Type(kind, 2), res)
         if name in ("any", "all", "count"):
             return self.reduction(name, e, vals, line)
@@ -5068,7 +5080,7 @@ class Compiler:
             self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) if ({keep}) {count}++;")
             res = self.tmp_array(kind, 1)
             self.emit(f"rt_alloc_{kind}(&{res}, 1, {count}, 1, 1, {line});")
-            self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) if ({keep}) {res}.data[{at}++] = {self.elem(a, k)};")
+            self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) if ({keep}) {{ {self.put(f'{res}.data[{at}]', kind, self.elem(a, k))} {at}++; }}")
             return V(Type(kind, 1), res)
         if name == "spread":
             kind, r = a.t.kind, a.t.rank
@@ -5091,7 +5103,7 @@ class Compiler:
             self.emit(f"    int64_t {rest} = {o}, {at} = 0, {stride} = 1;")
             self.emit(f"    for (int {d} = 0; {d} < {r + 1}; {d}++) {{ int64_t i = {rest} % {ns}[{d}]; {rest} /= {ns}[{d}]; "
                       f"if ({d} != {dim} - 1) {{ {at} += i * {stride}; {stride} *= {ns}[{d}]; }} }}")
-            self.emit(f"    {res}.data[{o}] = {pick};")
+            self.emit("    " + self.put(f"{res}.data[{o}]", kind, pick))
             self.emit("}")
             return V(Type(kind, r + 1), res)
         if name in ("maxloc", "minloc", "findloc"):
@@ -6333,10 +6345,13 @@ class Compiler:
                 self.emit(f'rt_need_alloc({name}.data, "{target.name}", {line});')
             self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) rt_str_set(&{name}.data[{k}], {v.atom}, {line});")
             return
+        if v.t.rank not in (0, t.rank) and target.name in self.allocs:
+            self.emit(f'rt_fail({line}, "\'{target.name}\' has {t.rank} dimension(s) but the value has {v.t.rank}");')
+            return
         if t.kind == "string":                                          # an array of texts: every element a copy
             k = self.loop_var()
             if target.name in self.allocs:                              # becomes the value's shape (allocated or resized)
-                new = self.tmp_array("string", 1)
+                new = self.tmp_array("string", t.rank)
                 self.emit(f"rt_like_string(&{new}, {v.atom}.shape, {v.atom}.rank, {line});")
                 self.emit(f"for (int64_t {k} = 0; {k} < {new}.n; {k}++) rt_str_set(&{new}.data[{k}], {v.atom}.data[{k}], {line});")
                 self.emit(f"rt_free_string(&{name});")
@@ -6355,9 +6370,6 @@ class Compiler:
             self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) {name}.data[{k}] = {atom};")
             return
         if target.name in self.allocs:                                  # becomes the value's shape (allocated or resized)
-            if v.t.rank != t.rank:
-                self.emit(f'rt_fail({line}, "\'{target.name}\' has {t.rank} dimension(s) but the value has {v.t.rank}");')
-                return
             new = self.tmp_array(t.kind, t.rank)
             self.emit(f"rt_like_{t.kind}(&{new}, {v.atom}.shape, {v.atom}.rank, {line});")
             self.copy_into(new, t.kind, v, line, f"line {line}")
