@@ -34,7 +34,7 @@ NUMERIC = WHOLE + ("real", "real32")
 CKINDS = KINDS + ("complex",)                          # the kinds of a declared value; complex opts in where it is handled
 CMATH = ["sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"]    # in the order of rt_cm_names
 COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product", "dot_product", "matmul", "transpose", "reshape", "size",
-              "shape", "flatten", "text"}                      # the built-in functions that take a complex value
+              "shape", "flatten", "text", "real64", "pack", "merge", "spread", "cshift", "findloc", "lbound", "ubound"}                      # the built-in functions that take a complex value
 CSCALAR = {"int": "int64_t", "int32": "int32_t", "int8": "int8_t", "int16": "int16_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
 CONVERSIONS = {"to_integer": "int", "to_real": "real", "to_logical": "logical"}      # text to an optional number or logical
 MORETEXT = {"join", "field", "achar", "random"}           # text pieces, joined text, a character, a random number
@@ -280,7 +280,6 @@ class Compiler:
         self.gen_ok = set()             # the generators an array literal has checked
         self.case_values = {}           # the value of each case value (a literal or a constant's value)
         self.case_errors = {}           # a select whose case values the interpreter will reject when it runs -> its message
-        self.where_top = None           # inside a `where`: the line of the outermost one (the interpreter names it for errors of operators)
         self.where_assigns = {}         # each assignment inside a `where` -> (the plain assignment of the new array, its Pre)
         self.nested_gets = set()        # get(m, k) of a map of sets or arrays where it is handled: the left of ??, printed, compared with null
         self.entry_ins = {}             # each map entry passed as `in` next to another entry of its map -> the same
@@ -1552,39 +1551,6 @@ class Compiler:
 
     WHERE_WIDEN = {"real": NUMERIC, "int": WHOLE, "int32": ("int32", "int16", "int8"), "int16": ("int16", "int8"),
                    "complex": (*NUMERIC, "complex"), "real32": ("real32", *WHOLE)}   # (no narrowing: its error would be checked at the store)
-    WHERE_MATHS = ("sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh")
-
-    WHERE_CONVERSIONS = ("int8", "int16", "int32", "int64", "int", "real32", "real64", "real")
-
-    def where_expr_ok(self, e, node):
-        """Inside a `where` the interpreter puts an error of an operator on the line of the whole `where`, but one of an array
-        subscript or a math function on its own line, so only expressions made of those (and variables, literals, need() and conversions,
-        whose errors are on the line of the `where` too: see `elemental`) are compiled."""
-        for n in walk(e):
-            k = type(n)
-            if k in (Var, Num, Bool, Str, Unary, Binary, Slice):
-                continue
-            if k is Apply and n.bracket and not n.chain and n.name in self.vtypes and self.vtypes[n.name] is not None \
-                    and self.vtypes[n.name].rank > 0 and self.vtypes[n.name].kind in self.FITS:
-                continue
-            if k is Apply and not n.bracket and not n.chain and n.name in self.WHERE_MATHS + self.WHERE_CONVERSIONS + ("need",) and len(n.args) == 1 and n.name not in self.vtypes \
-                    and self.fn(n.name) is None:
-                continue
-            if k is FieldAccess and not self.is_method_call(n) and not n.chain and self.types.get(id(n)) is not None \
-                    and (self.types[id(n)].kind in self.FITS or self.types[id(n)].kind == "record") and self.where_field_ok(n.base):
-                continue                                   # b.v, b.v[1:2], bs[i].v (the record itself is looked at below)
-            if k is Apply and self.record_element(n):
-                continue
-            if k in (Apply, FieldAccess) and (self.entry_map(n) is not None or n.chain and self.entry_map(n, True) is not None):
-                continue                                   # m["a"], m["a"][1:2], r.m["a"]
-            self.refuse("an expression inside where that is not numbers, subscripts and math functions", node)
-
-    def where_field_ok(self, b):
-        """Can a field of `b` be used inside a `where`: is `b` a record that is a variable, an element
-        of an array of records or a field of such a one?"""
-        t = self.types.get(id(b))
-        return t is not None and t.kind == "record" and t.rank == 0 and (isinstance(b, (Var, FieldAccess)) or self.record_element(b))
-
     def check_where(self, s, fixed, body, f):
         """`where mask then ... elsewhere ... end where`: the mask is an array of logicals, and each statement inside is an assignment
         to an array (or section) of the mask's shape, or another `where`. The values are worked out whole and the chosen elements
@@ -1592,7 +1558,6 @@ class Compiler:
         mt = self.types.get(id(s.cond))
         if mt is None or mt.kind != "logical" or mt.rank < 1 or mt.optional:
             self.refuse("a where whose mask is not an array of logicals", s)
-        self.where_expr_ok(s.cond, s)
         if isinstance(s.cond, Var) and (s.cond.name in self.allocs or s.cond.name not in self.locals_of_body):
             self.refuse("a where whose mask is an allocatable array or a name from elsewhere", s)
         for st in s.body + s.orelse:
@@ -1610,8 +1575,6 @@ class Compiler:
                         tt.kind == "real32" and vt.kind == "real" and isinstance(v := literal_number(st.value), float)
                         and abs(v) <= 3.4028234663852886e38)):   # (one too large stops on the line of the `where`)
                 self.refuse("an assignment inside where that is not numbers, logicals or texts of an array", st)
-            self.where_expr_ok(st.target, st)
-            self.where_expr_ok(st.value, st)
             pre = Pre()
             self.types[id(pre)] = Type(tt.kind, tt.rank)
             a = Assign(st.target, pre, st.line, st.update)
@@ -2402,7 +2365,7 @@ class Compiler:
             if intent == "in" and self.plain_element(a):          # call two(@a[1], a[2]): the same element only if the subscripts agree
                 self.alias_ins.add(id(a))
                 continue
-            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*KINDS, "string", "record"):
+            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*CKINDS, "string", "record"):
                 return False
             names.add(pt.name)                                    # (a record cannot hold one of its own type, so two of one type
             if len(names) > 1:                                    # share something only when they are the same one; a record and
@@ -3332,11 +3295,11 @@ class Compiler:
             self.refuse(f"{name}() with a style other than \"fortran\"", e)
 
     def check_cmplx(self, e):
-        """cmplx(re, im) or cmplx(re) or cmplx(z): single numbers (a complex only alone)."""
+        """cmplx(re, im) or cmplx(re) or cmplx(z): single numbers (a complex only alone), or arrays taken element by element."""
         ts = [self.types[id(a)] for a in e.args]
-        if not 1 <= len(ts) <= 2 or any(t.rank != 0 or (t.optional and id(a) not in self.opt_ok) for a, t in zip(e.args, ts)) \
-                or any(isinstance(a, NamedArg) for a in e.args):
-            self.refuse("cmplx() of anything but one or two single numbers", e)
+        if not 1 <= len(ts) <= 2 or any(t.optional and (id(a) not in self.opt_ok or t.rank != 0) for a, t in zip(e.args, ts)) \
+                or any(t.rank != 0 for t in ts) and not self.each_element_ok(e) or any(isinstance(a, NamedArg) for a in e.args):
+            self.refuse("cmplx() of anything but one or two numbers (or arrays of one rank)", e)
         if len(ts) == 2 and not all(t.kind in NUMERIC for t in ts):
             self.refuse("cmplx() of two values that are not real numbers", e)
         if len(ts) == 1 and ts[0].kind not in (*NUMERIC, "complex"):
@@ -3385,15 +3348,6 @@ class Compiler:
 
         items(e.items)
 
-    def nonempty(self, node):
-        """Is `node` an array that certainly has an element: a variable declared with fixed sizes (each at least 1) or a literal?"""
-        if isinstance(node, MatrixLit):
-            return True
-        if isinstance(node, ArrayLit):
-            return bool(node.items) and all(not isinstance(x, Gen) and self.types.get(id(x)) is not None and self.types[id(x)].rank == 0
-                                            for x in node.items)
-        return isinstance(node, Var) and node.name in self.fixed_arrays
-
     def check_system_function(self, e):
         """bessel_*, exists, argument and argument_count: exactly the arguments each takes (anything else is an error of the interpreter's)."""
         name, ts = e.name, [self.types[id(a)] for a in e.args]
@@ -3431,10 +3385,6 @@ class Compiler:
         if name == "cmplx":
             self.check_cmplx(e)
             return
-        if name in ("sum", "product") and e.args and self.types[id(e.args[0])].kind == "complex" and not self.nonempty(e.args[0]):
-            self.refuse(f"{name}() of a complex array that may be empty (its sum would then be a whole number 0)", e)
-        if name in ("matmul", "dot_product") and e.args and self.types[id(e.args[0])].kind == "complex" and not all(self.nonempty(a) for a in e.args):
-            self.refuse(f"{name}() of complex arrays that may be empty", e)
         if name in BESSEL or name in SYSTEM:
             self.check_system_function(e)
             return
@@ -3520,7 +3470,7 @@ class Compiler:
                 self.refuse(f"{name}() of anything but a whole array (and a dimension written out as a whole number)", e)
         elif name in ("matmul", "dot_product"):
             ts = [self.types[id(a)] for a in e.args]
-            ok = len(ts) == 2 and (all(t.kind in NUMERIC for t in ts) or ts[0].kind == ts[1].kind == "complex")
+            ok = len(ts) == 2 and all(t.kind in (*NUMERIC, "complex") for t in ts)
             if name == "dot_product":
                 ok = ok and ts[0].rank == 1 and ts[1].rank == 1
             else:
@@ -3636,8 +3586,9 @@ class Compiler:
                 self.refuse("spread() of anything but a value or array, a dimension and a number of copies", e)
         elif name == "findloc":
             same = lambda k: "i" if k in WHOLE else "r" if k in ("real", "real32") else k
+            mixed = "complex" in (ts[0].kind, ts[1].kind) and all(t.kind in (*NUMERIC, "complex") for t in ts[:2])
             if not 2 <= len(e.args) <= 4 or not 1 <= ranks[0] <= MAX_RANK or ranks[1] != 0 or ts[1].optional \
-                    or same(ts[0].kind) != same(ts[1].kind):
+                    or same(ts[0].kind) != same(ts[1].kind) and not mixed:
                 self.refuse("findloc() of anything but an array and one value of the same sort", e)
             self.check_loc_options(e, e.args[2:], ts[2:], ranks)
         elif name == "cshift":
@@ -3752,8 +3703,8 @@ class Compiler:
         and rounds once (16777217 + 0.5 is 16777218.0, not 16777216.0)."""
         v = self.raw(e)
         if v.t.optional and id(e) in self.null_msgs:       # an optional value where a plain one is needed: present, or the message
-            msg = self.null_msgs[id(e)]                     # (a condition's names the statement, as an operator's does)
-            v = self.unwrap(v, msg, (self.where_top or self.line) if msg == NULL_CONDITION else None)
+            msg = self.null_msgs[id(e)]
+            v = self.unwrap(v, msg)
         self.last_raw[id(e)] = v                           # (before the checker's conversion: a complex power shows its operands as written)
         return self.converted(e, v, exact)
 
@@ -3893,7 +3844,7 @@ class Compiler:
         if e.op == "-" and isinstance(e.operand, Num) and e.operand.value == 2 ** 63 and self.types[id(e)].kind == "int":
             return V(Type("int"), "INT64_MIN")                  # the lowest int is written as a minus and a number that does not fit
         v = self.value(e.operand)
-        line = self.where_top or self.line
+        line = self.line
         if v.t.optional:
             v = self.unwrap(v, f"'{e.op}' cannot be used with null; check with present() or use ??")
         kind = v.t.kind
@@ -3928,7 +3879,7 @@ class Compiler:
         return res
 
     def binary(self, e):
-        op, line = e.op, self.where_top or self.line
+        op, line = e.op, self.line
         if op == "??":
             return self.coalesce(e)
         for got, other in ((e.left, e.right), (e.right, e.left)):
@@ -4609,7 +4560,7 @@ class Compiler:
                 if pt.kind == "interface" and intent != "out":
                     self.check_assigned(lv, getattr(a, "name", None), isinstance(a, Apply))
                 ref = "&" + lv
-                if pt.kind in (*KINDS, "string", "record") and info is None:
+                if pt.kind in (*CKINDS, "string", "record") and info is None:
                     places[n] = ref
                 if intent == "out" and pt.kind == "record":                 # it starts with only the defaults given
                     rn = pt.name
@@ -5216,12 +5167,10 @@ class Compiler:
 
     def elemental(self, name, x, kind, was_int, line):
         """The C expression of the one-argument function `name` of the single value `x` (of `kind`), and its result kind."""
-        if self.where_top and name in self.WHERE_CONVERSIONS:           # the interpreter names the line of the `where`
-            line = self.where_top
         if kind == "complex":
             if name == "abs":
                 return "real", f"rt_cx_abs({x}, {line})"
-            if name == "real":
+            if name in ("real", "real64"):
                 return "real", f"({x}).re"
             if name == "aimag":
                 return "real", f"({x}).im"
@@ -5446,7 +5395,9 @@ class Compiler:
             return V(Type("int", 0 if r == 1 else r - 1), self.tmp("int64_t", "0")) if r == 1 else \
                 V(Type("int", r - 1), self.tmp_array("int", r - 1))
         if name == "findloc":
-            if a.t.kind in WHOLE:
+            if "complex" in (a.t.kind, vals[1].t.kind):
+                same = lambda idx: self.complex_compare("==", a.t.kind, self.elem(a, idx), vals[1].t.kind, vals[1].atom)
+            elif a.t.kind in WHOLE:
                 want = self.cast(vals[1].atom, vals[1].t.kind, "int")
                 same = lambda idx: f"((int64_t){self.elem(a, idx)} == {want})"
             elif a.t.kind == "logical":
@@ -5648,11 +5599,14 @@ class Compiler:
             return self.system_function(e)
         if name == "cmplx":
             vals = self.adapt_literal_args(e.args, [self.value(a) for a in e.args], line)
-            if len(vals) == 1 and vals[0].t.kind == "complex":
-                return vals[0]
-            re = self.cast(vals[0].atom, vals[0].t.kind, "real")
-            im = self.cast(vals[1].atom, vals[1].t.kind, "real") if len(vals) == 2 else "0.0"
-            return V(Type("complex"), self.tmp("rt_cx", f"rt_cx_mk({re}, {im})"))
+
+            def one(vs):
+                if len(vs) == 1 and vs[0].t.kind == "complex":
+                    return vs[0]
+                re = self.cast(vs[0].atom, vs[0].t.kind, "real")
+                im = self.cast(vs[1].atom, vs[1].t.kind, "real") if len(vs) == 2 else "0.0"
+                return V(Type("complex"), self.tmp("rt_cx", f"rt_cx_mk({re}, {im})"))
+            return one(vals) if all(v.t.rank == 0 for v in vals) else self.each_element(name, e, vals, line, one)
         if name == "present" and id(e.args[0]) in self.nested_gets:
             return V(Type("logical"), self.tmp("bool", f"({self.got_entry(e.args[0])} != NULL)"))
         if name == "present":                                     # is there a value (a plain value always is)
@@ -5660,7 +5614,7 @@ class Compiler:
             return V(Type("logical"), self.tmp("bool", f"{v.atom}.has" if v.t.optional else "false" if v.t.kind == "null" else "true"))
         if name == "need":                                        # the value, or the interpreter's message when there is none
             v = self.value(e.args[0])
-            return self.unwrap(v, NEED_NULL, self.where_top) if v.t.optional else v
+            return self.unwrap(v, NEED_NULL) if v.t.optional else v
         if name == "size" and isinstance(e.args[0], FieldAccess) and id(e.args[0]) in self.size_known:       # the size written in the record
             a = e.args[0]
             shape = self.field_shape(a)
@@ -5990,8 +5944,8 @@ class Compiler:
         loop = f"for (int64_t {k} = 0; {k} < {count}; {k}++)"
         if kind == "complex":
             acc = self.tmp("rt_cx", "rt_cx_mk(0.0, 0.0)")
-            first = f"rt_cx_conj({x})" if name == "dot_product" else x             # the first is conjugated, as in Fortran
-            self.emit(f"{loop} {acc} = rt_cx_add({acc}, rt_cx_mul({first}, {y}));")
+            first = f"rt_cx_conj({x})" if name == "dot_product" and ka == "complex" else self.cast(x, ka, kind)      # the first is conjugated, as in Fortran
+            self.emit(f"{loop} {acc} = rt_cx_add({acc}, rt_cx_mul({first}, {self.cast(y, kb, kind)}));")
             return acc
         if ka == kb == "real32":
             acc = self.tmp("float", "0.0f")
@@ -6434,15 +6388,14 @@ class Compiler:
                 self.copy_into(name, t.kind, v, line, f"line {line}")
 
     def st_where(self, s):
-        self.where_block(s, None, s.line)
+        self.where_block(s, None)
 
-    def where_block(self, s, outer, top):
+    def where_block(self, s, outer):
         """The mask is worked out once (a variable is read as it is when each part starts, as the interpreter does); each part
         (`then`, then `elsewhere`) chooses its elements from it (and from the `where` around it)."""
         line = s.line
-        self.line, self.where_top = line, top
+        self.line = line
         mv = self.value(s.cond)
-        self.where_top = None
         mask, rank = mv.atom, mv.t.rank
         if outer is not None:
             self.emit(f"if (!rt_shape_same({mask}.shape, {mask}.rank, {outer}.shape, {outer}.rank)) {{ char a_[80], b_[80]; "
@@ -6458,28 +6411,26 @@ class Compiler:
                 if isinstance(st, Comment):
                     continue
                 if isinstance(st, Where):
-                    self.where_block(st, chosen, top)
+                    self.where_block(st, chosen)
                     continue
                 self.line = st.line
                 self.emit("{")
                 self.depth += 1
                 saved, self.temps = self.temps, []
-                self.where_assign(st, mask, chosen, top)
+                self.where_assign(st, mask, chosen)
                 for kind_, name in self.temps:
                     self.emit(f"rt_free_{kind_}(&{name});")
                 self.temps = saved
                 self.depth -= 1
                 self.emit("}")
 
-    def where_assign(self, st, mask, chosen, top):
+    def where_assign(self, st, mask, chosen):
         """One assignment in a `where`: the target and the value are both worked out whole, their shapes checked against the mask's,
         and the new array (the value where chosen, what is there elsewhere) stored as the target."""
         line = st.line
         assign, pre = self.where_assigns[id(st)]
-        self.where_top = top
         tv = self.value(st.target)
         vv = self.value(st.value)
-        self.where_top = None
         tk = tv.t.kind
         self.emit(f"if (!rt_shape_same({tv.atom}.shape, {tv.atom}.rank, {mask}.shape, {mask}.rank)) {{ char a_[80]; "
                   f"rt_shape_list(a_, {mask}.shape, {mask}.rank); "
@@ -6747,7 +6698,7 @@ class Compiler:
 
     def st_if(self, s):
         lines = s.lines if s.lines and len(s.lines) == len(s.branches) else [s.line] * len(s.branches)
-        self.if_chain(s.branches, s.orelse, s.line, lines)
+        self.if_chain(s.branches, s.orelse, lines)
 
     def with_copy(self, node, name, body):
         """Write `body` with `name` standing for the copy `node` made (a select type case or an `is` test)."""
@@ -6762,12 +6713,11 @@ class Compiler:
             else:
                 self.vars[name] = saved
 
-    def if_chain(self, branches, orelse, top=None, lines=None):
+    def if_chain(self, branches, orelse, lines=None):
         (cond, body), rest = branches[0], branches[1:]
-        if top is not None:                    # an error in an `else if` condition: an operator's names the `if`, anything else its own line
-            self.line, self.where_top = lines[0], (top if lines[0] != top else None)
+        if lines:                              # an error in an `else if` condition names its own line
+            self.line = lines[0]
         c = self.cond(cond)
-        self.where_top = None
         self.emit(f"if ({c}) {{")
         self.depth += 1
         if isinstance(cond, IsType) and cond.var:
@@ -6782,7 +6732,7 @@ class Compiler:
                 self.emit("{")
                 self.depth += 1
                 self.line = getattr(rest[0][0], "line", 0) or self.line
-                self.if_chain(rest, orelse, top, lines[1:] if lines else None)
+                self.if_chain(rest, orelse, lines[1:] if lines else None)
                 self.depth -= 1
                 self.emit("}")
             else:

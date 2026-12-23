@@ -1220,7 +1220,7 @@ class Checker:
         if problem is None:
             problem = self.argument_problem(name, arg_nodes, args)
         if problem is None:
-            problem = self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
+            problem = self.complex_problem(name, args) or self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
                 or self.collection_builtin(name, args, arg_nodes)
         if problem:
             self.error(problem, e, len(name))
@@ -1326,6 +1326,33 @@ class Checker:
     ARRAY_FIRST = ("size", "shape", "flatten", "count", "cshift", "maxloc", "minloc", "findloc", "norm2", "pack", "sum",
                    "product", "maxval", "minval", "matmul", "transpose", "dot_product", "any", "all", "ubound", "lbound",
                    "reshape")
+
+    NOT_COMPLEX = {"int", "int8", "int16", "int32", "int64", "real32", "nint", "floor", "ceiling", "aint", "anint", "erf", "erfc",
+                   "gamma", "log_gamma", "bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1", "atan2", "hypot", "mod", "modulo",
+                   "sign", "dim", "max", "min", "isnan", "isinf", "norm2", "maxloc", "minloc", "tf", "left", "right", "fixed",
+                   "scientific", "general", "epsilon", "tiny", "huge", "cmplx", "merge", "maxval", "minval"}
+
+    def complex_problem(self, name, args):
+        """What is wrong with a complex number given to a built-in that takes none, or aimag and conjg given another number:
+        a mistake by type, before running. The words are the interpreter's own, asked for with a sample value of each type."""
+        from .interp import Array, LangError
+        samples = {"complex": 1 + 1j, "int": 1, "real": 1.5, "logical": True, "string": "a"}
+        kinds = [a.kind for a in args]
+        if not args or not all(a.known and not a.optional and a.rank >= 0 and a.kind in samples for a in args) \
+                or len({a.rank for a in args if a.rank > 0}) > 1:
+            return None
+        if name in ("aimag", "conjg"):
+            wrong = len(args) == 1 and kinds[0] in ("int", "real")
+        else:
+            wrong = name in self.NOT_COMPLEX and "complex" in kinds
+        if not wrong:
+            return None
+        values = [Array((1,) * a.rank, [samples[a.kind]]) if a.rank > 0 else samples[a.kind] for a in args]
+        try:
+            self.interp.call_builtin(name, values, 0)
+        except LangError as err:
+            return re.sub(r"^line 0: ", "", str(err))
+        return None
 
     def scalar_problem(self, name, args):
         """What is wrong with single values given to a built-in that wants others (all of them plain int, real, logical or
