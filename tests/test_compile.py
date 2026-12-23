@@ -1287,7 +1287,7 @@ class RefusalTests(unittest.TestCase):
                                            "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"))
         self.assertEqual(r.stdout, "{b: [0, 0, 3, 4]}\n")          # (two sections of one entry: compiles now)
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
-                     "'a' passed as inout and as another argument of the same call")
+                     "'a' is passed as inout and also as another argument to s; arguments must not alias")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
         self.refused("interface p\n  function x(self) -> int\nend interface\nrecord r\n  p[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")

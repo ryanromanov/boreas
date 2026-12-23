@@ -3323,6 +3323,8 @@ class Interp:
                     raise LangError(f"line {line}: argument '{name}' of {f.name} must be "
                                     f"{describe_array_type(typ)}, not {got}")
                 typ = typ[:typ.index("[")]
+                if is_arr and intent == "in" and v.data and typ in NUMERIC and type_of(v.data[0]) != typ:
+                    v = Array(v.shape, [coerce(typ, x, f"line {line}: argument '{name}'") for x in v.data])   # stored as in a variable of that kind
             elif is_arr and isinstance(typ, str):
                 raise LangError(f"line {line}: '{name}' of {f.name} is an array: declare it as "
                                 f"{typ}[{',' * (v.rank - 1)}] :: {name}")
@@ -3330,7 +3332,7 @@ class Interp:
             if isinstance(v, Record) and v.rdef.name == typ and v.rdef is not self.scopes[id(f)].records.get(typ):
                 raise LangError(f"line {line}: argument '{name}' is a {typ}, but not the {typ} that "
                                 f"{f.name} was written for (two records share that name)")
-            if v is not None and not is_arr and not isinstance(typ, ProcType):
+            if v is not None and (not is_arr or isinstance(typ, (MapType, SetType))) and not isinstance(typ, ProcType):
                 v = coerce(typ, v, f"line {line}: argument '{name}'")
             env[name] = [typ, v, is_arr, intent]
         return env
@@ -3682,7 +3684,7 @@ class Interp:
             current = self.read(ref)                              # (a missing key is the usual missing-key error)
             if isinstance(typ, (MapType, SetType)):
                 values.append(self.new_collection(typ) if intent == "out" else current.copy())   # out starts empty
-            elif intent == "out" and typ not in DEFAULTS:           # an out record starts with no values
+            elif intent == "out" and typ not in DEFAULTS and not isinstance(current, Array):   # an out record starts with no values
                 sub = self.scopes[id(f)].records.get(typ)
                 values.append(self.new_record(sub, blank=True) if sub else
                               current.copy() if current is not None else None)

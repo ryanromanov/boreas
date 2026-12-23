@@ -318,8 +318,9 @@ Your own functions work the same way. A function whose parameters are single val
 called with an array, and it runs once for each element: `shrink(v, 5.0)` caps every element of `v`
 at 5.0. Arrays passed together need the same shape, and single values are reused for every element.
 An array of a wider kind is converted by name, as a single value is (`shrink(real32(v), s)` for `real32` parameters).
-A parameter declared as an array (`real[] :: a`) still receives the whole array. A function that returns
-an array or several results cannot be applied this way.
+A parameter declared as an array (`real[] :: a`) still receives the whole array, as an
+array of the kind it declares: whole numbers given to a `real[]` become reals. A function that returns an array, several
+results or an optional value cannot be applied this way.
 
 `where` changes only the elements a test selects:
 
@@ -969,6 +970,9 @@ parameter names are optional documentation:
   results is called like any such function, by unpacking: `(a, b) = g(3.0)`; `boreas check` finds a call that
   uses it as a single value.
 - A procedure cannot be stored in a variable yet, only passed as an argument.
+- A call through a procedure parameter follows the same rules as a call by name: a whole number written out fits an `int8`
+  parameter if its value does, an array of whole numbers can go where `real[]` is wanted, and `f(v)` of a function that
+  takes one number runs it once for each element of `v`. (The parameters of a signature cannot be optional.)
 
 ## Modules
 
