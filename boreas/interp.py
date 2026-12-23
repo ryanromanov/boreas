@@ -14,6 +14,7 @@ from .effects import mark_problem
 from .hints import name_hint
 from .printer import expr as expr_text
 from .parser import *
+from .tree import walk
 from .kinds import *
 from . import kinds
 from .kinds import _F32
@@ -3642,8 +3643,11 @@ class Interp:
                 if n == 0 and receiver is not None:
                     values.append(receiver)           # already evaluated: do not run the receiver twice
                 else:
-                    values.append(self.procedure_argument(f, n, a, env, s.line) if isinstance(typ, ProcType)
-                                  else self.eval(a, env))
+                    value = self.procedure_argument(f, n, a, env, s.line) if isinstance(typ, ProcType) else self.eval(a, env)
+                    if type(value) in (Array, MapValue, SetValue) and any(isinstance(x, (Var, Apply)) and x.name in env and env[x.name][INTENT] == "module"
+                                                    for x in walk(a)):
+                        value = value.copy()          # the procedure may change the module's variable: its parameter keeps what it was given
+                    values.append(value)
                 continue
             ref = self.resolve(a, env, s.line)
             slot = ref[0]
