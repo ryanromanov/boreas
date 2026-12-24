@@ -375,7 +375,8 @@ class Checker:
         if u.program is not None and interp.program_scope is not None:
             self.procedure([], u.program.body, interp.program_scope)
         from .shared import SharedUse
-        for node, message in SharedUse(self).problems():
+        shared = SharedUse(self)
+        for node, message in [*shared.problems(), *shared.too_early()]:
             self.stmt = node
             self.error(message, node)
         return self
@@ -389,7 +390,7 @@ class Checker:
                 out += r.functions.values()
         for r in u.records.values():
             out += r.functions.values()
-        return out
+        return out + [s.func for s in self.interp.starters]
 
     def record_def(self, name):
         """The record called `name` seen here, or else the one record of that name in the file: a module's variable can be of a

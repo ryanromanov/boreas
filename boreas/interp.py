@@ -1640,6 +1640,23 @@ class Scope:
         self.interfaces = {} if interfaces is None else interfaces
 
 
+RUN_TIME_BUILTINS = {"random", "read_line", "argument", "argument_count", "open", "try_open", "exists"}
+
+
+class Starter:
+    """A module variable or constant whose value is worked out when the program starts. `func` is the function that gives the value
+    (what the checker and the compiler look at); `scope` is what the declaration can see: the module, up to there."""
+    def __init__(self, d, scope, env):
+        self.decl = d
+        self.scope = Scope(scope.funcs, dict(env), scope.records, scope.interfaces)
+        rank = len(d.dims or ())
+        ret = d.type + f"[{',' * (rank - 1)}]" if rank else d.type
+        self.func = Function(d.name, [], ret, [d, Return(Var(d.name, d.line))], end_line=d.line)
+        interface = isinstance(d.type, str) and d.type in scope.interfaces
+        blank = Array((1,) * rank, [None]) if rank else None
+        self.slot = [IfaceType(d.type, scope.interfaces[d.type]) if interface else d.type, blank, bool(rank), "const" if d.const else None]
+
+
 class LineInput:
     """The program's standard input, one line at a time. `source` is None (the real stdin), a string, or an
     iterable of lines."""
@@ -1704,6 +1721,8 @@ class Interp:
         self.loading = []
         self.owner = {}                   # id(RecordDef) -> the Scope its field types are looked up in
         self.scope = None
+        self.starters = []                # the module variables and constants whose value is worked out when the program starts, in order
+        self.late = {}                    # id(slot) -> its Starter
         self.link()
 
     def link(self):
@@ -1797,7 +1816,8 @@ class Interp:
         saved, self.scope = self.scope, scope
         try:
             for r in records.values():
-                self.new_record(r)
+                if not self.record_waits(r.name, set()):
+                    self.new_record(r)
         finally:
             self.scope = saved
 
@@ -1854,7 +1874,13 @@ class Interp:
         env = dict(scope.consts)
         for d in mod.decls:
             try:
-                self.declare(d, env)
+                if d.name not in env and self.must_wait(d, env):
+                    self.starters.append(Starter(d, scope, env))
+                    env[d.name] = self.starters[-1].slot
+                    self.late[id(env[d.name])] = self.starters[-1]
+                    self.scopes[id(self.starters[-1].func)] = self.starters[-1].scope
+                else:
+                    self.declare(d, env)
             except LangError as e:
                 if str(e).startswith("line "):
                     raise
@@ -1871,6 +1897,50 @@ class Interp:
             **{d.name: d for d in mod.interfaces.values() if d.public},
             **{d.name: env[d.name] for d in mod.decls if d.public}}
         return self.exports[name]
+
+    def must_wait(self, d, env):
+        """Is the value of the module variable `d` worked out when the program starts, not before? It is when it calls a function
+        of the program, or a built-in one whose answer depends on where and when the program runs, or uses a value that waits."""
+        return any(self.waits(x, env, set()) for x in ([d.init] + list(d.dims or [])) if x is not None) or \
+            d.init is None and isinstance(d.type, str) and self.record_waits(base_type(d.type), set())
+
+    def waits(self, e, env, seen):
+        scope = self.scope
+        for n in walk(e):
+            if isinstance(n, FieldAccess) and n.call:
+                return True
+            if isinstance(n, (Var, Apply)) and n.name in env:
+                if id(env[n.name]) in self.late:
+                    return True
+            elif isinstance(n, (Var, Apply)) and n.name in scope.funcs:
+                return True
+            elif isinstance(n, Apply) and not n.bracket and (n.name in RUN_TIME_BUILTINS or self.record_waits(n.name, seen)):
+                return True
+        return False
+
+    def record_waits(self, name, seen):
+        """Does a new record `name` have a default that is worked out when the program runs?"""
+        rdef = self.scope.records.get(name)
+        if rdef is None or id(rdef) in seen:
+            return False
+        seen.add(id(rdef))
+        owner = self.owner.get(id(rdef))
+        saved, self.scope = self.scope, owner or self.scope
+        try:
+            return any(fd.init is not None and self.waits(fd.init, self.scope.consts, seen)
+                       or fd.init is None and isinstance(fd.type, str) and self.record_waits(base_type(fd.type), seen) for fd in rdef.fields)
+        finally:
+            self.scope = saved
+
+    def start(self):
+        """Work out the values that waited for the program to start, in the order of their modules."""
+        for s in self.starters:
+            self.scope, env = s.scope, dict(s.scope.consts)
+            try:
+                self.declare(s.decl, env)
+            except LangError as e:
+                raise e if str(e).startswith("line ") else LangError(f"line {s.decl.line}: {e}") from None
+            s.slot[1] = env[s.decl.name][1]
 
     def run(self):
         """Run the program; returns its exit code (0, or the value given to `stop`). Deep recursion needs more
@@ -1907,8 +1977,9 @@ class Interp:
         checker = stop_before_running(self.unit, self)         # a sure mistake stops the program before its first statement
         if checker is not None:
             self._types = checker.types
-        self.scope = self.program_scope
         try:
+            self.start()
+            self.scope = self.program_scope
             self.exec_block(self.unit.program.body, dict(self.scope.consts))
         except _Stop as stop:
             self.finish_line()
