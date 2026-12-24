@@ -958,6 +958,9 @@ class Checker:
         variable, a parameter, a map's value, the other side of `==`). Always one-dimensional, as any `[...]` is."""
         if isinstance(node, (ArrayLit, MatrixLit)) and target.known:
             self.homes[id(node)] = target
+            for x in leaves(node.items) if isinstance(node, ArrayLit) else ():        # [[a, b], c]
+                if isinstance(x, ArrayLit) and not empty_literal(x):
+                    self.settle_empty(x, target)
         if empty_literal(node) and target.known and target.kind in SETTLES and not self.type_of_node(node).known:
             self.types[id(node)] = Type(target.kind, 1, False, target.name)
             for x in node.items:                             # [[], []]
@@ -978,15 +981,16 @@ class Checker:
                        "such as 'allocatable int[] :: a'")
 
     def note_mixed(self, e):
-        """Remember the array literal `e` when it holds records of more than one type, or a record next to something else."""
+        """Remember the array literal `e` when its items have more than one type (numbers of several kinds are `one_kind`'s)."""
         nodes = leaves(e.items if type(e) is ArrayLit else [x for row in e.rows for x in row])
         ts = [t for x in nodes if (t := self.type_of_node(x)).kind != "null" and not empty_literal(x)]
-        if all(t.known for t in ts) and any(t.kind in ("record", "interface") for t in ts) and len({(t.kind, t.name) for t in ts}) > 1:
+        if all(t.known for t in ts) and all(t.kind in ("record", "interface", "string", "logical", *T.NUMBERS) for t in ts) \
+                and len({("number" if t.kind in T.NUMBERS else t.kind, t.name) for t in ts}) > 1:
             self.mixed_items[id(e)] = (ts, self.line, self.stmt)
             self.keep.append(e)
 
     def mixed_literals(self):
-        """An array holds one type: records of different types go together only into an array of an interface they all fit."""
+        """An array holds one type (`[1, "a"]` is a mistake): records of different types go together only into an array of an interface they all fit."""
         for key, (ts, line, stmt) in self.mixed_items.items():
             home = self.homes.get(key, UNKNOWN)
             name = lambda t: t.name or t.kind
@@ -997,8 +1001,10 @@ class Checker:
             elif home.kind == "record":
                 message = f"cannot assign {next(name(t) for t in ts if t.name != home.name)} to {home.name}"
             else:
-                first, other = ts[0], next(t for t in ts if (t.kind, t.name) != (ts[0].kind, ts[0].name))
-                message = f"the items of the array literal have different types ({name(first)} and {name(other)})"
+                kind = lambda t: ("number" if t.kind in T.NUMBERS else t.kind, t.name)
+                first, other = ts[0], next(t for t in ts if kind(t) != kind(ts[0]))
+                message = next((p for t in ts if home.known and home.kind in T.SCALAR_KINDS
+                                and (p := self.assign_problem(home.element(), replace(t, rank=0, optional=False)))), None) or f"the items of the array literal have different types ({name(first)} and {name(other)})"
                 if {first.kind, other.kind} <= {"record", "interface"}:
                     message += "; only an array of an interface they fit can hold both"
             if message:
@@ -1899,7 +1905,8 @@ class Checker:
                     got = self.record_def(vt.name).name if vt.kind == "record" and self.record_def(vt.name) else vt.kind
                     if vt.kind != "interface":
                         return f"{label} is an array of shape {fmt_shape([d.value for d in field.dims])}, got {got}"
-                return None
+                problem = self.assign_problem(ft, vt) if ft.kind in ("record", "interface") and vt.rank > 0 else None
+                return f"{label}: {problem}" if problem else None
             problem = self.assign_problem(ft, vt, node) or self.conform_problem(ft, vt)
             return f"{label}: {problem}" if problem else None
         for field, a in zip(rdef.fields, pos):
@@ -2094,6 +2101,9 @@ class Checker:
                                           and self.record_def(target.name) is self.record_def(value.name)):
                 return None
             return f"cannot assign {b} to {a}"
+        if target.known and value.known and target.rank == value.rank > 0 and (
+                target.kind in ("record", "interface") and value.kind in T.SCALAR_KINDS or target.kind in T.SCALAR_KINDS and value.kind in ("record", "interface")):
+            return f"cannot assign {value.name or value.kind} to {target.name or target.kind}"
         if target.known and value.known and target.kind == value.kind == "record" and target.rank == value.rank > 0:
             a, b = self.record_def(target.name), self.record_def(value.name)
             return f"cannot assign {b.name} to {a.name}" if a is not None and b is not None and a is not b else None

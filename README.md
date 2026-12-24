@@ -605,6 +605,7 @@ field per line, with no default values:
   with a literal size), and you can make arrays of records (`point[10] :: pts`).
   An array holds one type of record: `[circle(1.0), square(2.0)]` is allowed only where an array of an interface both
   fit is wanted (`shape[2] :: s = [circle(1.0), square(2.0)]`), and is an error reported before running anywhere else.
+  The same goes for any items of different types: `[1, "a"]` is an error, while `[1, 2.5]` is an array of reals.
 - Fields start at their type's default value (see Declarations), nested records and array fields
   included, so `point :: p` is a usable zero point. A field may declare its own default with a
   constant expression (literals, `const` names from the same module, arithmetic, array literals,

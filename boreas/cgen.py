@@ -646,7 +646,7 @@ class Compiler:
                 rt = self.param_type(f.ret) if isinstance(f.ret, str) else None
                 if isinstance(f.ret, ResultList):
                     self.multi_types(f)                          # (refuses what it cannot handle)
-                elif f.ret is not None and (rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string") or rt.optional))):
+                elif f.ret is not None and (rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "record", "interface") or rt.optional))):
                     self.refuse(f"function '{fname}' of interface '{name}' returns {f.ret}", line=idef.line)
         for name in self.records:                                # a record that says it fits must (the interpreter checks it too)
             for iname, _ in self.records[name].implements:
@@ -952,7 +952,7 @@ class Compiler:
                 self.multi_types(f)                      # (refuses what it cannot handle)
             elif f.ret is not None:
                 rt = self.param_type(f.ret)
-                records = rt is not None and rt.kind == "record" and rt.rank >= 1 and not rt.optional       # (an array of records)
+                records = rt is not None and isrec(rt) and rt.rank >= 1 and not rt.optional       # (an array of records or interface values)
                 if id(f) in self.started:                # (a module variable can be of a few more types than a function gives back)
                     if self.result_type(f) is None:
                         self.refuse(f"the module variable '{f.name}' ({f.ret})", f.body[0])
@@ -1007,9 +1007,9 @@ class Compiler:
     @staticmethod
     def result_member_ok(t):
         """One of several results: a number, logical, text, record or optional one of these, an interface value, a map or set, or
-        an array of numbers, logicals, texts or records (as a single result may be)."""
+        an array of numbers, logicals, texts, records or interface values (as a single result may be)."""
         if t.rank != 0:
-            return t.kind in (*CKINDS, "string", "record") and not t.optional
+            return t.kind in (*CKINDS, "string", "record", "interface") and not t.optional
         return t.kind in (*CKINDS, "string", "record", "interface", *COLLECTIONS)
 
     def res_name(self, f):
@@ -1859,10 +1859,12 @@ class Compiler:
         """`value` must be a record of the type `name` (anything else is the interpreter's runtime error: refused). Stored in an
         array of records (of that rank) it may also be a single one, which fills the array."""
         t = self.types.get(id(value))
-        if name in self.ifaces and rank and (rank == 2 and isinstance(value, MatrixLit) or rank == 1 and isinstance(value, ArrayLit) and value.items
-                                             and not any(isinstance(x, Gen) for x in value.items)):      # ss = [circle(1.0), square(2.0)]: each one fits
-            for x in lit_items(value):
-                self.same_record(x, name, node)
+        if name in self.ifaces and rank and (rank == 2 and isinstance(value, MatrixLit) or rank == 1 and isinstance(value, ArrayLit)
+                                             and value.items):      # ss = [circle(1.0), square(2.0)]: each one fits
+            for x in opened(lit_items(value)):
+                xt = self.types.get(id(x))
+                self.same_record(x, name, node, rank=1 if isinstance(x, ArrayLit) or xt is not None and xt.rank == 1 else 0)
+            self.check_generators(value.items if isinstance(value, ArrayLit) else (), value)
             self.iface_literals.add(id(value))
             return
         if name in self.ifaces and rank and t is not None and t.known and 1 <= t.rank <= MAX_RANK and not t.optional \
@@ -1887,6 +1889,11 @@ class Compiler:
             self.check_store(value, self.param_type(typ), node)
         elif typ in self.records or typ in self.ifaces:
             self.same_record(value, typ, node)
+        elif self.param_type(typ).kind == "interface":            # an array of interface values: of records that fit
+            rt, vt = self.param_type(typ), self.types.get(id(value))
+            self.same_record(value, rt.name, node, rank=rt.rank)
+            if id(value) not in self.iface_literals and vt.rank != rt.rank:
+                self.refuse(f"a result that is not a {typ}", node)
         elif self.param_type(typ).kind == "record":               # an array of records: one of the same record
             vt = self.types.get(id(value))
             if vt is None or vt.kind != "record" or vt.name != self.param_type(typ).name or vt.rank != self.param_type(typ).rank:
@@ -2108,8 +2115,7 @@ class Compiler:
                 continue
             if pt is not None and pt.kind == "interface":
                 if pt.rank:                                      # a whole array: the same interface, or records that fit it
-                    if intent == "in" and (isinstance(a, MatrixLit) and pt.rank == 2 or isinstance(a, ArrayLit) and pt.rank == 1 and a.items
-                                           and not any(isinstance(x, Gen) for x in a.items)):
+                    if intent == "in" and (isinstance(a, MatrixLit) and pt.rank == 2 or isinstance(a, ArrayLit) and pt.rank == 1 and a.items):
                         self.same_record(a, pt.name, node, pt.rank)
                         continue
                     ok = at is not None and at.rank == pt.rank and (at.kind == "interface" and at.name == pt.name or
@@ -3315,10 +3321,30 @@ class Compiler:
         """Does the array literal `e` have a generator or an array in it, so that its length is only known when it has run?"""
         return isinstance(e, ArrayLit) and any(isinstance(x, Gen) or (t := self.types.get(id(x))) is not None and t.rank == 1 for x in e.items)
 
+    def check_generators(self, nodes, e):
+        """The generators among the items `nodes` of the array literal `e`."""
+        for x in nodes:
+            if isinstance(x, Gen):
+                self.gen_ok.add(id(x))
+                for part in (x.lo, x.hi, x.step):
+                    pt = self.types.get(id(part)) if part is not None else None
+                    if part is not None and (pt is None or pt.rank != 0 or pt.optional or pt.kind not in WHOLE):
+                        self.refuse("a generator whose bounds are not whole numbers", e)
+                self.check_generators(x.body, e)
+
     def check_dynamic_literal(self, e):
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
         together; the literal's length is only known when it has run."""
         lt = self.types.get(id(e))
+        if id(e) in self.iface_literals:                                        # (same_record has looked at its items)
+            return
+        if isrec(lt) and lt.rank == 1 and not lt.optional:
+            for x in opened(e.items):
+                t = self.types.get(id(x))
+                if t is None or (t.kind, t.name) != (lt.kind, lt.name) or t.rank > 1 or t.optional:
+                    self.refuse("an array literal with items that are not records of one type", e)
+            self.check_generators(e.items, e)
+            return
         if lt is None or lt.rank != 1 or lt.optional or lt.kind not in (*CKINDS, "string") \
                 and not (lt.kind == "null" and id(e) in self.opt_lits):
             self.refuse("an array literal with a generator or an array in it whose type is not known", e)
@@ -3326,16 +3352,10 @@ class Compiler:
         def widens(kind):                  # (every item that is not a number written out has the literal's kind: see one_kind)
             return kind == lt.kind or (lt.kind == "real" and kind in ("int", "real")) or (lt.kind == "complex" and kind in ("int", "real", "complex"))
 
+        self.check_generators(e.items, e)
+
         def items(nodes):
-            for x in nodes:
-                if isinstance(x, Gen):
-                    self.gen_ok.add(id(x))
-                    for part in (x.lo, x.hi, x.step):
-                        pt = self.types.get(id(part)) if part is not None else None
-                        if part is not None and (pt is None or pt.rank != 0 or pt.optional or pt.kind not in WHOLE):
-                            self.refuse("a generator whose bounds are not whole numbers", e)
-                    items(x.body)
-                    continue
+            for x in opened(nodes):
                 t = self.types.get(id(x))
                 written = literal_number(x) is not None and t is not None and t.rank == 0
                 if absent_ok(t) and id(e) in self.opt_lits and (t.kind == "null" or widens(t.kind)):
@@ -3457,7 +3477,7 @@ class Compiler:
             a = e.args[0]
             if isinstance(a, FieldAccess) and (self.entry_map(a) is not None or a.chain and self.entry_map(a, True) is not None):
                 pass                                                        # size(r.m[k]): an array in a map
-            elif isinstance(a, FieldAccess) and not self.field_section(a):     # the array field of a record: its size is in the record
+            elif isinstance(a, FieldAccess) and not self.is_method_call(a) and not self.field_section(a):     # the array field of a record: its size is in the record
                 if a.args is not None or not self.field_array(a):
                     self.refuse("size() of anything but a whole array field", e)
                 if self.field_source(a, e) is not None and not self.types[id(a.base)].optional:
@@ -4214,6 +4234,8 @@ class Compiler:
         kind = self.types[id(e)].kind
         if kind in ("record", "interface"):
             name = self.types[id(e)].name
+            if self.is_dynamic(e):
+                return self.dynamic_records(e, self.types[id(e)])
             rows = [[x] for x in e.items] if rank == 1 else e.rows
             cols = 1 if rank == 1 else len(rows[0])
             res = self.tmp_array(f"ra_{name}", rank)
@@ -4286,6 +4308,28 @@ class Compiler:
             kind = self.opt_lits[id(e)]
             self.emit(f'if (!({" && ".join(flags)})) rt_fail({line}, "cannot assign null to {kind} (declare it \'{kind}?\' to allow null)");')
 
+    def is_dynamic(self, e):
+        """An array literal whose length is only known when it has run: a generator or an array is among its items."""
+        return isinstance(e, ArrayLit) and any(isinstance(x, (Gen, ArrayLit)) or self.types[id(x)].rank == 1 for x in e.items)
+
+    def dynamic_records(self, e, t):
+        """Such a literal of records, or of the interface values `t` says: an array that grows by one copy at a time."""
+        res = self.tmp_array(akind(t), 1)
+        self.emit(f"rt_alloc_{akind(t)}(&{res}, 1, 0, 1, 1, {self.line});")
+        self.splice(e.items, res, akind(t), t)
+        return V(Type(t.kind, 1, False, t.name), res)
+
+    def splice_record(self, x, arr, t):
+        """Add the record or the array of records `x` to the end of the growing array `arr`."""
+        one, xt = t.element(), self.types.get(id(x))
+        own = (lambda atom: f"rt_copy_rec_{t.name}({atom})") if self.deep[t.name] else (lambda atom: atom)
+        if not isinstance(x, ArrayLit) and xt.rank == 0:
+            self.emit(f"rt_push_{akind(t)}(&{arr}, {own(self.convert(self.value(x), one))}, {self.line});")
+            return
+        v = self.record_array(x, t) if t.kind == "interface" else self.value(x)
+        k = self.loop_var()
+        self.emit(f"for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) rt_push_{akind(t)}(&{arr}, {own(f'{v.atom}.data[{k}]')}, {self.line});")
+
     def dynamic_literal(self, e, kind):
         """An array literal with generators or arrays in it: every value is pushed on a list in order, then the array is made."""
         line = self.line
@@ -4315,10 +4359,14 @@ class Compiler:
         return vec, has
 
     def splice(self, nodes, vec, kind, has=None):
+        """Push the items `nodes` on the list `vec` (`has`: for records, the Type of the array)."""
         zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
         for x in nodes:
             if isinstance(x, Gen):
                 self.generator(x, vec, kind, has)
+                continue
+            if isinstance(has, Type):
+                self.splice_record(x, vec, has)
                 continue
             t = self.types[id(x)]
             if absent_ok(t):
@@ -4496,15 +4544,17 @@ class Compiler:
             c = f"((const char *const[]){{{', '.join(c_string(x) for x in names)}}})[{tag} - 1]"
         return "%s", f", {c}", Shown(c)
 
-    def all_held(self, atom, name):
-        """An array of interface values that is stored must hold one in every element."""
+    def all_held(self, atom, name, where=""):
+        """An array of interface values that is stored (`where`: how a message names the place) must hold one in every element."""
         k = self.loop_var()
         self.emit(f"for (int64_t {k} = 0; {k} < {atom}.n; {k}++) if ({atom}.data[{k}].tag == 0) "
-                  f'rt_fail({self.line}, "cannot assign ? to {name}");')
+                  f'rt_fail({self.line}, "{where}cannot assign ? to {name}");')
 
     def record_array(self, a, t):
         """The value `a` for a place of the type `t`, an array of records or interface values: an array of records becomes one
         of interface values (each a copy with its tag); a single record is left as it is."""
+        if id(a) in self.iface_literals and self.is_dynamic(a):
+            return self.dynamic_records(a, t)
         if id(a) in self.iface_literals:                      # [circle(1.0), square(2.0)]
             it = Type("interface", 0, False, t.name)
             items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in lit_items(a)]
@@ -6225,7 +6275,7 @@ class Compiler:
         shape = (lambda n, got: f'rt_fail({line}, "array shape mismatch: (%lld) vs (%lld)", (long long){n}, (long long){got});') \
             if field is None else (lambda n, got: f'rt_fail({line}, "field \'{field[0]}\' of {field[1]} is an array of shape (%lld), '
                                                    f'got shape (%lld)", (long long){n}, (long long){got});')
-        if id(value) in self.iface_literals and isinstance(value, ArrayLit) and t.rank == 1:          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
+        if id(value) in self.iface_literals and isinstance(value, ArrayLit) and t.rank == 1 and not self.is_dynamic(value):          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
             it = Type("interface", 0, False, t.name)
             items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in value.items]
             n, name = len(items), dst()                 # (owned copies first: an item may be an element of this array)
@@ -7244,16 +7294,21 @@ class Compiler:
                 src = self.coll_value(s.value, rt, f"function {self.func.name}", at="call_line")
                 self.emit(f"rt_map_set(&ret, &{src}, {self.line});")
             else:
-                self.give_back("ret", rt, self.value(s.value))
+                self.give_back("ret", rt, self.result_value(s.value, rt))
         for k, name in self.temps:                 # this statement's temporaries, which the jump would skip
             self.emit(f"rt_free_{k}(&{name});")
         self.emit("goto fn_end;")
+
+    def result_value(self, e, rt):
+        return self.record_array(e, rt) if rt.kind == "interface" and rt.rank != 0 else self.value(e)
 
     def give_back(self, dst, rt, v):
         """Store the value `v` as a result of type `rt` in `dst`, converted as the interpreter does (a result that does not fit
         is the caller's error): an array is a copy as the header's type, its shape from the value."""
         saved, self.line = self.line, "call_line"
         if rt.rank != 0 and isrec(rt):                             # an array of records: each element a copy
+            if rt.kind == "interface":
+                self.all_held(v.atom, rt.name, f"function {self.func.name}: ")
             self.emit(f"rt_alloc_ra_{rt.name}(&{dst}, {rt.rank}, {self.extents(v)}, {self.line});")
             self.copy_records(dst, v.atom, rt.name)
         elif rt.rank != 0:
@@ -7266,7 +7321,7 @@ class Compiler:
     def st_returnmany(self, s):
         types = self.multi_types(self.func)
         said_by = f"function {self.func.name}"
-        vals = [self.coll_value(v, t, said_by, at="call_line") if t.kind in COLLECTIONS else self.value(v)
+        vals = [self.coll_value(v, t, said_by, at="call_line") if t.kind in COLLECTIONS else self.result_value(v, t)
                 for v, t in zip(s.values, types)]                 # all of them first, then each converted to its type
         for i, (v, t) in enumerate(zip(vals, types)):
             if t.kind in COLLECTIONS:
@@ -7832,6 +7887,11 @@ class Compiler:
         out.append(f"    a->data = (r_{name} *)calloc(a->n ? (size_t)a->n : 1, sizeof(r_{name}));")
         out.append('    if (!a->data) rt_fail(line, "out of memory");')
         out.append(f"    for (int64_t i = 0; i < a->n; i++) a->data[i] = d_{name}();")
+        out.append("}")
+        out.append(f"static inline void rt_push_ra_{name}(rt_ra_{name}_arr *a, r_{name} x, int line) {{")       # (room for 1, 2, 4, 8 ... elements)
+        out.append(f"    if (a->n && !(a->n & (a->n - 1))) {{ r_{name} *q = (r_{name} *)realloc(a->data, (size_t)a->n * 2 * sizeof *q); "
+                   'if (!q) rt_fail(line, "out of memory"); a->data = q; }')
+        out.append("    a->data[a->n++] = x; a->shape[0] = a->n;")
         out.append("}")
         return out
 
