@@ -227,6 +227,21 @@ class ProcFn:
         self.ret, self.is_sub, self.body = ptype.ret, ptype.is_sub, []
 
 
+class Shown(str):
+    """How a message names an argument (`argument 'n'`) whose parameter is only known at run time: `name` is the C expression
+    of the parameter's name, `more` what follows it."""
+
+    def __new__(cls, name, more=""):
+        s = super().__new__(cls, "argument '?'" + more)
+        s.name, s.more, s.c = name, more, f"rt_arg({name}, {c_string(more)})"
+        return s
+
+
+def said(what, more):
+    """`what` followed by `more`, in a message."""
+    return Shown(what.name, what.more + more) if isinstance(what, Shown) else what + more
+
+
 class Pre:
     """A value that is already computed (one result of an unpacking), standing where an expression would."""
     __slots__ = ("v",)
@@ -939,8 +954,6 @@ class Compiler:
                     if any(f is m for m in self.methods.values()):
                         self.refuse(f"out parameter '{name}' of a record's function '{f.name}'")
                     self.check_out_record_uses(f, name, pt.name)
-                elif intent == "out" and pt.kind in ("record", "interface") and pt.rank != 0:
-                    self.refuse(f"out parameter '{name}' of '{f.name}' (an array of records)")
                 if pt.kind == "file" and intent != "in":
                     self.refuse(f"{intent} parameter '{name}' of '{f.name}' ({'a file' if pt.kind == 'file' else 'an array of texts'})")
         for f in [*all_functions(self), None]:
@@ -968,7 +981,7 @@ class Compiler:
                     return None
             else:
                 rt = self.param_type(pf.ret)
-                if rt is None or rt.kind == "proc" or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string") or rt.optional)):
+                if rt is None or rt.kind == "proc" or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "record") or rt.optional)):
                     return None
         if ptype not in self.procs:
             self.procs[ptype] = len(self.procs)
@@ -1814,7 +1827,7 @@ class Compiler:
                 self.refuse("null stored in a plain place", node)
             return
         if vt.optional:
-            numbers = vt.kind in KINDS and target.kind in KINDS and vt.kind in self.FITS.get(target.kind, ())   # converted as stored
+            numbers = vt.kind in KINDS and target.kind in CKINDS and vt.kind in self.FITS.get(target.kind, ())   # converted as stored
             if not numbers and (base_name(vt) != base_name(target) or (target.kind not in ("record", "interface") and vt.kind != target.kind)):
                 self.refuse("an optional value of another type", node)
             return
@@ -1833,8 +1846,8 @@ class Compiler:
                 self.same_record(x, name, node)
             self.iface_literals.add(id(value))
             return
-        if name in self.ifaces and rank == 1 and t is not None and t.kind == "interface" and t.name == name and t.rank == 1 \
-                and not t.optional:                                       # ss = tt: same shape, every element copied
+        if name in self.ifaces and rank == 1 and t is not None and t.rank == 1 and not t.optional \
+                and (t.kind == "interface" and t.name == name or t.kind == "record" and t.name in self.members[name]):                                       # ss = tt: same shape, every element copied
             return
         if name in self.ifaces:
             ok = t is not None and t.rank == 0 and ((t.kind == "record" and t.name in self.members[name]) or
@@ -1898,13 +1911,13 @@ class Compiler:
         return isrec(t) and t.rank == 0
 
     def record_section(self, e):
-        """Is `e` a section `a[2:3]`, `a[1, :]` of an array of records (not of interface values)?"""
+        """Is `e` a section `a[2:3]`, `a[1, :]` of an array of records or interface values?"""
         t, at = self.types.get(id(e)), self.vtypes.get(e.name) if isinstance(e, Apply) else None
         if at is None and isinstance(e, Apply) and e.name not in self.vtypes and self.scope is not None and e.name in self.scope.consts:
             g = self.global_for(e.name, self.scope.consts[e.name])                # (a module's array)
             at = g[1] if g is not None else None
-        return (isinstance(e, Apply) and e.bracket and not e.chain and t is not None and t.kind == "record" and not t.optional
-                and not any(isinstance(a, NamedArg) for a in e.args) and at is not None and at.kind == "record" and at.rank == len(e.args)
+        return (isinstance(e, Apply) and e.bracket and not e.chain and t is not None and isrec(t) and not t.optional
+                and not any(isinstance(a, NamedArg) for a in e.args) and at is not None and isrec(at) and at.rank == len(e.args)
                 and t.rank == sum(isinstance(a, Slice) for a in e.args) >= 1)
 
     def whole_field_ok(self, e):
@@ -1967,8 +1980,8 @@ class Compiler:
         name, field = e.base.name, e.field
         if bt.kind == "interface":
             idef = self.ifaces[bt.name]
-            if field in idef.functions:
-                return None
+            if f is not None:
+                return self.count_error(e, f)
             listed = f"'{field}' is not part of {bt.name} (it lists: {', '.join(idef.functions)})"
             missing = f"'{field}' is not available through {bt.name}: a value of an interface type has only the functions it lists"
             members = self.members.get(bt.name, [])
@@ -1986,6 +1999,10 @@ class Compiler:
             return False, f"index with brackets: write {field}[...], not {field}(...)"
         if f.ret is None:
             return False, f"'{field}' is a subroutine; use 'call ...{field}(...)'"
+        return self.count_error(e, f)
+
+    def count_error(self, e, f):
+        """For `x.f(...)` with the wrong number of arguments: what `method_error` gives, else None."""
         if not isinstance(f.ret, str) or any(self.param_type(p[0]) is None or self.param_type(p[0]).kind == "proc" for p in f.params[1:]):
             return None
         from .parser import is_optional
@@ -2031,27 +2048,24 @@ class Compiler:
     def elementwise_ok(self, f, args):
         """Is this a call of a function that takes single numbers or logicals, given an array of them (or several of one shape) in some place?
         The function is then called for each element, and the answer is an array."""
-        if isinstance(f, ProcFn) or f.ret is None or hasattr(f.ret, "types") or self.fn(f.name) is not f or len(args) != len(f.params):
+        if f.ret is None or not isinstance(f.ret, str) or not self.arity_ok(f, len(args)):
             return False
         rt = self.param_type(f.ret)
-        if rt is None or rt.rank != 0 or rt.optional or rt.kind not in self.ELEMENT_KINDS:
+        if rt is None or rt.rank != 0 or rt.optional or rt.kind not in (*self.ELEMENT_KINDS, "record", "interface"):
             return False
-        found = False
-        for a, (typ, _, intent) in zip(args, f.params):
-            at, pt = self.types.get(id(a)), self.param_type(typ)
-            if at is None or pt is None or intent != "in" or pt.optional or self.is_optional_value(a):
-                return False
-            if at.rank > 0:
-                if pt.rank != 0 or pt.kind not in self.ELEMENT_KINDS or at.kind != pt.kind:
-                    return False
-                found = True
-        return found
+        return any(self.per_element(a, self.param_type(typ), intent) for a, (typ, _, intent) in zip(args, f.params))
+
+    def per_element(self, a, pt, intent="in"):
+        """Is `a` an array given to a parameter that takes one number, logical or text?"""
+        at = self.types.get(id(a))
+        return at is not None and at.known and at.rank > 0 and not at.optional and intent == "in" and pt is not None and pt.rank == 0 \
+            and not pt.optional and pt.kind in self.ELEMENT_KINDS and at.kind in self.FITS[pt.kind]
 
     def check_call_args(self, f, args, node):
         elementwise = self.elementwise_ok(f, args)
         for a, (typ, pname, intent) in zip(args, f.params):
             at, pt = self.types.get(id(a)), self.param_type(typ)
-            if elementwise and at is not None and at.rank > 0:
+            if elementwise and self.per_element(a, pt, intent):
                 continue
             if pt is not None and (pt.optional or self.is_optional_value(a)):
                 if intent != "in":
@@ -2063,7 +2077,7 @@ class Compiler:
                 continue
             if pt is not None and pt.kind in COLLECTIONS:        # a map or set: a variable (or, for `in`, a literal) of the same type
                 if intent == "in":
-                    self.check_coll_value(a, pt, node, not isinstance(f, ProcFn))
+                    self.check_coll_value(a, pt, node, True)
                 elif not self.is_coll_var(a) or at is None or at.kind != pt.kind or at.args != pt.args or self.root_name(a) in self.fixed_names:
                     self.refuse(f"the call of '{f.name}' with an argument that is not a variable of the type the parameter takes", node)
                 else:
@@ -2074,8 +2088,12 @@ class Compiler:
                     self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
                 continue
             if pt is not None and pt.kind == "interface":
-                if pt.rank == 1:                                 # a whole array: the same interface
-                    ok = at is not None and at.kind == "interface" and at.name == pt.name and at.rank == 1
+                if pt.rank == 1:                                 # a whole array: the same interface, or records that fit it
+                    if isinstance(a, ArrayLit) and a.items and intent == "in" and not any(isinstance(x, Gen) for x in a.items):
+                        self.same_record(a, pt.name, node, 1)
+                        continue
+                    ok = at is not None and at.rank == 1 and (at.kind == "interface" and at.name == pt.name or
+                                                              at.kind == "record" and at.name in self.members[pt.name] and intent == "in")
                 else:
                     ok = at is not None and at.rank == 0 and ((at.kind == "record" and at.name in self.members[pt.name]) or
                                                               (at.kind == "interface" and at.name == pt.name))
@@ -2086,11 +2104,9 @@ class Compiler:
                 if at is None or at.kind != "record" or at.name != pt.name or at.rank != pt.rank:
                     self.refuse(f"the call of '{f.name}' with an argument that is not a {pt}", node)
                 continue
-            if at is None or pt is None or (at.rank != pt.rank) or (at.kind != pt.kind and at.rank > 0):
+            if at is None or pt is None or (at.rank != pt.rank) or (at.kind != pt.kind and at.rank > 0
+                                                                     and (intent != "in" or at.kind not in self.FITS.get(pt.kind, ()))):
                 self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
-            if isinstance(f, ProcFn) and intent == "in" and pt.kind in WHOLE and at.kind in WHOLE and WHOLE.index(pt.kind) < WHOLE.index(at.kind) \
-                    and not self.literal_fits(a, pt.kind):         # the message names the parameter of the procedure given, unknown here
-                self.refuse(f"a number that does not fit, given to the procedure parameter '{f.name}'", node)
 
     def call_target(self, s):
         """The procedure a call statement runs and its arguments (a record's function gets the record first, as `self`)."""
@@ -2233,8 +2249,6 @@ class Compiler:
                 if not (isinstance(a, (Var, FieldAccess)) or self.record_element(a)) or root not in self.locals_of_body \
                         or root in self.out_param_names(self.cur_fn):
                     self.refuse("a record passed as out that is not a variable of this procedure", s)
-            elif intent == "out" and pk.kind in ("record", "interface") and pk.rank != 0:
-                self.refuse("an array of records passed as out", s)
             if intent in ("out", "inout") and pk.kind == "interface" \
                     and (self.types.get(id(a)) is None or self.types[id(a)].kind != "interface"):
                 at_ = self.types.get(id(a))
@@ -2334,7 +2348,7 @@ class Compiler:
         interpreter does (an out array starts as a copy too)."""
         t = self.vtypes.get(a.name)
         params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
-        if t is None or t.rank == 0 or t.optional or t.kind not in (*CKINDS, "string", "record") or a.chain is not None or not a.bracket \
+        if t is None or t.rank == 0 or t.optional or t.kind not in (*CKINDS, "string", "record", "interface") or a.chain is not None or not a.bracket \
                 or len(a.args) != t.rank or any(isinstance(x, NamedArg) for x in a.args) \
                 or (a.name not in self.locals_of_body and a.name not in params):
             return False
@@ -2943,12 +2957,13 @@ class Compiler:
                 f = self.methods.get((bt.name, e.field))
             elif bt is not None and bt.rank == 0 and bt.kind == "interface":
                 f = self.iface_function(bt.name, e.field)
-            if f is None or f.ret is None or len(e.args) + 1 != len(f.params) or e.chain:
+            if f is None or f.ret is None or not self.arity_ok(f, len(e.args) + 1) or e.chain:
                 stop = self.method_error(e, bt, f)
                 if stop is None:
                     self.refuse(f"the call of '{e.field}' on a record", e)
                 self.method_errors[id(e)] = stop
                 return
+            self.opt_ok.update(id(a) for a in e.args)
             self.check_call_args(f, [e.base] + list(e.args), e)
             t = self.types.get(id(e))
             if not self.kind_ok(t):
@@ -3684,7 +3699,7 @@ class Compiler:
         if kind in WHOLE and to in WHOLE and WHOLE.index(to) < WHOLE.index(kind):
             if what.startswith("line "):          # the interpreter's own message already starts with the line
                 what = ""
-            return f"rt_narrow{INT_BITS[to]}((int64_t){atom}, {line}, {c_string(what)})"
+            return f"rt_narrow{INT_BITS[to]}((int64_t){atom}, {line}, {getattr(what, 'c', None) or c_string(what)})"
         if (kind, to) == ("real", "real32"):
             return f"rt_r32({atom}, {line})"
         return self.cast(atom, kind, to)
@@ -3796,7 +3811,8 @@ class Compiler:
         if t is FieldAccess and e.args is not None and not e.bracket:
             bt = self.types[id(e.base)]
             f = self.iface_function(bt.name, e.field) if bt.kind == "interface" else self.methods[(bt.name, e.field)]
-            return self.call_function(f, [e.base] + list(e.args), self.line)
+            nodes = [e.base] + list(e.args)
+            return self.elementwise_call(f, nodes, self.line) if self.elementwise_ok(f, nodes) else self.call_function(f, nodes, self.line)
         if t is FieldAccess and id(e) in self.chain_errors:                          # the interpreter stops here
             self.chain_fail(e)
             rt = self.types.get(id(e))
@@ -3913,6 +3929,9 @@ class Compiler:
     def array_like(self, v, kind):
         """A new temporary array of `kind` with the shape of the array value `v`."""
         res = self.tmp_array(kind, v.t.rank)
+        if kind.startswith("ra_"):
+            self.emit(f"rt_alloc_{kind}(&{res}, {v.t.rank}, {self.extents(v)}, {self.line});")
+            return res
         self.emit(f"rt_like_{kind}(&{res}, {v.atom}.shape, {v.atom}.rank, {self.line});")
         return res
 
@@ -4208,7 +4227,7 @@ class Compiler:
     def array_literal(self, e):
         rank = 1 if isinstance(e, ArrayLit) else 2
         kind = self.types[id(e)].kind
-        if kind == "record":
+        if kind in ("record", "interface"):
             name = self.types[id(e)].name
             rows = [[x] for x in e.items] if rank == 1 else e.rows
             cols = 1 if rank == 1 else len(rows[0])
@@ -4218,7 +4237,7 @@ class Compiler:
                 for j, x in enumerate(row):
                     atom = self.value(x).atom
                     self.store(f"{res}.data[{i + j * len(rows)}]", atom, name)
-            return V(Type("record", rank, False, name), res)
+            return V(Type(kind, rank, False, name), res)
         if isinstance(e, ArrayLit) and any(isinstance(x, Gen) or self.types[id(x)].rank == 1 for x in e.items):
             return self.dynamic_literal(e, kind)
         if isinstance(e, ArrayLit):
@@ -4472,10 +4491,67 @@ class Compiler:
         return V(Type(t.kind), self.tmp(CSCALAR[t.kind], f"{arr}.data[{off}]"))
 
     # -- calls and built-in functions -----------------------------------------------------------------------------------
-    def call_args(self, f, args):
+    def shown_param(self, f, n, args, given):
+        """How a message names parameter `n` of the procedure `f` that is called with `args` (the C text of the ones worked out so
+        far is `given`): (text for a format, C arguments of the format, `argument '...'`). A procedure parameter's own procedure,
+        and the record an interface value holds, are only known when the program runs."""
+        name = f.params[n][1]
+        if isinstance(f, ProcFn):
+            c = f"{self.vars[f.name][1]}.params[{n}]"
+        else:
+            bt = self.types.get(id(args[0])) if args else None
+            if bt is None or bt.kind != "interface" or n == 0 or self.iface_function(bt.name, f.name) is not f:
+                return name, "", f"argument '{name}'"
+            names = [self.methods[r, f.name].params[n][1] for r in self.members[bt.name]]
+            if set(names) <= {name}:
+                return name, "", f"argument '{name}'"
+            tag = f"{given[0][1:]}.tag" if given[0].startswith("&") else f"{given[0]}.tag"
+            c = f"((const char *const[]){{{', '.join(c_string(x) for x in names)}}})[{tag} - 1]"
+        return "%s", f", {c}", Shown(c)
+
+    def all_held(self, atom, name):
+        """An array of interface values that is stored must hold one in every element."""
+        k = self.loop_var()
+        self.emit(f"for (int64_t {k} = 0; {k} < {atom}.n; {k}++) if ({atom}.data[{k}].tag == 0) "
+                  f'rt_fail({self.line}, "cannot assign ? to {name}");')
+
+    def record_array(self, a, t):
+        """The value `a` for a place of the type `t`, an array of records or interface values: an array of records becomes one
+        of interface values (each a copy with its tag); a single record is left as it is."""
+        if id(a) in self.iface_literals:                      # [circle(1.0), square(2.0)]
+            it = Type("interface", 0, False, t.name)
+            items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in a.items]
+            res = self.tmp_array(akind(t), 1)
+            self.emit(f"rt_alloc_{akind(t)}(&{res}, 1, {len(items)}, 1, 1, {self.line});")
+            for i, c in enumerate(items):
+                self.emit(f"rt_free_rec_{t.name}(&{res}.data[{i}]); {res}.data[{i}] = {c};")
+            return V(Type("interface", 1, False, t.name), res)
+        v = self.value(a)
+        if v.t.rank == 0 or v.t.name == t.name:
+            return v
+        k, res = self.loop_var(), self.tmp_array(akind(t), v.t.rank)
+        self.emit(f"rt_alloc_{akind(t)}(&{res}, {v.t.rank}, {self.extents(v)}, {self.line});")
+        one = self.convert(V(v.t.element(), f"{v.atom}.data[{k}]"), t.element())
+        self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) rt_set_rec_{t.name}(&{res}.data[{k}], {one});")
+        return V(Type(t.kind, v.t.rank, False, t.name), res)
+
+    def array_arg(self, a, pt, what):
+        """The array `a` for a parameter of type `pt`: as it is, or a copy whose elements have the parameter's kind."""
+        if isrec(pt):
+            v = self.record_array(a, pt)
+            return self.own_array(v) if id(a) in self.copy_ins else v.atom
+        v = self.value(a)
+        if (v.src or v.t.kind) == pt.kind:
+            return self.own_array(v) if id(a) in self.copy_ins else v.atom
+        res = self.array_like(v, pt.kind)
+        self.copy_into(res, pt.kind, v, self.line, what)
+        return res
+
+    def call_args(self, f, args, each=None):
         """The C arguments of a call of `f`: values for `in`, addresses for an `inout` or `out` single value (an `out` one
         with a flag that the callee sets when it assigns it), arrays as they are. Also sets `self.after_call`: what to do
-        once the call has returned (the out parameters that were never assigned are an error then)."""
+        once the call has returned (the out parameters that were never assigned are an error then). `each`, when given,
+        gets the arrays whose elements the function takes one at a time: position -> value (the caller fills those places in)."""
         out = []
         after = []                                           # (kept here until the end: an argument may hold a call of its own)
         entries = []                                         # the arguments that are entries of a map: (node, position, map type, key, intent)
@@ -4493,8 +4569,14 @@ class Compiler:
                 if isinstance(src, ProcFn):
                     out.append(self.vars[a.name][1])
                 else:
-                    out.append(f"(({pt.name}){{&{self.cnames[id(src)]}, {c_string(src.name)}}})")
+                    out.append(f"(({pt.name}){{&{self.cnames[id(src)]}, {c_string(src.name)}, "
+                               f"(const char *const[]){{{', '.join(c_string(p[1]) for p in src.params) or '0'}}}}})")
                 continue
+            if each is not None and self.per_element(a, pt, intent):
+                each[n] = self.value(a)
+                out.append("")
+                continue
+            shown, shown_c, what = self.shown_param(f, n, args, out)
             info = self.entry_infos.get(id(a)) if intent == "out" else None
             if info is not None and info[1] == "set":         # @g["b"] as an out set: a new one, put in the map after the call
                 vt = info[0]
@@ -4510,7 +4592,7 @@ class Compiler:
                 out.append("&" + res)
                 continue
             if pt.kind in COLLECTIONS:                       # passed by address (an `in` literal is built first)
-                x = "&" + (self.coll_value(a, pt, f"argument '{pname}'") if intent == "in" else self.coll_ref(a)[1])
+                x = "&" + (self.coll_value(a, pt, what) if intent == "in" else self.coll_ref(a)[1])
                 out.append(self.own_copy(x, pt) if id(a) in self.copy_ins else x)
                 continue
             info = self.entry_infos.get(id(a)) if intent in ("inout", "out") else None
@@ -4534,6 +4616,8 @@ class Compiler:
                     in_place.append((n, whole, ent, plan))
                 arr = self.vars[a.name][1]
                 start = len(self.lines)
+                if pt.kind == "interface":
+                    self.all_held(v.atom, pt.name)
                 self.section_loops(a, plan, lambda pos, k: self.store(f"{arr}.data[{pos}]", f"{v.atom}.data[{k}]", v.t.name) if isrec(v.t) else self.emit(
                     f"rt_str_set(&{arr}.data[{pos}], {v.atom}.data[{k}], {self.line});" if v.t.kind == "string" else f"{arr}.data[{pos}] = {v.atom}.data[{k}];"))
                 after += [line.strip() for line in self.lines[start:]]
@@ -4592,8 +4676,8 @@ class Compiler:
                     word = "an" if False else "a"
                     after.append(
                         f'if ({wrapped}.tag != {tag}) {{ static const char *kinds[] = {{{names}}}; rt_fail({self.line}, '
-                        f'"\'{a.name}\' is a {rn}, but {f.name} put a %s in \'{pname}\': a {intent} parameter of an interface type can change the '
-                        f'value, not what kind of record it is", kinds[{wrapped}.tag - 1]); }}')
+                        f'"\'{a.name}\' is a {rn}, but {f.name} put a %s in \'{shown}\': a {intent} parameter of an interface type can change the '
+                        f'value, not what kind of record it is", kinds[{wrapped}.tag - 1]{shown_c}); }}')
                     after.append(f"rt_set_rec_{rn}(&{lv}, {wrapped}.u.m_{rn});" if self.deep[rn] else f"{lv} = {wrapped}.u.m_{rn};")
                     continue
                 if pt.kind == "interface" and intent != "out":
@@ -4614,7 +4698,7 @@ class Compiler:
                         if not miss:                                              # a default, or a map, set or interface
                             continue
                         after.append(f'if (!({mask}[0] & (UINT64_C(1) << {i}))) rt_fail({self.line}, '
-                                               f'"out parameter \'{pname}\' was not fully assigned in {f.name}: \'{".".join((pname, *path))}\' has no value");')
+                                               f'"out parameter \'{shown}\' was not fully assigned in {f.name}: \'{".".join((shown, *path))}\' has no value"{shown_c * 2});')
                     continue
                 if intent == "out" and pt.kind == "interface":           # it starts as it is, if it has a value
                     self.n += 1
@@ -4622,7 +4706,7 @@ class Compiler:
                     self.emit(f"bool {flag} = ({lv}.tag != 0);")
                     out.append(ref)
                     out.append("&" + flag)
-                    after.append(f'if (!{flag}) rt_fail({self.line}, "out parameter \'{pname}\' was never assigned in {f.name}");')
+                    after.append(f'if (!{flag}) rt_fail({self.line}, "out parameter \'{shown}\' was never assigned in {f.name}"{shown_c});')
                     if isinstance(a, Var) and a.name in self.outs:
                         after.append(f"*set_{a.name} = true;")
                     continue
@@ -4632,7 +4716,7 @@ class Compiler:
                     self.emit(f"bool {flag} = false;")
                     out.append(ref)
                     out.append("&" + flag)
-                    after.append(f'if (!{flag}) rt_fail({self.line}, "out parameter \'{pname}\' was never assigned in {f.name}");')
+                    after.append(f'if (!{flag}) rt_fail({self.line}, "out parameter \'{shown}\' was never assigned in {f.name}"{shown_c});')
                     if isinstance(a, Var) and a.name in self.outs:                       # now assigned in this function too
                         after.append(f"*set_{a.name} = true;")
                 else:
@@ -4640,13 +4724,19 @@ class Compiler:
                 if store is not None:
                     after.append(store)
             elif pt.rank == 0:
-                x = self.typed(a, pt, f"argument '{pname}'")
+                x = self.typed(a, pt, what)
                 out.append(self.own_copy(x, pt) if id(a) in self.copy_ins else x)
                 if id(a) in self.alias_ins:                               # its address, to compare with the out or inout ones
                     places[n] = "&" + self.lvalue(a)
+            elif intent == "in":
+                out.append(self.array_arg(a, pt, what))
             else:
                 v = self.value(a)
-                out.append(self.own_array(v) if id(a) in self.copy_ins else v.atom)
+                out.append(v.atom)
+                if pt.kind == "interface":
+                    start = len(self.lines)
+                    self.all_held(v.atom, pt.name)
+                    after.append(self.lines.pop(start).strip())
         for typ, pname, intent in f.params[len(args):]:               # optional parameters left off arrive absent
             out.append(f"(({cscalar(self.param_type(typ))}){{0}})")
         for n, (a, p) in enumerate(zip(args, f.params)):              # an entry passed as `in`: which one it is, to compare
@@ -5162,28 +5252,24 @@ class Compiler:
     def elementwise_call(self, f, nodes, line):
         """`f(v, 2.0)` where `f` takes single values and `v` is an array: `f` is called for each element (the arrays must be of one shape;
         single values are used for every element), and the answer is an array of the results."""
-        rt = self.param_type(f.ret)
-        given, arrays = [], []
-        for a, (typ, pname, intent) in zip(nodes, f.params):
-            pt = self.param_type(typ)
-            if self.types[id(a)].rank > 0:
-                v = self.value(a)
-                given.append(v)
-                arrays.append(v)
-            else:
-                given.append(self.tmp(cscalar(pt), self.typed(a, pt, f"argument '{pname}'")))
+        rt, each = self.param_type(f.ret), {}
+        args = self.call_args(f, nodes, each)
+        arrays = list(each.values())
         first = arrays[0]
         for w in arrays[1:]:
-            self.emit(f'rt_elem_shapes({c_string(f.name)}, {first.atom}.shape, {first.atom}.rank, {w.atom}.shape, {w.atom}.rank, {line});')
-        res = self.array_like(first, rt.kind)
+            self.emit(f'rt_elem_shapes({self.callee_label(f)}, {first.atom}.shape, {first.atom}.rank, {w.atom}.shape, {w.atom}.rank, {line});')
+        res = self.array_like(first, akind(rt))
         k = self.loop_var()
-        args = [self.elem(g, k) if isinstance(g, V) else g for g in given]
+        for n, v in each.items():
+            args[n] = self.narrow(self.elem(v, k), v.t.kind, self.param_type(f.params[n][0]).kind, line, self.shown_param(f, n, nodes, args)[2])
         self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {{")
         self.emit(f"rt_call_in({line}, {self.callee_label(f)});")
+        if isrec(rt) and self.deep[rt.name]:
+            self.emit(f"rt_free_rec_{rt.name}(&{res}.data[{k}]);")
         self.emit(f"{res}.data[{k}] = {self.callee_text(f)}({', '.join(args)});")
         self.emit("rt_call_out();")
         self.emit("}")
-        return V(Type(rt.kind, first.t.rank), res)
+        return V(Type(rt.kind, first.t.rank, False, rt.name), res)
 
     def call_function(self, f, nodes, line):
         """A call of the function `f` (a record's function gets the record first) as a value."""
@@ -6075,7 +6161,7 @@ class Compiler:
             for i, c in enumerate(items):
                 self.emit(f"rt_free_rec_{t.name}(&{name}.data[{i}]); {name}.data[{i}] = {c};")
             return
-        v = self.value(value)
+        v = self.record_array(value, t)
         name = dst()
         if v.t.rank == 0:                                               # one record in every element
             self.fill_records(name, self.convert(v, t.element()), t.name)
@@ -6084,10 +6170,12 @@ class Compiler:
             self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
         else:
             self.emit(f'rt_check_field_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, "{field[0]}", "{field[1]}", {line});')
-        if t.kind == "interface":                         # (an element never given a value: the interpreter's error)
+        if t.kind == "interface" and field is None:       # (an element never given a value: the interpreter's error)
+            self.all_held(v.atom, t.name)
+        elif t.kind == "interface":
             k = self.loop_var()
             self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
-                      f'rt_fail({line}, "{"" if field is None else f"field {chr(39)}{field[0]}{chr(39)} of {field[1]}: "}cannot assign ? to {t.name}");')
+                      f'rt_fail({line}, "field \'{field[0]}\' of {field[1]}: cannot assign ? to {t.name}");')
         self.copy_records(name, v.atom, t.name)
 
     def fill_records(self, dst, src, name):
@@ -6153,7 +6241,7 @@ class Compiler:
         checks = [] if late is None else late
         def fits(i):
             if wide and wide[i]:
-                checks.append(f"(void){self.narrow(keys[i].atom, keys[i].t.kind, target.args[0], at or self.line, f'{what}: the {target.kind} literal')};")
+                checks.append(f"(void){self.narrow(keys[i].atom, keys[i].t.kind, target.args[0], at or self.line, said(what, f': the {target.kind} literal'))};")
         seen = name
         if target.kind == "map" and len(cells) > 1:      # the keys alone first (as a set), to find one written twice
             seen = self.tmp("rt_map", "{0}")
@@ -6165,7 +6253,7 @@ class Compiler:
             if seen != name or target.kind == "set":
                 self.emit(f"rt_map_put(&{seen}, {kc}, rt_ki(0), {line});")
         if target.kind == "map":
-            stored = f"{what}: a value of the map literal"
+            stored = said(what, ": a value of the map literal")
             if target.args[1] in NESTED or target.args[1] == "string":
                 for i, (kc, x) in enumerate(zip(cells, e.values)):
                     fits(i)
@@ -6406,7 +6494,7 @@ class Compiler:
         self.emit(f"rt_alloc_{akind(t)}(&{name}, {t.rank}, {', '.join(padded)}, {line});")
         if isrec(t):
             if s.init is not None:
-                v = self.value(s.init)
+                v = self.record_array(s.init, t)
                 if v.t.rank == 0:
                     self.fill_records(name, self.convert(v, t.element()), t.name)
                 else:
@@ -6662,7 +6750,7 @@ class Compiler:
         line, target = self.line, s.target
         plan = self.section_plan(target)
         slices = [p for p in plan if p[0] == "s"]
-        v = self.value(s.value)
+        v = self.record_array(s.value, t) if isrec(t) else self.value(s.value)
         arr = self.vars[target.name][1]
         what = f"line {line}"
         if isrec(t):                                                    # a copy of all of it first: it may be a part of this array
@@ -6670,8 +6758,10 @@ class Compiler:
             count = "1, 1, 1" if v.t.rank == 0 else self.extents(v)
             self.emit(f"rt_alloc_{akind(t)}(&{held}, {max(v.t.rank, 1)}, {count}, {line});")
             if v.t.rank == 0:
-                self.store(f"{held}.data[0]", v.atom, t.name)
+                self.store(f"{held}.data[0]", self.convert(v, t.element()), t.name)
             else:
+                if t.kind == "interface":
+                    self.all_held(v.atom, t.name)
                 self.copy_records(held, v.atom, t.name)
                 self.n += 1
                 shape = f"sh{self.n}"
@@ -7553,7 +7643,7 @@ class Compiler:
             if isinstance(pf.ret, ResultList) and self.res_name(pf) not in done:
                 done.add(self.res_name(pf))
                 out.append("typedef struct { " + " ".join(f"{ctype(t)} m{i};" for i, t in enumerate(self.multi_types(pf))) + f" }} {self.res_name(pf)};")
-            out.append(f"typedef struct {{ {self.ret_ctype(pf)} (*fn)({self.c_params(pf)}); const char *name; }} pt{k};")
+            out.append(f"typedef struct {{ {self.ret_ctype(pf)} (*fn)({self.c_params(pf)}); const char *name; const char *const *params; }} pt{k};")
         return out
 
     def optional_block(self, base):

@@ -264,7 +264,7 @@ BUILTIN_RULES.update({
 VALUE_DEPENDENT = set()          # functions whose type depends on a value: there are none now (see D77)
 
 
-SETTLES = (*T.NUMBERS, "logical", "string", "record")      # the kinds of array `[]` can become
+SETTLES = (*T.NUMBERS, "logical", "string", "record", "interface")      # the kinds of array `[]` can become
 
 
 def empty_literal(e):
@@ -933,11 +933,9 @@ class Checker:
             return UNKNOWN
         if name in scope.funcs:
             f = scope.funcs[name]
-            ret = f.ret
-            if (isinstance(ret, (ResultList, MapType, SetType)) or (isinstance(ret, str) and ret.endswith("]"))) \
-                    and any(isinstance(typ, str) and typ in SCALAR_TYPES() and a.known and a.rank > 0
-                            for (typ, _, _), a in zip(f.params, args)):
-                self.error(f"{name} returns an array or several results, so it cannot be applied to each element of an array", e, len(name))
+            problem = self.each_problem(name, f, [typ for typ, _, _ in f.params], args)
+            if problem:
+                self.error(problem, e, len(name))
                 return UNKNOWN
         if name in scope.records:
             if not e.bracket:
@@ -1118,6 +1116,8 @@ class Checker:
                     if inner:
                         return f"a value of the map literal: {inner}"
             return None
+        if value.known and value.rank > 0:
+            return f"expected a {typ}, got an array"
         if not self.plain(value):
             return None
         if value.kind in self.PLAIN:
@@ -1414,7 +1414,30 @@ class Checker:
         proc = self.procs.get(name)
         if proc is None or proc.ret is None:
             return UNKNOWN
-        return parse(proc.ret, self.scope)
+        if hasattr(proc.ret, "types"):
+            return UNKNOWN
+        return self.over_elements(parse(proc.ret, self.scope), [typ for typ, _ in proc.params], args, self.scope)
+
+    @staticmethod
+    def each_problem(name, f, types, args):
+        """Why the function `f` cannot run once for each element of an array among `args` (its parameters are `types`), or None."""
+        if f.ret is None or not any(isinstance(typ, str) and typ in SCALAR_TYPES() and a.known and a.rank > 0 for typ, a in zip(types, args)):
+            return None
+        if not isinstance(f.ret, str) or f.ret.endswith("]"):
+            return f"{name} returns an array or several results, so it cannot be applied to each element of an array"
+        if f.ret.endswith("?"):
+            return f"{name} returns {f.ret} and an array cannot hold null, so it cannot be applied to each element of an array"
+        return None
+
+    def over_elements(self, ret, types, args, scope):
+        """What a call gives when the function (its result `ret`, its parameters `types`) runs once per element: an array."""
+        if not ret.known or ret.rank != 0:
+            return ret
+        single = [isinstance(typ, str) and typ in SCALAR_TYPES() for typ in types]
+        ranks = [a.rank for a, p in zip(args, single) if p and a.known]
+        if not any(ranks):
+            return ret
+        return Type(ret.kind, -1 if min(ranks) < 0 else max(ranks), ret.optional, ret.name)
 
     def call_result(self, f, args):
         scope = self.interp.scopes.get(id(f), self.scope)
@@ -1460,8 +1483,8 @@ class Checker:
                 self.check_values(f, arg_nodes, e)
             if f is None or f.ret is None or hasattr(f.ret, "types"):
                 return UNKNOWN
-            ret = parse(f.ret, self.interp.scopes.get(id(f), scope))
-            return ret
+            its = self.interp.scopes.get(id(f), scope)
+            return self.over_elements(parse(f.ret, its), [typ for typ, _, _ in f.params[1:]], [self.type_of_node(a) for a in arg_nodes], its)
         if bt.kind != "record":
             return UNKNOWN
         rdef = self.record_def(bt.name)
@@ -1503,11 +1526,22 @@ class Checker:
             return None
         from .interp import describe_array_type
         rank = typ.count(",") + 1
-        if vt.rank == 0 and vt.kind in T.SCALAR_KINDS:
-            return f"{describe_array_type(typ)}, not {vt.kind}"
+        if vt.rank == 0 and (vt.kind in T.SCALAR_KINDS or vt.kind in ("null", "record")):
+            return f"{describe_array_type(typ)}, not {vt}"
         if vt.rank > 0 and vt.rank != rank:
             return f"{describe_array_type(typ)}, not a {vt.rank}-dimensional array"
         return None
+
+    @staticmethod
+    def single_problem(typ, vt, f, pname=None):
+        """An array given to a parameter that takes one value (`int`, `pt?`), in a call that does not run `f` once per element:
+        a message, or None. (Without `pname` the message goes after the place it names.)"""
+        if not isinstance(typ, str) or typ.endswith("]") or not vt.known or vt.rank <= 0 or \
+                f.ret is not None and typ in SCALAR_TYPES():
+            return None
+        if pname is None or typ.endswith("?"):
+            return f"takes a single {typ}, not an array"
+        return f"'{pname}' of {f.name} is an array: declare it as {typ}[{',' * (vt.rank - 1)}] :: {pname}"
 
     def construct_problem(self, rdef, e):
         """`point(1.0, 2.0)` or `point(x = 1.0)`: the interpreter's `construct`, in its order: too many values, a field that
@@ -1609,7 +1643,7 @@ class Checker:
     def conform_problem(self, target, value):
         """A record stored where an interface is declared, when it lacks a function the interface lists (or has it with another
         signature): the interpreter's words, or None."""
-        if not (target.known and value.known and target.kind == "interface" and value.kind == "record" and target.rank == value.rank == 0):
+        if not (target.known and value.known and target.kind == "interface" and value.kind == "record" and target.rank == value.rank >= 0):
             return None
         idef, rdef = self.scope.interfaces.get(target.name), self.scope.records.get(value.name)
         if idef is None or rdef is None:
@@ -1698,8 +1732,12 @@ class Checker:
         (None when there is none, as for a function's result): then a narrowing without a conversion is a problem too."""
         if node is not False:
             problem = self.assign_problem(target, value)
+            if not problem and target.optional and target.kind == "record" and value.kind == "record" and value.rank == 0:
+                problem = self.assign_problem(target.unwrapped(), value.unwrapped())
             return problem or self.narrowing_problem(target, value, node) or self.division_problem(target, value, node)
         simple = T.NUMBERS + ("string", "logical")
+        if value.known and value.kind == "null" and target.known and target.kind == "interface" and target.rank == 0:
+            return f"cannot assign null to {target.name} (an interface value cannot be optional)"
         if value.known and value.kind == "null" and self.plain(target):
             typ = target.kind if target.kind in T.SCALAR_KINDS else \
                 self.record_def(target.name).name if target.kind == "record" and self.record_def(target.name) else None
@@ -1841,18 +1879,31 @@ class Checker:
     def check_alias(self, s, env):
         """`call two(@x, x[1])`: a whole variable passed as out or inout, and the same variable again in the call (as itself,
         an element, a section or a field). Parts of one variable (`@a[1]`, `a[2]`) depend on the subscripts' values: not here."""
-        f = self.scope.funcs.get(s.name)
-        if s.receiver is not None or f is None or not f.is_sub or s.name in env or len(f.params) != len(s.args) or not s.marks:
+        if s.receiver is not None or not s.marks:
             return
-        roots = []
-        for a in s.args:
-            ok = not isinstance(a, NamedArg) and self.write_name(a) is not None
-            roots.append(root_name(a) if ok else None)
-        for n, ((typ, pname, intent), a, marked) in enumerate(zip(f.params, s.args, s.marks)):
-            if marked and intent in ("out", "inout") and isinstance(a, Var) and a.name in env and \
-                    any(m != n and r == a.name for m, r in enumerate(roots)):
-                self.error(f"'{a.name}' is passed as {intent} and also as another argument to {s.name}; arguments must not alias", s)
-                return
+        proc = self.procs.get(s.name) if s.name in env else None
+        f = self.scope.funcs.get(s.name) if s.name not in env else None
+        intents = [p[1] for p in proc.params] if proc is not None else [p[2] for p in f.params] if f is not None and f.is_sub else []
+        if len(intents) != len(s.args):
+            return
+        names = [None if isinstance(a, NamedArg) else self.write_name(a) for a in s.args]
+        roots = [None if name is None else root_name(a) for name, a in zip(names, s.args)]
+        whole = [isinstance(a, Var) for a in s.args]
+        for n, (intent, a, marked) in enumerate(zip(intents, s.args, s.marks)):
+            if not marked or intent not in ("out", "inout") or roots[n] not in env:
+                continue
+            for m, b in enumerate(s.args):
+                same = names[n] == names[m] and self.plain_field(a) and self.plain_field(b)      # @b.v, b.v
+                if m != n and roots[m] == roots[n] and (whole[n] or whole[m] or same):
+                    self.error(f"'{names[n]}' is passed as {intent} and also as another argument to {s.name}; arguments must not alias", s)
+                    return
+
+    @staticmethod
+    def plain_field(e):
+        """Is `e` a field reached by names alone (`b.v`, `b.home.v`)?"""
+        while isinstance(e, FieldAccess) and e.args is None and not e.chain:
+            e = e.base
+        return isinstance(e, Var)
 
     def check_statement(self, s, env):
         self.check_fixed_writes(s)
@@ -2075,7 +2126,7 @@ class Checker:
         """A call `x.f(...)` of a record's or an interface's function: each value goes into its parameter as in any other call."""
         if len(args) <= len(f.params) - 1:
             scope = self.interp.scopes.get(id(f), self.scope)
-            self.check_passed([(typ, intent, f"argument '{pname}'") for typ, pname, intent in f.params[1:]], args, scope, node, f.is_sub)
+            self.check_passed([(typ, intent, f"argument '{pname}'", pname) for typ, pname, intent in f.params[1:]], args, scope, node, f)
 
     def element_problem(self, ptype, atype, a):
         """An array given to a parameter that is a single value: the function runs once per element, each converted by name
@@ -2083,33 +2134,73 @@ class Checker:
         if atype.rank <= 0:
             return None
         target = Type(ptype.kind, atype.rank)
-        return self.narrowing_problem(target, atype, a) or self.division_problem(target, atype, a)
+        return self.assign_problem(target, atype) or self.narrowing_problem(target, atype, a) or self.division_problem(target, atype, a)
 
     def check_procedure_values(self, name, args, node):
         """A call of the procedure parameter `name`."""
         params = getattr(self.procs.get(name), "params", ())
-        if len(args) <= len(params):
-            self.check_passed([(typ, intent, f"argument {n + 1} of '{name}'") for n, (typ, intent) in enumerate(params)],
-                              args, self.scope, node, self.procs[name].is_sub)
+        if len(args) != len(params):
+            self.error(f"{name} expects {len(params)} arguments, got {len(args)}", node)
+        else:
+            self.check_passed([(typ, intent, f"argument {n + 1} of '{name}'", None) for n, (typ, intent) in enumerate(params)],
+                              args, self.scope, node, self.procs[name])
 
-    def check_passed(self, params, args, scope, node, is_sub):
-        """Whether each of `args` can be stored in its `in` parameter (type, intent, how a message names it). An array given to a
-        single value is a mistake for a subroutine, found when it runs; only a function runs once per element."""
-        for (typ, intent, who), a in zip(params, args):
-            if intent != "in" or isinstance(a, NamedArg):
+    def changed_problem(self, who, a, ptype, atype):
+        """Why the variable `a` cannot be passed to an `out` or `inout` parameter of type `ptype`, or None: it must have exactly
+        that type (a record's variable may also go where an interface it fits is declared). An optional one that was tested is
+        no exception: the procedure works on the variable itself."""
+        if not isinstance(a, (Var, Apply, FieldAccess)) or not (ptype.known and atype.known) or min(ptype.rank, atype.rank) < 0 \
+                or not ({ptype.kind, atype.kind} <= {*T.SCALAR_KINDS, "record", "interface"}) or ptype.optional:
+            return None
+        from .printer import expr as text
+        if ptype.kind == "interface" and atype.kind == "record" and ptype.rank == atype.rank == 0 and not atype.optional:
+            rdef, idef = self.record_def(atype.name), self.scope.interfaces.get(ptype.name)
+            if rdef is None or idef is None:
+                return None
+            from .interp import conformance
+            problems = conformance(rdef, idef)
+            return f"'{text(a)}' is a {atype.name}, which cannot be used as {idef.name}: {problems[0]}" if problems else None
+        if (ptype.kind, ptype.name, ptype.rank, atype.optional) != (atype.kind, atype.name, atype.rank, False):
+            return f"{who} is {ptype} but '{text(a)}' is {atype}"
+        return None
+
+    def check_passed(self, params, args, scope, node, f):
+        """Whether each of `args` can be stored in its `in` parameter (type, intent, how a message names it, its name when the
+        procedure `f` is known by its own). An array given to a single value is a mistake for a subroutine; only a function
+        runs once per element."""
+        problem = self.each_problem(f.name if params and params[0][3] else getattr(node, "name", "this function"), f, [p[0] for p in params],
+                                    [self.type_of_node(a) for a in args])
+        if problem:
+            self.error(problem, node)
+            return
+        for (typ, intent, who, pname), a in zip(params, args):
+            if isinstance(a, NamedArg):
                 continue
             ptype = parse(typ, scope)
-            if ptype.rank > 0:
+            if intent != "in":
+                problem = self.changed_problem(who, a, ptype, self.type_of_node(a))
+                if problem:
+                    self.error(problem, node)
+                continue
+            if isinstance(typ, str):
                 self.settle_empty(a, ptype)
             atype = self.type_of_node(a)
+            problem = self.array_problem(typ, atype)
+            if problem:
+                self.error(f"{who}{f' of {f.name}' if pname else ''} must be {problem.replace(', not ', ', not a ', 1) if atype.rank == 0 else problem}", node)
+                continue
+            problem = self.single_problem(typ, atype, f, pname)
+            if problem:
+                self.error(problem if problem.startswith("'") else f"{who} {problem}", node)
+                continue
             if isinstance(typ, (MapType, SetType)):
                 problem = self.collection_problem(ptype, a, atype)     # (a literal has no type of its own)
             elif not (ptype.known and atype.known):
                 continue
             elif ptype.rank == 0 and atype.rank != 0:
-                problem = None if is_sub else self.element_problem(ptype, atype, a)
+                problem = self.element_problem(ptype, atype, a)
             else:
-                problem = self.assign_problem(ptype, atype, a)
+                problem = self.assign_problem(ptype, atype, a) or self.conform_problem(ptype, atype)
             if problem:
                 self.error(f"{who}: {problem}", node)
 
@@ -2127,14 +2218,16 @@ class Checker:
             return
         scope = self.interp.scopes.get(id(f), self.scope)
         for (typ, _, intent), a in zip(f.params, args):
-            if intent == "in" and isinstance(typ, str) and (typ.endswith("]") or typ in SCALAR_TYPES() and not f.is_sub):
+            if intent == "in" and isinstance(typ, str):
                 self.settle_empty(a, parse(typ, scope))
         types = [self.type_of_node(a) for a in args]
         each = f.ret is not None and any(isinstance(typ, str) and typ in SCALAR_TYPES() and t.known and t.rank > 0
                                          for (typ, _, _), t in zip(f.params, types))
         for (typ, pname, intent), t in zip(f.params, types):     # (a function applied to each element is not bound so)
-            if each or intent != "in":
-                break
+            if intent != "in":
+                if not each:
+                    break
+                continue
             problem = self.array_problem(typ, t)
             if problem:
                 problem = problem.replace(", not ", ", not a ", 1) if t.rank == 0 else problem
@@ -2145,6 +2238,10 @@ class Checker:
                 inner = self.collection_problem(parse(typ, scope), a, self.type_of_node(a))
                 if inner:
                     self.error(f"argument '{pname}': {inner}", node)
+                continue
+            problem = self.single_problem(typ, self.type_of_node(a), f, pname) if intent == "in" else None
+            if problem:
+                self.error(problem if problem.startswith("'") else f"argument '{pname}' of {f.name} {problem}", node)
                 continue
             if intent == "in" and isinstance(typ, str) and typ in self.PLAIN:
                 at = self.type_of_node(a)
@@ -2158,33 +2255,10 @@ class Checker:
                 continue
             if intent == "in":
                 self.convert(a, ptype)
-            if intent in ("out", "inout") and ptype.kind == "interface" and ptype.rank == 0 and atype.kind == "record" \
-                    and atype.rank == 0 and isinstance(a, Var):
-                rdef, idef = self.record_def(atype.name), self.scope.interfaces.get(ptype.name)
-                if rdef is not None and idef is not None:
-                    from .interp import conformance
-                    problems = conformance(rdef, idef)
-                    if problems:
-                        self.error(f"'{a.name}' is a {atype.name}, which cannot be used as {idef.name}: {problems[0]}", node)
-                continue
-            if intent in ("out", "inout") and ptype.kind == atype.kind == "record" and ptype.rank == atype.rank == 0 \
-                    and isinstance(a, Var) and ptype.name != atype.name and not ptype.optional and not atype.optional:
-                self.error(f"argument '{pname}' is {ptype.name} but '{a.name}' is {atype.name}", node)
-                continue
-            if intent in ("out", "inout") and atype.optional and not ptype.optional and atype.rank == ptype.rank == 0 \
-                    and (ptype.kind in T.SCALAR_KINDS or ptype.kind in ("record", "interface")) and isinstance(a, (Var, Apply, FieldAccess)):
-                from .printer import expr as text                 # (also one that was tested: the procedure works on the variable itself)
-                self.error(f"argument '{pname}' is {ptype.unwrapped()} but '{text(a)}' is {atype}", node)
-                continue
             if intent in ("out", "inout"):
-                if ptype.kind in T.SCALAR_KINDS and atype.kind in T.SCALAR_KINDS and ptype.rank >= 0 and atype.rank >= 0 \
-                        and (ptype.kind != atype.kind or ptype.rank != atype.rank) and not ptype.optional:
-                    from .printer import expr as text
-                    try:
-                        shown = text(a.expr if hasattr(a, "expr") else a)
-                    except Exception:
-                        shown = pname
-                    self.error(f"argument '{pname}' is {ptype.unwrapped()} but '{shown}' is {atype}", node)
+                problem = self.changed_problem(f"argument '{pname}'", a, ptype, atype)
+                if problem:
+                    self.error(problem, node)
             elif ptype.rank == 0 and atype.rank > 0:
                 problem = None if f.is_sub else self.element_problem(ptype, atype, a)
                 if problem:

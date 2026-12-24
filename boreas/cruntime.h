@@ -496,6 +496,13 @@ static inline int64_t rt_trunc_int(double x, int line) {
     }
     return (int64_t)t;
 }
+/* "argument 'n'" and what follows, for the message about an argument of a procedure only known when the program runs */
+static const char *rt_arg(const char *name, const char *more) {
+    static char text[400];
+    snprintf(text, sizeof text, "argument '%s'%s", name, more);
+    return text;
+}
+
 static inline void rt_check_step(int64_t step, int line) { if (step == 0) rt_fail(line, "do step cannot be zero"); }
 
 /* a call is one more level of nesting: the interpreter stops at 10000, so does a checked program (not a release one) */

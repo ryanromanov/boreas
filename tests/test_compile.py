@@ -998,10 +998,11 @@ class ErrorTests(unittest.TestCase):
         for name, body in ALIAS_CASES.items():
             with self.subTest(name):
                 source = prog(body, ALIAS_DEFS)
-                built = boreas("emit-c", self.write(source))
-                if name == "var_twice":                        # the same whole variable twice: `boreas check` stops it before it runs
+                path = self.write(source)
+                built = boreas("emit-c", path)
+                if name in ("var_twice", "fields_same", "nested_same"):     # the same variable or field twice: stopped before it runs
                     self.assertIn("arguments must not alias", built.stderr)
-                    self.assertNotEqual(built.returncode, 0)
+                    rejected_alike(self, path, built)
                     continue
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_interpreter(self, source)
@@ -1287,7 +1288,7 @@ class RefusalTests(unittest.TestCase):
                                            "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"))
         self.assertEqual(r.stdout, "{b: [0, 0, 3, 4]}\n")          # (two sections of one entry: compiles now)
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
-                     "'a' passed as inout and as another argument of the same call")
+                     "'a' is passed as inout and also as another argument to s; arguments must not alias")
         self.refused(prog("  int[2, 3] :: m\n  println(m[1:2])"), "wrong number of subscripts")
         self.refused("interface p\n  function x(self) -> int\nend interface\nrecord r\n  p[2, 2] :: g\nend record\n\n" + prog("  r :: x\n  println(x)"), "field 'g' of record 'r'")
         self.refused(prog("  string :: s = \"h\u00e9\"\n  println(s)"), "outside ASCII")
