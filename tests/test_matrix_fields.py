@@ -1,8 +1,8 @@
 """Records with fields that are matrices (`real[2, 3] :: g`), and array fields of complex numbers. Each program is run compiled and by
 the interpreter, and the two must agree."""
-import os, sys, tempfile, unittest
+import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, same_as_interpreter
+from test_compile import same_as_interpreter
 
 VALUES = {"int": ["1", "2", "3", "4", "5", "6"], "int8": ["1", "2", "3", "4", "5", "6"], "real32": ["0.1", "1.5", "2.5", "3.5", "4.5", "5.5"],
           "logical": ["true", "false", "true", "true", "false", "true"],
@@ -168,13 +168,6 @@ class MatrixFields(unittest.TestCase):
         self.stops("field 'g' of box is an array of shape (2, 3), got shape (2, 2)", "al = [V1, V2; V3, V4] & b = box(g = al)")
         for kind in ("int", "string"):
             self.stops("'b.g' is passed as inout and also as another argument to two", "call two(@b.g[1, :], @b.g[:, 1])", kind=kind)
-
-    def test_a_matrix_of_interface_values_is_refused(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "x.bor")
-            with open(path, "w") as f:
-                f.write("interface p\n  function x(self) -> int\nend interface\nrecord r\n  p[2, 2] :: g\nend record\nprogram t\n  r :: a\n  println(a)\nend program\n")
-            self.assertIn("field 'g' of record 'r'", boreas("emit-c", path).stderr)
 
 
 if __name__ == "__main__":

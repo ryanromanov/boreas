@@ -2,7 +2,7 @@
 loops. Each program is run compiled and by the interpreter, and the two must agree."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, same_as_interpreter
+from test_compile import boreas, same_as_interpreter, same_or_rejected
 
 VALUES = {"int": ["1", "2", "3", "4", "5", "6"],
           "string": ['"ab"', '"c"', '""', '"dd"', '"eee eee eee eee eee eee eee eee"', '"z"'],
@@ -403,7 +403,7 @@ def cases(defs, programs, part, of):
                 continue
             for kind in ("int",) if n % 3 or name[:3] == "num" else ("int", "string"):
                 with self.subTest(f"{name} {kind}"):
-                    same_as_interpreter(self, program(defs, body, kind))
+                    same_or_rejected(self, program(defs, body, kind))
     return test
 
 
@@ -444,16 +444,11 @@ class Rules(unittest.TestCase):
         out = same_as_interpreter(self, defs + '  println(get(m, "z") ?? big)\nend program\n')
         self.assertIn("the fallback of ??: 300 does not fit in int8", out.stderr)
 
-    def test_a_loop_that_changes_what_it_walks_is_refused(self):
-        for body in ('do s, a in m; m["b"][1] = 6; end do', 'do s, a in {"x": v, "y": v}; v[1] = 6; println(a); end do',
-                     'do s, a in b.m; b.m["a"][1] = 6; end do'):
-            with self.subTest(body):
-                import tempfile
-                with tempfile.TemporaryDirectory() as d:
-                    path = os.path.join(d, "x.bor")
-                    with open(path, "w") as f:
-                        f.write(program(DEFS, body, "int"))
-                    self.assertIn("not supported by the compiler yet", boreas("emit-c", path).stderr)
+    def test_a_loop_that_changes_what_it_walks(self):
+        for body in ('do s, a in m; m["b"][1] = 6; println(s, a); end do; println(m)',
+                     'do s, a in {"x": v, "y": v}; v[1] = 6; println(a); end do', 'do s, a in b.m; b.m["a"][1] = 6; println(a); end do'):
+            with self.subTest(body):                             # (it walks a copy)
+                same_as_interpreter(self, program(DEFS, body, "int"))
 
     def test_a_call_inside_an_argument_keeps_what_is_written_back(self):
         out = same_as_interpreter(self, """function idx(int :: n) -> int

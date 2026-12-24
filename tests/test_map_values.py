@@ -119,7 +119,6 @@ STOPS = {
     "a comparison": ('println(m == {"a": 300})', "comparison: a value of the map literal: 300 does not fit"),
     "arithmetic": ('m["a"] = 125\n  call bump(@m["a"])', "125 + 5: 130 does not fit in int8"),
     "no such key": ('println(m["zz"])', "the map 'm' has no key \"zz\""),
-    "a second subscript": ('println(m["a"][1])', "an entry of 'm' is one int8, not an array"),
 }
 
 

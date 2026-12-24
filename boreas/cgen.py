@@ -57,6 +57,7 @@ OTHERS = {"norm2"}
 BESSEL = {"bessel_j0": "j0", "bessel_j1": "j1", "bessel_y0": "y0", "bessel_y1": "y1", "bessel_jn": "jn", "bessel_yn": "yn"}   # the C library's
 SYSTEM = {"exists", "argument_count", "argument"}      # the file system and the command line
 COLLFUNCS = {"has", "get", "keys", "values"}        # of a map or set
+MOVES = {"reshape", "transpose", "flatten", "shape", "cshift", "lbound", "ubound", "pack", "spread"}      # functions that only move the elements of an array: records too
 ARRAY_FUNCTIONS = {"reshape", "transpose", "flatten", "shape", "merge", "any", "all", "count", "maxloc", "minloc", "findloc", "cshift", "lbound", "ubound", "pack", "spread"}
 BUILTINS |= STRFUNCS | FORMATFUNCS | TEXTARR | FILEFUNCS | MORETEXT
 BUILTINS |= {"cmplx"} | ELEMENTAL1 | ELEMENTAL2 | CONSTANTS | ARRAY_FUNCTIONS | set(BITFUNCS) | SPECIALS | FLOATTESTS | OTHERS | COLLFUNCS | set(BESSEL) | SYSTEM
@@ -289,6 +290,7 @@ class Compiler:
         self.has_iface = {}             # name -> can a value of it hold an interface value (which may have no value yet)
         self.optionals = []             # the types of which an optional value is used
         self.last_raw = {}              # the value of each node as computed, before any conversion
+        self.pres = []                  # the nodes made on the way (by_dimension), kept alive
         self.pow_ctx = None             # for a complex power: the operands before the conversion
         self.procs = {}                 # each procedure parameter's signature (a ProcType) -> its number
         self.procs_here = {}            # the procedure parameters of the procedure being written
@@ -331,7 +333,7 @@ class Compiler:
             return t.rank == 0 and (t.kind in KINDS or t.kind in ("string", "complex", "file") or
                                     (t.kind == "record" and t.name in self.records and not self.has_iface.get(t.name)))
         if isrec(t):
-            return 0 <= t.rank <= MAX_RANK and t.name in self.records or t.rank in (0, 1) and t.name in self.ifaces
+            return 0 <= t.rank <= MAX_RANK and (t.name in self.records or t.name in self.ifaces)
         if t.kind == "file":
             return t.rank == 0
         if t.kind == "string":
@@ -364,10 +366,9 @@ class Compiler:
         return prod(self.shape_of(fd) or (1,))
 
     def dims_ok(self, fd):
-        """Are the extents of the array field `fd` whole numbers written out, one of them for interface values and up to MAX_RANK
-        for anything else?"""
+        """Are the extents of the array field `fd` whole numbers written out, up to MAX_RANK of them?"""
         return (all(isinstance(d, Num) and type(d.value) is int and d.value >= 0 for d in fd.dims)
-                and 1 <= len(fd.dims) <= (1 if self.fbase(fd) in self.all_ifaces else MAX_RANK))
+                and 1 <= len(fd.dims) <= MAX_RANK)
 
     def fcoll(self, fd):
         """The Type of a field that is a map or set of the kinds the runtime has (else None)."""
@@ -1043,10 +1044,9 @@ class Compiler:
             return Type("interface", 0, False, typ)
         for rank in range(1, MAX_RANK + 1):
             tail = "[" + "," * (rank - 1) + "]"
-            if typ.endswith(tail) and typ[:-len(tail)] in self.records:
-                return Type("record", rank, False, typ[:-len(tail)])
-        if typ.endswith("[]") and typ[:-2] in self.ifaces:
-            return Type("interface", 1, False, typ[:-2])
+            base = typ[:-len(tail)] if typ.endswith(tail) else None
+            if base in self.records or base in self.ifaces:
+                return Type("record" if base in self.records else "interface", rank, False, base)
         if typ.endswith("?") and typ[:-1] in self.records:                  # an optional record
             return Type("record", 0, True, typ[:-1])
         t = parse(typ, None)
@@ -1324,8 +1324,7 @@ class Compiler:
                     if self.nested_get(a):                        # println(get(m, k)): the set or array, or null
                         self.got_alone(a)
                     self.opt_literal(a, "print")                  # println([k, 1]): an absent item shows as null
-                    if isinstance(a, CollLit) and self.lit_coll_type(a, True) is not None:     # println({"a": 1}): built as written
-                        self.types[id(a)] = self.lit_coll_type(a, True)
+                    if isinstance(a, CollLit) and self.types.get(id(a)) is not None and self.types[id(a)].known:     # println({"a": 1}): built as written
                         self.check_coll_value(a, self.types[id(a)], s)
                 self.coll_ok_nodes.update(id(a) for a in s.args if self.types.get(id(a)) is not None and self.types[id(a)].kind in COLLECTIONS)
             elif kind is DoEach:
@@ -1579,8 +1578,6 @@ class Compiler:
         mt = self.types.get(id(s.cond))
         if mt is None or mt.kind != "logical" or mt.rank < 1 or mt.optional:
             self.refuse("a where whose mask is not an array of logicals", s)
-        if isinstance(s.cond, Var) and (s.cond.name in self.allocs or s.cond.name not in self.locals_of_body):
-            self.refuse("a where whose mask is an allocatable array or a name from elsewhere", s)
         for st in s.body + s.orelse:
             if isinstance(st, Comment):
                 continue
@@ -1684,6 +1681,8 @@ class Compiler:
         if root.name in self.scope.consts and root.name not in self.locals_of_body:       # a module variable: written with `@`
             if (self.scope.consts[root.name][3] == "module") != s.update:
                 self.refuse(f"an assignment to '{root.name}' with the wrong `@` mark", s)
+        if self.not_an_array(root):
+            return
         if isinstance(root, Apply) and root.chain:                  # m["a"][i] = x
             self.check_entry_element(root)
             if id(root) in self.chain_errors:
@@ -1840,13 +1839,13 @@ class Compiler:
         """`value` must be a record of the type `name` (anything else is the interpreter's runtime error: refused). Stored in an
         array of records (of that rank) it may also be a single one, which fills the array."""
         t = self.types.get(id(value))
-        if name in self.ifaces and rank == 1 and isinstance(value, ArrayLit) and value.items \
-                and not any(isinstance(x, Gen) for x in value.items):      # ss = [circle(1.0), square(2.0)]: each one fits
-            for x in value.items:
+        if name in self.ifaces and rank and (rank == 2 and isinstance(value, MatrixLit) or rank == 1 and isinstance(value, ArrayLit) and value.items
+                                             and not any(isinstance(x, Gen) for x in value.items)):      # ss = [circle(1.0), square(2.0)]: each one fits
+            for x in lit_items(value):
                 self.same_record(x, name, node)
             self.iface_literals.add(id(value))
             return
-        if name in self.ifaces and rank == 1 and t is not None and t.rank == 1 and not t.optional \
+        if name in self.ifaces and rank and t is not None and t.known and 1 <= t.rank <= MAX_RANK and not t.optional \
                 and (t.kind == "interface" and t.name == name or t.kind == "record" and t.name in self.members[name]):                                       # ss = tt: same shape, every element copied
             return
         if name in self.ifaces:
@@ -1855,7 +1854,7 @@ class Compiler:
             if not ok:
                 self.refuse(f"a value that is not a {name} (or a record that fits it)", node)
             return
-        if t is None or t.kind != "record" or t.name != name or t.rank not in (0, rank):
+        if t is None or t.kind != "record" or t.name != name or t.rank and not (rank and 1 <= t.rank <= MAX_RANK):
             self.refuse(f"a value that is not a {name}", node)
 
     FITS = {"complex": (*NUMERIC, "complex"), **{k: WHOLE for k in WHOLE}, "real": NUMERIC,
@@ -1951,7 +1950,7 @@ class Compiler:
                 and any(isinstance(a, Slice) for a in e.args) and not any(isinstance(a, NamedArg) for a in e.args)
                 and self.field_array(e) and len(e.args) == len(self.field_shape(e))
                 and t is not None and t.rank == sum(isinstance(a, Slice) for a in e.args) and not t.optional
-                and t.kind in (*CKINDS, "string", "record"))
+                and t.kind in (*CKINDS, "string", "record", "interface"))
 
     def field_array(self, e):
         """Is the field `e` names an array field of a record (its size is written in the record)?"""
@@ -2088,11 +2087,12 @@ class Compiler:
                     self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
                 continue
             if pt is not None and pt.kind == "interface":
-                if pt.rank == 1:                                 # a whole array: the same interface, or records that fit it
-                    if isinstance(a, ArrayLit) and a.items and intent == "in" and not any(isinstance(x, Gen) for x in a.items):
-                        self.same_record(a, pt.name, node, 1)
+                if pt.rank:                                      # a whole array: the same interface, or records that fit it
+                    if intent == "in" and (isinstance(a, MatrixLit) and pt.rank == 2 or isinstance(a, ArrayLit) and pt.rank == 1 and a.items
+                                           and not any(isinstance(x, Gen) for x in a.items)):
+                        self.same_record(a, pt.name, node, pt.rank)
                         continue
-                    ok = at is not None and at.rank == 1 and (at.kind == "interface" and at.name == pt.name or
+                    ok = at is not None and at.rank == pt.rank and (at.kind == "interface" and at.name == pt.name or
                                                               at.kind == "record" and at.name in self.members[pt.name] and intent == "in")
                 else:
                     ok = at is not None and at.rank == 0 and ((at.kind == "record" and at.name in self.members[pt.name]) or
@@ -2453,8 +2453,8 @@ class Compiler:
                 return Type(base, 0, True)
             return Type("record", 0, True, base) if base in self.records else None
         if d.type in self.ifaces:
-            if d.dims is not None and len(d.dims) == 1 and not d.allocatable:
-                return Type("interface", 1, False, d.type)
+            if d.dims is not None and len(d.dims) <= MAX_RANK and not d.allocatable:
+                return Type("interface", len(d.dims), False, d.type)
             return None if d.dims is not None or d.allocatable else Type("interface", 0, False, d.type)
         if d.type in self.records:
             if d.dims is not None and len(d.dims) <= MAX_RANK and not d.allocatable:      # a fixed-size array of records
@@ -2511,7 +2511,10 @@ class Compiler:
             and self.vtypes[e.name].kind in COLLECTIONS
 
     def is_coll_result(self, e):
-        """Is `e` a call of a function that gives back a map or set?"""
+        """Is `e` a call of a function that gives back a map or set, a literal that stands alone, or a select expression of them?"""
+        if isinstance(e, (CollLit, SelectExpr)):
+            t = self.types.get(id(e))
+            return t is not None and t.known and t.kind in COLLECTIONS
         if not (isinstance(e, Apply) and not e.bracket and self.fn(e.name) is not None and self.fn(e.name).ret is not None):
             return False
         t = self.param_type(self.fn(e.name).ret)
@@ -2520,12 +2523,15 @@ class Compiler:
     def nested_get(self, e):
         """Is `e` get(m, k) of a map variable whose values are sets or arrays?"""
         if not (isinstance(e, Apply) and not e.bracket and e.name == "get" and self.fn("get") is None and "get" not in self.vtypes
-                and len(e.args) == 2 and not any(isinstance(a, NamedArg) for a in e.args) and self.is_coll_var(e.args[0])):
+                and len(e.args) == 2 and not any(isinstance(a, NamedArg) for a in e.args)
+                and (self.is_coll_var(e.args[0]) or isinstance(e.args[0], (CollLit, SelectExpr)) and self.is_coll_result(e.args[0]))):
             return False
         ct = self.coll_type(e.args[0])
         return ct is not None and ct.kind == "map" and ct.args[1] in NESTED
 
     def coll_type(self, e):
+        if isinstance(e, (CollLit, SelectExpr)):
+            return self.types[id(e)]
         if self.is_coll_result(e):
             return self.param_type(self.fn(e.name).ret)
         if self.entry_map(e) is not None:
@@ -2649,7 +2655,7 @@ class Compiler:
                 self.refuse("a map or set that is not a variable of the same type", where)
             self.coll_ok_nodes.add(id(e))
             return
-        t = self.coll_type(e) if self.is_coll_var(e) else None
+        t = self.coll_type(e) if self.is_coll_var(e) else self.types.get(id(e)) if isinstance(e, SelectExpr) else None
         if t is None or t.kind != target.kind or t.args != target.args:
             self.refuse("a map or set that is not a variable of the same type", where)
         self.coll_ok_nodes.add(id(e))
@@ -2734,6 +2740,14 @@ class Compiler:
             return None
         return "array", f"'{name}' is not a map, so it takes one subscript list: write {name}[i, j] for a matrix"
 
+    def not_an_array(self, e):
+        """`v[1]` of a single number, logical or record: the interpreter stops when it gets there, so the program does too."""
+        vt = self.vtypes.get(e.name) if isinstance(e, Apply) and e.bracket and not e.chain else None
+        if vt is None or vt.rank != 0 or vt.kind in (*COLLECTIONS, "string", "proc") or not vt.known:
+            return False
+        self.chain_errors[id(e)] = "array", f"'{e.name}' is not an array"
+        return True
+
     def chain_fail(self, e):
         """Work out what the interpreter does before it stops at `x[...][...]`, then stop with its message."""
         how, msg = self.chain_errors[id(e)]
@@ -2769,39 +2783,49 @@ class Compiler:
         if self.is_coll_var(src):
             ct = self.coll_type(src)
             if ct.kind == "map" and ct.args[1] in NESTED:
-                self.check_nested_loop(s)
                 nested = self.nested_type(ct.args[1])
             self.coll_ok_nodes.add(id(src))
             kinds_ = [ct.args[0]] + ([ct.args[1]] if ct.kind == "map" else [])
-        elif isinstance(src, CollLit) and self.lit_coll_type(src, True) is not None:   # do k in {"u", "v"}: the literal is built first
-            st = self.lit_coll_type(src, True)
+        elif isinstance(src, CollLit) and st is not None and st.known:   # do k in {"u", "v"}: the literal is built first
             if len(s.vars) == len(st.args):                  # built with the kinds of the loop variables, where every key and value goes in
                 kinds_ = [self.loop_kind(want, getattr(self.vtypes.get(v), "kind", None), nodes)
                           for want, v, nodes in zip(st.args, s.vars, (src.keys, src.values))]
                 st = Type(st.kind, 0, False, "", tuple(kinds_))
             if st.kind == "map" and st.args[1] in NESTED:
                 nested = self.nested_type(st.args[1])
-                self.check_literal_loop(s)
             self.types[id(src)] = st
             self.check_coll_value(src, st, s)
             kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
-        elif st is not None and st.rank >= 1 and st.kind in (*CKINDS, "string", "record"):
+        elif st is not None and st.known and st.kind in COLLECTIONS and st.args:      # what a function or a select expression gives
+            if st.kind == "map" and st.args[1] in NESTED:
+                nested = self.nested_type(st.args[1])
+            self.coll_ok_nodes.add(id(src))
+            kinds_ = [st.args[0]] + ([st.args[1]] if st.kind == "map" else [])
+        elif st is not None and st.rank >= 1 and (st.kind in (*CKINDS, "string") or isrec(st)):
             kinds_ = [st.kind]
         else:
-            self.refuse("a do ... in loop over anything but a map or set variable or an array of numbers, texts or records", s)
+            self.refuse("a do ... in loop over anything but a map or set variable or an array", s)
         if len(s.vars) != len(kinds_) or len(set(s.vars)) != len(s.vars):
             self.refuse("a do ... in loop with the wrong number of variables", s)
         for i, (name, want) in enumerate(zip(s.vars, kinds_)):
             vt = self.vtypes.get(name)
             plain = name in self.locals_of_body and name not in self.fixed_names and name not in self.typevars and vt is not None \
-                and not vt.optional and name not in self.allocs
+                and name not in self.allocs
             if nested is not None and i == 1:               # a set of the same type, or an array (not allocatable) of the same kind
                 plain = plain or name in self.allocs and name in self.locals_of_body and name not in self.fixed_names
-                ok = plain and vt.rank == nested.rank and vt.kind == nested.kind and (nested.kind != "set" or vt.args == nested.args)
+                ok = plain and not vt.optional and vt.rank == nested.rank and vt.kind == nested.kind and (nested.kind != "set" or vt.args == nested.args)
                 if not ok:
                     self.refuse(f"the loop variable '{name}', which is not declared as a set or a fixed-size array the values fit", s)
-            elif not (plain and vt.rank == 0 and vt.kind == want and (want != "record" or vt.name == st.name)):
-                self.refuse(f"the loop variable '{name}', which is not declared as a plain {want}", s)
+            elif not (plain and vt.rank == 0 and self.loop_takes(vt, Type(want, 0, False, st.name if isrec(st) else ""))):
+                self.refuse(f"the loop variable '{name}', which cannot hold a {want}", s)
+
+    def loop_takes(self, vt, t):
+        """Can a loop variable of type `vt` be given the elements of type `t` (converted as an assignment would)?"""
+        if vt.kind == "interface":
+            return t.kind == "record" and t.name in self.members[vt.name] or t.kind == "interface" and t.name == vt.name
+        if isrec(vt) or isrec(t):
+            return (vt.kind, vt.name) == (t.kind, t.name)
+        return t.kind in self.FITS.get(vt.kind, ())
 
     def loop_kind(self, want, kind, nodes):
         """The kind the whole numbers `nodes` of a literal walked by a loop are kept in: the loop variable's (`kind`), when each
@@ -2810,103 +2834,14 @@ class Compiler:
             return want
         return kind if all(WHOLE.index(self.types[id(x)].kind) <= WHOLE.index(kind) or self.literal_fits(x, kind) for x in nodes) else want
 
-    def check_literal_loop(self, s):
-        """A loop over a literal with arrays in it (`do k, u in {"a": v}`) walks copies. The interpreter's walks `v` itself, so it
-        sees `v` change on the way: only new arrays, and local ones that nothing in the loop names, are taken."""
-        named = set(s.vars)
-        for n in walk(s.body):                              # (what the loop only reads stays as it is)
-            if isinstance(n, Assign):
-                named.add(self.root_name(n.target))
-            elif isinstance(n, MultiAssign):
-                named.update(self.root_name(t) for t, _ in n.targets if t is not None)
-            elif isinstance(n, Call):
-                named.update(self.root_name(a) for a, m in zip(n.args, n.marks or [False] * len(n.args)) if m)
-            elif isinstance(n, (Do, DoEach)):
-                named.update([n.var] if isinstance(n, Do) else n.vars)
-            elif isinstance(n, (Allocate, Deallocate, Decl)):
-                named.add(n.name)
-        for x in s.source.values:
-            if isinstance(x, (ArrayLit, MatrixLit, Unary, Binary)) and getattr(x, "op", None) != "??":
-                continue                                    # (worked out here: nothing else can reach it)
-            if not (isinstance(x, (Var, Apply)) and x.name in self.locals_of_body and x.name not in named):
-                self.refuse("a do ... in loop over a literal holding an array that the loop may change", s)
-
-    def check_nested_loop(self, s):
-        """A loop over a map whose values are sets or arrays walks a copy of them. The interpreter's loop walks the very sets and
-        arrays the map held when it started, so it sees a change made inside one (but not a value replaced or removed): a body
-        that changes one inside is refused, and so is a map that other code can reach (a module variable, a record's field)."""
-        src = s.source
-        root = self.root_name(src)
-        if not (isinstance(src, Var) and src.name in self.locals_of_body):
-            shared = root not in self.locals_of_body        # (a module's: any procedure may change it)
-            for n in walk(s.body):                          # a field or a module's map: nothing in the loop may change an array in it
-                inner = isinstance(n, Assign) and (n.target,) or isinstance(n, MultiAssign) and [t for t, _ in n.targets if t is not None] or ()
-                given = [a for a, m in zip(n.args, n.marks or [False] * len(n.args)) if m] + [n.receiver] if isinstance(n, Call) else ()
-                calls = isinstance(n, Call) and not self.is_coll_call(n) or isinstance(n, Apply) and not n.bracket and self.fn(n.name) is not None \
-                    or isinstance(n, FieldAccess) and self.is_method_call(n)
-                if shared and calls or any(t.chain and self.root_name(t) == root for t in inner if isinstance(t, (Apply, FieldAccess))) \
-                        or any(self.root_name(a) == root for a in given if a is not None):
-                    self.refuse(f"a do ... in loop over the map of sets or arrays '{self.shown_name(src)}' that may change it", s)
-            return
-
-        def inside(t):                                      # `m[key][...]`
-            return isinstance(t, Apply) and t.bracket and t.name == src.name and t.chain is not None
-
-        def entry(t):                                       # `m[key]`
-            return isinstance(t, Apply) and t.bracket and t.name == src.name and t.chain is None
-        for n in walk(s.body):
-            changed = []
-            if isinstance(n, Assign):
-                changed = [inside(n.target)]
-            elif isinstance(n, MultiAssign):
-                changed = [inside(t) for t, _ in n.targets if t is not None]
-            elif isinstance(n, Call):
-                marks = n.marks or [False] * len(n.args)
-                changed = [m and inside(a) for a, m in zip(n.args, marks)]
-                if self.is_coll_call(n) and n.args:        # `call add(@m[key], x)` changes the set itself
-                    changed.append(entry(n.args[0]))
-            if any(changed):
-                self.refuse(f"a change inside a set or array of '{src.name}' in a loop over it", n)
-
-    def lit_coll_type(self, e, strict=False):
-        """The map or set type a literal `{...}` on its own is built as (its keys of one kind, a map's values of one kind
-        or whole numbers and reals, not when `strict`: printed or walked, they would show as written), or None."""
-        from .types import parse
-        def key(x):
-            t = self.types.get(id(x))
-            return None if t is None or t.rank != 0 else "int" if t.kind in WHOLE else "string" if t.kind == "string" else None
-        keys = {key(k) for k in e.keys}
-        if not e.keys or len(keys) != 1 or None in keys:
-            return None
-        if e.kind == "set":
-            return parse(SetType(keys.pop()))
-        vals = set()
-        for x in e.values:
-            t = self.types.get(id(x))
-            if t is None or t.optional or t.kind not in CELLS or t.rank < 0:
-                return None
-            vals.add(t.kind if t.rank == 0 else f"{t.kind}[{',' * (t.rank - 1)}]")
-        if len(vals) > 1 and len({v[v.find("["):] for v in vals}) == 1 and all("[" in v and v[:v.index("[")] in WHOLE for v in vals):
-            vals = {"int" + v[v.index("["):] for v in vals}         # (whole numbers show the same whatever their width)
-        if any(v in NESTED for v in vals) and len(vals) > 1:        # (arrays of several kinds or ranks: each would show as written)
-            return None
-        val = vals.pop() if len(vals) == 1 else "int" if vals <= set(WHOLE) else "real" if vals <= set(NUMERIC) and not strict else None
-        return None if val is None else parse(MapType(keys.pop(), val))
-
     def check_coll_builtin(self, e):
         name = e.name
         need = {"has": 2, "get": 2, "keys": 1, "values": 1, "size": 1}[name]
-        if name == "size" and len(e.args) == 1 and isinstance(e.args[0], CollLit):
-            lt = self.lit_coll_type(e.args[0])
-            if lt is None:
-                self.refuse("size() of a literal whose keys or values are of mixed kinds", e)
-            self.types[id(e.args[0])] = lt
-            self.types[id(e)] = Type("int")                       # (the checker leaves a literal's size untyped)
-            self.check_coll_value(e.args[0], lt, e)               # size({"a", "b"}): the literal is built, then counted
-            return
         if len(e.args) != need or not (self.is_coll_var(e.args[0]) or self.is_coll_result(e.args[0])):
             self.refuse(f"{name}() of anything but a map or set variable", e)
-        ct = self.coll_type(e.args[0])
+        ct = self.coll_type(e.args[0]) if not isinstance(e.args[0], (CollLit, SelectExpr)) else self.types[id(e.args[0])]
+        if isinstance(e.args[0], CollLit):
+            self.check_coll_value(e.args[0], ct, e)
         self.coll_ok_nodes.add(id(e.args[0]))
         if name in ("get", "values") and ct.kind != "map":
             self.refuse(f"{name}() of a set", e)
@@ -2938,9 +2873,21 @@ class Compiler:
             return
         if kind is SelectExpr:
             t = self.types.get(id(e))
-            if t is None or t.rank != 0 or t.kind not in (*KINDS, "string") or any(      # (a number written out takes the kind)
-                    self.types.get(id(a.value)) != t and literal_number(a.value) is None for a in e.arms):
-                self.refuse("a select expression whose arms are not all one kind of single value", e)
+            if not self.kind_ok(t):
+                self.refuse(f"a select expression of type {t if t is not None else 'unknown'}", e)
+            for a in e.arms:                                # (each converted as an assignment would)
+                if t.kind in COLLECTIONS:
+                    self.check_coll_value(a.value, t, e)
+                    continue
+                self.opt_ok.add(id(a.value))
+                at = self.types.get(id(a.value))
+                if isrec(t) and isinstance(a.value, (ArrayLit, MatrixLit)) and t.kind == "interface":
+                    self.same_record(a.value, t.name, e, t.rank)
+                elif isrec(t):
+                    if at is None or at.kind != "null" and (at.rank != t.rank or not self.loop_takes(t.element(), at.element())):
+                        self.refuse("an arm of a select expression of another type", e)
+                elif at is None or at.kind != "null" and (at.rank != t.rank or at.kind not in self.FITS.get(t.kind, (t.kind,))):
+                    self.refuse("an arm of a select expression of another kind", e)
             self.check_select(e.subject, [a.values for a in e.arms], e)
             return
         if kind is IsType:
@@ -3016,7 +2963,8 @@ class Compiler:
             ct = self.coll_type(e.left.args[0])
             nt = self.nested_type(ct.args[1])
             if nt.kind == "set":
-                self.check_coll_value(e.right, nt, e)
+                if id(e) not in self.nested_gets:                # (in a chain: seen to already)
+                    self.check_coll_value(e.right, nt, e)
             else:
                 rt = self.types.get(id(e.right))
                 if self.nested_get(e.right) and rt is not None and (rt.kind, rt.rank) == (nt.kind, nt.rank) and id(e) in self.nested_gets:
@@ -3027,10 +2975,16 @@ class Compiler:
             self.opt_ok.add(id(e.left))
             return
         if kind is Binary and e.op == "??" and isinstance(e.left, Binary) and e.left.op == "??" and self.nested_get(e.left.left):     # get(m, k) ?? get(m, j) ?? v
+            nt = self.nested_type(self.coll_type(e.left.left.args[0]).args[1])
+            if nt.kind == "set" and self.nested_get(e.left.right) and self.coll_type(e.left.right.args[0]).args[1] == f"set[{nt.args[0]}]":
+                self.check_coll_value(e.right, nt, e)
+                self.nested_gets.update((id(e.left), id(e.left.left), id(e.left.right)))
+                self.opt_ok.update((id(e.left), id(e.left.left), id(e.left.right)))
+                return
             lt, rt = self.types.get(id(e.left)), self.types.get(id(e.right))
             if not self.nested_get(e.left.right) or lt is None or not lt.known or rt is None or rt.rank != lt.rank or rt.optional \
                     or not self.fallback_ok(rt, lt.kind):
-                self.refuse("a chain of ?? of anything but arrays of maps", e)
+                self.refuse("a chain of ?? of anything but arrays or sets of maps", e)
             self.opt_ok.update((id(e.left), id(e.left.right)))
             self.nested_gets.update((id(e.left), id(e.left.right)))
             return
@@ -3130,7 +3084,7 @@ class Compiler:
         if kind is Apply and not e.bracket and e.name == "text" and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
-            if at is not None and at.optional and at.rank == 0 and at.kind in (*KINDS, "string", "complex"):     # text(x?): "null" when absent
+            if at is not None and (at.kind == "null" or at.optional and at.rank == 0 and at.kind in (*KINDS, "string", "complex", "record")):     # text(x?): "null" when absent
                 self.opt_ok.add(id(e.args[0]))
         if kind is Apply and e.bracket and not e.chain and (
                 self.vtypes[e.name] is not None and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS
@@ -3156,6 +3110,8 @@ class Compiler:
                     return
             if any(isinstance(a, Slice) for a in e.args) and not e.bracket:
                 self.refuse("part of an array", e)
+            if self.not_an_array(e):
+                return
             vt = self.vtypes.get(e.name) if (e.name in self.locals_of_body or e.name in self.module_colls) else None
             if e.bracket and vt is not None and vt.kind in COLLECTIONS:        # age["ann"]
                 if vt.kind != "map" or len(e.args) != 1 or isinstance(e.args[0], (Slice, NamedArg)):
@@ -3209,7 +3165,7 @@ class Compiler:
             else:
                 for a in e.args:
                     at = self.types.get(id(a))
-                    if isrec(at) and at.rank >= 1 and e.name == "size":
+                    if isrec(at) and at.rank >= 1 and e.name == "size" or e.name == "text" and at is not None and self.shown_text(at):
                         continue
                     if at is not None and at.kind == "file" and not (e.name in ("read_line", "present") and at.rank == 0):
                         self.refuse(f"a file as an argument of '{e.name}'", e)
@@ -3222,6 +3178,10 @@ class Compiler:
                         continue
                     if e.name in ("findloc", "spread") and at is not None and at.kind == "string" and at.rank == 0 and not at.optional:
                         continue                                    # (the text to look for in an array of texts, or to copy)
+                    if isrec(at) and not at.optional and e.name == "merge" and a is not e.args[-1]:
+                        continue
+                    if isrec(at) and not at.optional and at.rank >= (0 if e.name == "spread" else 1) and a is e.args[0] and e.name in MOVES:
+                        continue
                     if at is not None and (isrec(at) or (at.kind == "string" and e.name not in STRFUNCS | FORMATFUNCS | COLLFUNCS | SYSTEM | TEXTARR | FILEFUNCS | MORETEXT)):
                         self.refuse(f"{'a record' if at.kind == 'record' else 'text'} as an argument of '{e.name}'", e)
                 if any(isinstance(a, NamedArg) for a in e.args):
@@ -3266,10 +3226,10 @@ class Compiler:
                 vt = self.types.get(id(value))
                 if isrec(ftp) and not ftp.optional and not by_name[fname].allocatable:
                     rank = len(by_name[fname].dims)
-                    if (vt is None or vt.rank != rank and not 1 <= vt.rank * (vt.kind == "record") <= MAX_RANK) and id(value) not in self.iface_literals:
-                        if ftp.kind != "interface" or not isinstance(value, ArrayLit):
+                    if (vt is None or not vt.known or vt.rank != rank and not 1 <= vt.rank * (vt.kind == "record") <= MAX_RANK) and id(value) not in self.iface_literals:
+                        if ftp.kind != "interface" or not isinstance(value, (ArrayLit, MatrixLit)):
                             self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
-                    self.same_record(value, ftp.name, e, rank=vt.rank if vt is not None and vt.rank else rank)    # an array of the records (or a literal of ones that fit)
+                    self.same_record(value, ftp.name, e, rank=vt.rank if vt is not None and vt.known and vt.rank else rank)    # an array of the records (or a literal of ones that fit)
                     continue
                 if ftp.kind not in (*CKINDS, "string") or ftp.optional \
                         or not self.fits_array_field(ftp.kind, vt, ranks=(1, 2, 3)):
@@ -3302,6 +3262,11 @@ class Compiler:
         if len(kinds) != len(shapes) or any(k is None or k not in ((w,) if isinstance(w, str) else w) for k, w in zip(kinds, shapes)):
             self.refuse(f"{name}() of anything but what it takes", e)
 
+    @staticmethod
+    def shown_text(t):
+        """Is text() of a value of the type `t` made by printing it (a record, a map or set, null)?"""
+        return t.kind in ("record", "interface", "null", *COLLECTIONS)
+
     def check_format_function(self, e):
         """text, tf, right, left, fixed, scientific, general: single values of the kinds each one takes."""
         name, args = e.name, e.args
@@ -3311,6 +3276,10 @@ class Compiler:
         if name == "text" and len(args) == 1 and not isinstance(args[0], NamedArg) and self.types.get(id(args[0])) is not None:
             at = self.types[id(args[0])]                     # text(z), text(a): written as println writes them
             if (at.rank == 0 and at.kind == "complex" or 1 <= at.rank <= 3 and at.kind in (*KINDS, "string", "complex")):
+                return
+            if self.shown_text(at):
+                if at.kind in COLLECTIONS:
+                    self.check_coll_value(args[0], at, e)
                 return
         shapes = {"text": [shown], "tf": [("logical",)], "right": [shown, ints, ("string",)], "left": [shown, ints, ("string",)],
                   "fixed": [numbers, ints, ints], "scientific": [numbers, ints, ints, ("string",)],
@@ -3481,8 +3450,8 @@ class Compiler:
             if len(e.args) != 1 or ranks[0] != 0 or (name != "huge" and self.types[id(e.args[0])].kind not in ("real", "real32")):
                 self.refuse(f"{name}() of anything but a single real{' or whole number' if name == 'huge' else ''}", e)
         elif name == "size":
-            if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not isinstance(e.args[1], Num)):
-                self.refuse("size() of anything but an array and a literal dimension", e)
+            if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not self.dim_ok(e.args[1])):
+                self.refuse("size() of anything but an array and a dimension", e)
             a = e.args[0]
             if isinstance(a, FieldAccess) and (self.entry_map(a) is not None or a.chain and self.entry_map(a, True) is not None):
                 pass                                                        # size(r.m[k]): an array in a map
@@ -3493,8 +3462,8 @@ class Compiler:
                     self.skip.add(id(a))
                     self.size_known.add(id(a))          # (what a call gives, an element or an optional record is worked out first)
         elif name in ("maxval", "minval", "sum", "product"):
-            if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not self.literal_dim(e.args[1])):
-                self.refuse(f"{name}() of anything but a whole array (and a dimension written out as a whole number)", e)
+            if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not self.dim_ok(e.args[1])):
+                self.refuse(f"{name}() of anything but a whole array (and a dimension)", e)
         elif name in ("matmul", "dot_product"):
             ts = [self.types[id(a)] for a in e.args]
             ok = len(ts) == 2 and all(t.kind in (*NUMERIC, "complex") for t in ts)
@@ -3549,7 +3518,7 @@ class Compiler:
         a, b = e.args[0], e.args[1]
         ka, kb = self.types[id(a)].kind, self.types[id(b)].kind
         if ka == kb:
-            return ka
+            return ka if not isrec(self.types[id(a)]) or self.types[id(a)].name == self.types[id(b)].name else None
         for lit, other, kl, ko in ((a, b, ka, kb), (b, a, kb, ka)):
             if isinstance(lit, Num) and (kl, ko) == ("real", "real32"):
                 return ko
@@ -3562,14 +3531,21 @@ class Compiler:
         """A dimension written out as a whole number (one out of range is the interpreter's error when it is reached)."""
         return isinstance(x, Num) and type(x.value) is int
 
+    def dim_ok(self, x):
+        """A dimension: a single whole number, written out or not (see `by_dimension`; an absent one stops there)."""
+        t = self.types.get(id(x))
+        if t is None or t.rank != 0 or t.kind not in WHOLE or isinstance(x, NamedArg):
+            return False
+        if t.optional:
+            self.opt_ok.add(id(x))
+        return True
+
     def check_loc_options(self, e, rest, ts, ranks):
         """The optional `dim` (a whole number written out: 0 for the whole array) and `back` (a logical) of maxloc, minloc, findloc."""
-        if rest and not (isinstance(rest[0], Num) and type(rest[0].value) is int):
-            self.refuse(f"{e.name}() with a dimension that is not written out as a whole number", e)
+        if rest and not self.dim_ok(rest[0]):
+            self.refuse(f"{e.name}() with a dimension that is not a whole number", e)
         if len(rest) == 2 and (ts[1].kind != "logical" or ts[1].rank != 0 or ts[1].optional):
             self.refuse(f"{e.name}() with a back that is not a logical", e)
-        if rest and rest[0].value == 0 and ranks[0] == 3:
-            self.refuse(f"{e.name}() of a three-dimensional array with the dimension 0", e)
 
     def check_array_function(self, e, ranks):
         name, ts = e.name, [self.types[id(a)] for a in e.args]
@@ -3590,15 +3566,15 @@ class Compiler:
             self.shape_only.add(id(e.args[0]) if e.args else None)
             if len(e.args) not in (1, 2) or ranks[0] < 1:
                 self.refuse(f"{name}() of anything but an array", e)
-            if len(e.args) == 2 and not (isinstance(e.args[1], Num) and isinstance(e.args[1].value, int) and 1 <= e.args[1].value <= ranks[0]):
-                self.refuse(f"{name}() with a dimension that is not a literal in range", e)
+            if len(e.args) == 2 and not self.dim_ok(e.args[1]):
+                self.refuse(f"{name}() with a dimension that is not a whole number", e)
         elif name == "merge":
             if len(e.args) != 3 or ts[2].kind != "logical" or self.merge_kind(e) is None:
                 self.refuse("merge() of values of different types", e)
         elif name in ("any", "all", "count"):
             if len(e.args) not in (1, 2) or ranks[0] < 1 or ts[0].kind != "logical" \
-                    or (len(e.args) == 2 and not self.literal_dim(e.args[1])):
-                self.refuse(f"{name}() of anything but a whole array of logicals (and a dimension written out as a whole number)", e)
+                    or (len(e.args) == 2 and not self.dim_ok(e.args[1])):
+                self.refuse(f"{name}() of anything but a whole array of logicals (and a dimension)", e)
         elif name in ("maxloc", "minloc"):
             if not 1 <= len(e.args) <= 3 or not 1 <= ranks[0] <= MAX_RANK or ts[0].kind in ("logical", "complex"):
                 self.refuse(f"{name}() of anything but an array of numbers or texts", e)
@@ -3611,18 +3587,20 @@ class Compiler:
             if len(e.args) != 3 or not 0 <= ranks[0] < MAX_RANK or ranks[1] != 0 or ranks[2] != 0 \
                     or any(t.kind not in WHOLE for t in ts[1:]):
                 self.refuse("spread() of anything but a value or array, a dimension and a number of copies", e)
+            for i, message in ((1, f"dimension must be 1..{ranks[0] + 1}"), (2, "the number of copies must be a non-negative integer")):
+                self.may_be_null(e.args[i], f"spread(): {message}")
         elif name == "findloc":
-            same = lambda k: "i" if k in WHOLE else "r" if k in ("real", "real32") else k
-            mixed = "complex" in (ts[0].kind, ts[1].kind) and all(t.kind in (*NUMERIC, "complex") for t in ts[:2])
-            if not 2 <= len(e.args) <= 4 or not 1 <= ranks[0] <= MAX_RANK or ranks[1] != 0 or ts[1].optional \
-                    or same(ts[0].kind) != same(ts[1].kind) and not mixed:
+            numbers = all(t.kind in (*NUMERIC, "complex") for t in ts[:2])
+            if not 2 <= len(e.args) <= 4 or not 1 <= ranks[0] <= MAX_RANK or ranks[1] != 0 or ts[0].kind != ts[1].kind and not numbers:
                 self.refuse("findloc() of anything but an array and one value of the same sort", e)
+            if ts[1].optional:
+                self.opt_ok.add(id(e.args[1]))                       # (an absent one is nowhere)
             self.check_loc_options(e, e.args[2:], ts[2:], ranks)
         elif name == "cshift":
             if len(e.args) not in (2, 3) or ranks[0] not in (1, 2) or ranks[1] != 0 or ts[1].kind not in WHOLE:
                 self.refuse("cshift() of anything but a vector or matrix and a whole-number shift", e)
-            if len(e.args) == 3 and not (isinstance(e.args[2], Num) and isinstance(e.args[2].value, int)):
-                self.refuse("cshift() with a dimension that is not a literal", e)
+            if len(e.args) == 3 and not self.dim_ok(e.args[2]):
+                self.refuse("cshift() with a dimension that is not a whole number", e)
 
     # -- the generated text -----------------------------------------------------------------------------------------
     def emit(self, text):
@@ -3849,6 +3827,8 @@ class Compiler:
             return self.array_literal(e)
         if t is SelectExpr:
             return self.select_expr(e)
+        if t is CollLit:
+            return V(self.types[id(e)], self.coll_value(e, self.types[id(e)]))
         raise NotCompiled(f"a {t.__name__}", getattr(e, "line", None))
 
     # -- operators ------------------------------------------------------------------------------------------------------
@@ -3917,14 +3897,18 @@ class Compiler:
 
     def own_array(self, v):
         """A temporary array that owns a copy of the array value `v`."""
+        res = self.tmp_array(akind(v.t), v.t.rank)
+        self.keep_array(res, v)
+        return res
+
+    def keep_array(self, res, v):
+        """Make the (empty) array `res` a copy of the array value `v`."""
         kind, k = akind(v.t), self.loop_var()
-        res = self.tmp_array(kind, v.t.rank)
         self.emit(f"rt_alloc_{kind}(&{res}, {v.t.rank}, {self.extents(v)}, {self.line});")
         src = self.elem(v, k)
         put = f"rt_set_rec_{v.t.name}(&{res}.data[{k}], {src});" if isrec(v.t) and self.deep[v.t.name] else \
             f"rt_str_set(&{res}.data[{k}], {src}, {self.line});" if v.t.kind == "string" else f"{res}.data[{k}] = {src};"
         self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {put}")
-        return res
 
     def array_like(self, v, kind):
         """A new temporary array of `kind` with the shape of the array value `v`."""
@@ -3955,8 +3939,6 @@ class Compiler:
         lv, rv = self.value(e.left, exact=True), self.value(e.right, exact=True)
         if op == "**" and "complex" in (lv.t.kind, rv.t.kind):
             self.pow_ctx = tuple(self.present_part(v) for v in (self.last_raw.get(id(e.left), lv), self.last_raw.get(id(e.right), rv)))
-            if any(v.t.kind == "real32" for v in self.pow_ctx):
-                raise NotCompiled("a complex power with a real32 operand", line)
         try:
             if any(v.t.optional or v.t.kind == "null" for v in (lv, rv)):
                 return self.optional_binary(op, lv, rv, flags, line)
@@ -4177,8 +4159,6 @@ class Compiler:
     def complex_op(self, op, lk, la, rk, ra, line):
         """`la op ra` where at least one operand is complex: Python's own arithmetic, the other operand widened (a real part,
         an imaginary part of zero)."""
-        if "real32" in (lk, rk) and op == "**":
-            raise NotCompiled("a complex power with a real32 operand", line)
         x, y = self.cast(la, lk, "complex"), self.cast(ra, rk, "complex")
         if op == "+":
             return f"rt_cx_add({x}, {y})"
@@ -4261,6 +4241,8 @@ class Compiler:
 
     def put(self, place, kind, atom):
         """The C statement that stores `atom` in an array's element `place`, which keeps its own copy of a text."""
+        if kind.startswith("ra_") and self.deep[kind[3:]]:
+            return f"rt_set_rec_{kind[3:]}(&{place}, {atom});"
         return f"rt_str_set(&{place}, {atom}, {self.line});" if kind == "string" else f"{place} = {atom};"
 
     def lit_item(self, e, x, kind):
@@ -4520,12 +4502,15 @@ class Compiler:
         of interface values (each a copy with its tag); a single record is left as it is."""
         if id(a) in self.iface_literals:                      # [circle(1.0), square(2.0)]
             it = Type("interface", 0, False, t.name)
-            items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in a.items]
-            res = self.tmp_array(akind(t), 1)
-            self.emit(f"rt_alloc_{akind(t)}(&{res}, 1, {len(items)}, 1, 1, {self.line});")
+            items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in lit_items(a)]
+            rank, rows = (1, len(items)) if isinstance(a, ArrayLit) else (2, len(a.rows))
+            cols = len(items) // rows
+            res = self.tmp_array(akind(t), rank)
+            self.emit(f"rt_alloc_{akind(t)}(&{res}, {rank}, {rows}, {cols}, 1, {self.line});")
             for i, c in enumerate(items):
-                self.emit(f"rt_free_rec_{t.name}(&{res}.data[{i}]); {res}.data[{i}] = {c};")
-            return V(Type("interface", 1, False, t.name), res)
+                at = f"{res}.data[{i // cols + i % cols * rows}]"
+                self.emit(f"rt_free_rec_{t.name}(&{at}); {at} = {c};")
+            return V(Type("interface", rank, False, t.name), res)
         v = self.value(a)
         if v.t.rank == 0 or v.t.name == t.name:
             return v
@@ -5028,7 +5013,14 @@ class Compiler:
         t = self.types.get(id(e))
         if not (isinstance(e, (ArrayLit, MatrixLit)) and lit_items(e) and t is not None and not t.optional
                 and t.rank == (1 if isinstance(e, ArrayLit) else 2)
-                and (t.kind in (*CKINDS, "string") or t.kind == "null" and use == "print")):
+                and (t.kind in (*CKINDS, "string") or t.kind in ("null", "record") and use == "print")):
+            return
+        if t.kind == "record":                               # println([p, null]) of records that may be absent
+            its = [self.types.get(id(x)) for x in lit_items(e)]
+            if any(absent_ok(xt) for xt in its) and all(xt is not None and xt.rank == 0 and (xt.kind == "null" or (xt.kind, xt.name) == ("record", t.name))
+                                                        for xt in its):
+                self.opt_lits[id(e)] = use
+                self.opt_ok.update(id(x) for x, xt in zip(lit_items(e), its) if absent_ok(xt))
             return
         items = opened(lit_items(e))
         its = [self.types.get(id(x)) for x in items]
@@ -5174,6 +5166,14 @@ class Compiler:
         """text, tf, right, left, fixed, scientific, general: the arguments are all worked out first, in order."""
         name, line = e.name, self.line
         fortran = len(e.args) == 4
+        if name == "text" and self.shown_text(self.types[id(e.args[0])]):      # printed, but into memory
+            pre = Pre()
+            pre.v = self.value(e.args[0])
+            self.types[id(pre)] = pre.v.t
+            self.pres.append(pre)
+            out = self.tmp("rt_capture", "{0}")
+            self.st_print(SimpleNamespace(args=[pre], to=None, newline=False), f"rt_capture_start(&{out}, {line});")
+            return V(Type("string"), self.tmp_str(f"rt_capture_end(&{out}, {line})"))
         v = [self.value(a) for a in e.args[:3]]               # (a fourth argument is the style, a literal)
         if name == "text" and v[0].t.optional:                 # absent: "null", as the interpreter shows it
             plain = V(Type(v[0].t.kind), f"{v[0].atom}.v")
@@ -5370,6 +5370,9 @@ class Compiler:
         if name in ("lbound", "ubound"):                 # the bounds of an array start at 1: the size of each dimension is the top
             if len(vals) == 2:
                 d = e.args[1].value
+                if not 1 <= d <= a.t.rank:
+                    self.emit(f'rt_fail({line}, "{name}(): dimension must be 1..{a.t.rank}");')
+                    return V(Type("int"), self.tmp("int64_t", "0"))
                 return V(Type("int"), self.tmp("int64_t", "1" if name == "lbound" else f"{a.atom}.shape[{d - 1}]"))
             res = self.tmp_array("int", 1)
             self.emit(f"rt_alloc_int(&{res}, 1, {a.t.rank}, 1, 1, {line});")
@@ -5379,7 +5382,7 @@ class Compiler:
         if name == "reshape":
             shp = vals[1]
             r = out.rank
-            kind = a.t.kind
+            kind = akind(a.t)
             dims = [self.tmp("int64_t", self.cast(f"{shp.atom}.data[{d}]", shp.t.kind, "int")) for d in range(r)]
             self.n += 1
             sh = f"rs{self.n}"
@@ -5389,9 +5392,9 @@ class Compiler:
             self.emit(f"rt_alloc_{kind}(&{res}, {r}, {sh}[0], {sh}[1], {sh}[2], {line});")
             k = self.loop_var()
             self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {self.put(f'{res}.data[{k}]', kind, self.elem(a, k))}")
-            return V(Type(kind, r), res)
+            return V(Type(a.t.kind, r, False, a.t.name), res)
         if name in ("transpose", "flatten", "shape"):
-            kind = "int" if name == "shape" else a.t.kind
+            kind = "int" if name == "shape" else akind(a.t)
             if name == "shape":
                 res = self.tmp_array("int", 1)
                 self.emit(f"rt_alloc_int(&{res}, 1, {a.t.rank}, 1, 1, {line});")
@@ -5403,17 +5406,17 @@ class Compiler:
                 self.emit(f"rt_alloc_{kind}(&{res}, 1, {a.atom}.n, 1, 1, {line});")
                 k = self.loop_var()
                 self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {self.put(f'{res}.data[{k}]', kind, self.elem(a, k))}")
-                return V(Type(kind, 1), res)
+                return V(Type(a.t.kind, 1, False, a.t.name), res)
             self.emit(f"rt_alloc_{kind}(&{res}, 2, {a.atom}.shape[1], {a.atom}.shape[0], 1, {line});")
             i, j = self.loop_var(), self.loop_var()
             src = self.elem(V(a.t, a.atom, a.src), f"({i} + {j} * {a.atom}.shape[0])")
             self.emit(f"for (int64_t {j} = 0; {j} < {a.atom}.shape[1]; {j}++) for (int64_t {i} = 0; {i} < {a.atom}.shape[0]; {i}++) "
                       + self.put(f"{res}.data[{j} + {i} * {a.atom}.shape[1]]", kind, src))
-            return V(Type(kind, 2), res)
+            return V(Type(a.t.kind, 2, False, a.t.name), res)
         if name in ("any", "all", "count"):
             return self.reduction(name, e, vals, line)
         if name == "pack":
-            mask, kind, k = vals[1], a.t.kind, self.loop_var()
+            mask, kind, k = vals[1], akind(a.t), self.loop_var()
             keep = f"{mask.atom}.data[{k}]" if mask.t.rank > 0 else mask.atom
             count, at = self.tmp("int64_t", "0"), self.tmp("int64_t", "0")
             if mask.t.rank > 0:
@@ -5422,9 +5425,9 @@ class Compiler:
             res = self.tmp_array(kind, 1)
             self.emit(f"rt_alloc_{kind}(&{res}, 1, {count}, 1, 1, {line});")
             self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) if ({keep}) {{ {self.put(f'{res}.data[{at}]', kind, self.elem(a, k))} {at}++; }}")
-            return V(Type(kind, 1), res)
+            return V(Type(a.t.kind, 1, False, a.t.name), res)
         if name == "spread":
-            kind, r = a.t.kind, a.t.rank
+            kind, r = akind(a.t), a.t.rank
             dim = self.tmp("int64_t", self.cast(vals[1].atom, vals[1].t.kind, "int"))
             copies = self.tmp("int64_t", self.cast(vals[2].atom, vals[2].t.kind, "int"))
             self.emit(f'if ({dim} < 1 || {dim} > {r + 1}) rt_fail({line}, "spread(): dimension must be 1..{r + 1}");')
@@ -5446,13 +5449,19 @@ class Compiler:
                       f"if ({d} != {dim} - 1) {{ {at} += i * {stride}; {stride} *= {ns}[{d}]; }} }}")
             self.emit("    " + self.put(f"{res}.data[{o}]", kind, pick))
             self.emit("}")
-            return V(Type(kind, r + 1), res)
+            return V(Type(a.t.kind, r + 1, False, a.t.name), res)
         if name in ("maxloc", "minloc", "findloc"):
             return self.locate(name, e, vals, line)
         if name == "merge":
             b, mask = vals[1], vals[2]
-            kind = self.merge_kind(e)
+            kind = akind(a.t) if isrec(a.t) else self.merge_kind(e)
             arrays = [v for v in vals if v.t.rank > 0]
+            if isrec(a.t) and not arrays:
+                res = self.tmp(cscalar(a.t), "{0}")
+                if self.deep.get(a.t.name):
+                    self.temps.append((f"rec_{a.t.name}", res))
+                self.store(res, f"({mask.atom} ? {a.atom} : {b.atom})", a.t.name)
+                return V(a.t, res)
             if kind == "string":
                 return self.pick_text(vals, arrays, line, lambda at: f"{at(mask, mask.t.rank)} ? {at(a, a.t.rank)} : {at(b, b.t.rank)}")
             if not arrays:
@@ -5463,27 +5472,24 @@ class Compiler:
                 self.emit(f"rt_same_shape3({', '.join(f'{v.atom}.shape, {v.atom}.rank' for v in arrays)}, {line});")
             res = self.array_like(arrays[0], kind)
             k = self.loop_var()
-            pick = lambda v: self.cast(self.elem(v, k) if v.t.rank > 0 else v.atom, v.t.kind, kind)
+            pick = lambda v: (lambda x: x if isrec(v.t) else self.cast(x, v.t.kind, kind))(self.elem(v, k) if v.t.rank > 0 else v.atom)
             m = f"{mask.atom}.data[{k}]" if mask.t.rank > 0 else mask.atom
-            self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {m} ? {pick(a)} : {pick(b)};")
-            return V(Type(kind, arrays[0].t.rank), res)
+            self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) " + self.put(f"{res}.data[{k}]", kind, f"({m} ? {pick(a)} : {pick(b)})"))
+            return V(Type(a.t.kind if isrec(a.t) else kind, arrays[0].t.rank, False, a.t.name), res)
         if name == "cshift":
             shift = self.cast(vals[1].atom, vals[1].t.kind, "int")
             dim = e.args[2].value if len(e.args) == 3 else 1
             if not 1 <= dim <= a.t.rank:
                 self.emit(f'rt_fail({line}, "cshift(): dimension must be 1..{a.t.rank}");')
                 return V(a.t, a.atom, a.src)
-            kind = a.t.kind
+            kind = akind(a.t)
             res = self.array_like(V(a.t, a.atom), kind)
             n = f"{a.atom}.shape[{dim - 1}]"
             stride = "1" if dim == 1 else f"{a.atom}.shape[0]"
             k = self.loop_var()
             src = self.elem(V(a.t, a.atom, a.src), f"rt_cshift_source({k}, {shift}, {n}, {stride})")
-            if kind == "string":                                            # every text copied
-                self.emit(f"if ({n} > 0) for (int64_t {k} = 0; {k} < {res}.n; {k}++) rt_str_set(&{res}.data[{k}], {src}, {line});")
-            else:
-                self.emit(f"if ({n} > 0) for (int64_t {k} = 0; {k} < {res}.n; {k}++) {res}.data[{k}] = {src};")
-            return V(Type(kind, a.t.rank), res)
+            self.emit(f"if ({n} > 0) for (int64_t {k} = 0; {k} < {res}.n; {k}++) " + self.put(f"{res}.data[{k}]", kind, src))
+            return V(a.t, res)
         raise NotCompiled(f"{name}()", line)
 
     def pick_text(self, vals, arrays, line, choose):
@@ -5521,8 +5527,16 @@ class Compiler:
             return V(Type("int", 0 if r == 1 else r - 1), self.tmp("int64_t", "0")) if r == 1 else \
                 V(Type("int", r - 1), self.tmp_array("int", r - 1))
         if name == "findloc":
-            if "complex" in (a.t.kind, vals[1].t.kind):
+            maybe = vals[1]
+            if maybe.t.optional:
+                vals = [a, V(Type(maybe.t.kind), f"{maybe.atom}.v"), *vals[2:]]
+            kinds_ = (a.t.kind, vals[1].t.kind)
+            if "complex" in kinds_:
                 same = lambda idx: self.complex_compare("==", a.t.kind, self.elem(a, idx), vals[1].t.kind, vals[1].atom)
+            elif any(k in WHOLE for k in kinds_) and any(k in ("real", "real32") for k in kinds_):     # compared exactly, as a complex is
+                x, xk = (vals[1].atom, kinds_[1]) if kinds_[0] in WHOLE else (None, kinds_[0])
+                same = (lambda idx: self.complex_compare("==", "complex", self.cast(x, xk, "complex"), a.t.kind, self.elem(a, idx))) if x is not None \
+                    else (lambda idx: self.complex_compare("==", "complex", self.cast(self.elem(a, idx), xk, "complex"), kinds_[1], vals[1].atom))
             elif a.t.kind in WHOLE:
                 want = self.cast(vals[1].atom, vals[1].t.kind, "int")
                 same = lambda idx: f"((int64_t){self.elem(a, idx)} == {want})"
@@ -5535,6 +5549,9 @@ class Compiler:
             else:
                 want = self.cast(vals[1].atom, vals[1].t.kind, "real")
                 same = lambda idx: f"((double){self.elem(a, idx)} == {want})"
+            if maybe.t.optional:
+                plain = same
+                same = lambda idx: f"({maybe.atom}.has && {plain(idx)})"
 
             def scan(idx, count, step, base, out):
                 """`out` = the place (from 1) of the first (or, with back, last) element `base + j * step` that equals the value, else 0"""
@@ -5708,10 +5725,58 @@ class Compiler:
         r = f'rt_bessel("{name}", {call}, {"true" if name[7] == "y" else "false"}, {has_n}, {n}, {xd}, {was}, {line})'
         return V(Type("real"), self.tmp("double", r))
 
+    DIM_AT = {"size": 1, "sum": 1, "product": 1, "maxval": 1, "minval": 1, "any": 1, "all": 1, "count": 1, "lbound": 1, "ubound": 1,
+              "maxloc": 1, "minloc": 1, "findloc": 2, "cshift": 2}           # the functions with a dimension, and where it is
+
+    def by_dimension(self, e, at):
+        """`sum(a, i)` with a dimension only known when it runs: the call is written once for each dimension the array has
+        (and one it has not, which stops with the message), and the one that is meant is taken."""
+        first = e.args[0]
+        rank = self.types[id(first)].rank
+        args = []
+        for i, a in enumerate(e.args):                         # everything is worked out first, once, in order
+            if i == 0 and id(a) in self.size_known:
+                args.append(a)                                  # (the size of a field is in the record: nothing to work out)
+                continue
+            v, pre = self.value(a), Pre()
+            if i == at:
+                d = self.tmp("int64_t", f"({v.atom}.has ? (int64_t){v.atom}.v : -1)" if v.t.optional else self.cast(v.atom, v.t.kind, "int"))
+            pre.v = v
+            self.types[id(pre)] = v.t
+            self.pres.append(pre)                               # (kept, so that no later node gets its id)
+            args.append(pre)
+        rt = self.types[id(e)]
+        res = self.tmp_array(rt.kind, rt.rank) if rt.rank else self.tmp(CSCALAR[rt.kind], "0")
+        whole = e.name in ("maxloc", "minloc", "findloc") and rank < 3         # (0 is the whole array: another shape for three)
+        values = list(range(0 if whole else 1, rank + 1)) + [rank + 1]
+        for n, k in enumerate(values):
+            other = k > rank
+            self.emit(("} else " if n else "") + ("{" if other else f"if ({d} == {k}) {{"))
+            self.depth += 1
+            saved, self.temps = self.temps, []
+            num = Num(k)
+            self.types[id(num)] = Type("int")
+            self.pres.append(num)
+            call = Apply(e.name, args[:at] + [num] + args[at + 1:], e.line, e.col, False)
+            self.types[id(call)] = rt
+            self.pres.append(call)
+            v = self.builtin(call)
+            if not other:
+                self.keep_array(res, v) if rt.rank else self.emit(f"{res} = {v.atom};")
+            for kind, name in self.temps:
+                self.emit(f"rt_free_{kind}(&{name});")
+            self.temps = saved
+            self.depth -= 1
+        self.emit("}")
+        return V(rt, res)
+
     def builtin(self, e):
         line, name = self.line, e.name
         if id(e) in self.null_calls:
             return self.null_call(e)
+        at = self.DIM_AT.get(name)
+        if at is not None and len(e.args) > at and not self.literal_dim(e.args[at]):
+            return self.by_dimension(e, at)
         if name in CONVERTERS and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or the interpreter's error
             pre = Pre()
             pre.v = self.unwrap(self.value(e.args[0]), f"{name}() cannot be used with null")
@@ -5746,7 +5811,8 @@ class Compiler:
             shape = self.field_shape(a)
             if len(e.args) == 1 or e.args[1].value in range(1, len(shape) + 1):
                 return V(Type("int"), self.tmp("int64_t", f"INT64_C({prod(shape) if len(e.args) == 1 else shape[e.args[1].value - 1]})"))
-            raise NotCompiled("size() with that dimension", line)
+            self.emit(f'rt_fail({line}, "size(): dimension must be 1..{len(shape)}");')
+            return V(Type("int"), self.tmp("int64_t", "0"))
         if name == "allocated":
             return V(Type("logical"), self.tmp("bool", f"({self.vars[e.args[0].name][1]}.data != NULL)"))
         if name == "atan" and len(e.args) == 2:
@@ -5857,8 +5923,9 @@ class Compiler:
             if len(vals) == 1:
                 return V(Type("int"), self.tmp("int64_t", f"{a.atom}.n"))
             d = e.args[1].value
-            if not isinstance(d, int) or not 1 <= d <= a.t.rank:
-                raise NotCompiled(f"size() with the dimension {d}", line)
+            if not 1 <= d <= a.t.rank:
+                self.emit(f'rt_fail({line}, "size(): dimension must be 1..{a.t.rank}");')
+                return V(Type("int"), self.tmp("int64_t", "0"))
             return V(Type("int"), self.tmp("int64_t", f"{a.atom}.shape[{d - 1}]"))
         if name in ("maxval", "minval", "sum", "product"):
             return self.reduction(name, e, vals, line)
@@ -6153,7 +6220,7 @@ class Compiler:
         shape = (lambda n, got: f'rt_fail({line}, "array shape mismatch: (%lld) vs (%lld)", (long long){n}, (long long){got});') \
             if field is None else (lambda n, got: f'rt_fail({line}, "field \'{field[0]}\' of {field[1]} is an array of shape (%lld), '
                                                    f'got shape (%lld)", (long long){n}, (long long){got});')
-        if id(value) in self.iface_literals:          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
+        if id(value) in self.iface_literals and isinstance(value, ArrayLit) and t.rank == 1:          # ss = [circle(1.0), square(2.0)]: every item worked out, then stored with its tag
             it = Type("interface", 0, False, t.name)
             items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in value.items]
             n, name = len(items), dst()                 # (owned copies first: an item may be an element of this array)
@@ -6285,7 +6352,7 @@ class Compiler:
             return v.t, v.atom, self.map_id(e)
         if self.is_coll_result(e):                                          # what a function gives back (a temporary)
             v = self.value(e)
-            return v.t, v.atom, e.name
+            return v.t, v.atom, getattr(e, "name", "the literal")
         return self.map_of(e)
 
     def map_of(self, e):
@@ -6371,8 +6438,6 @@ class Compiler:
     def coll_builtin(self, e):
         """has, get, size, keys and values of a map or set variable."""
         name, line = e.name, self.line
-        if name == "size" and isinstance(e.args[0], CollLit):
-            return V(Type("int"), self.tmp("int64_t", f"{self.coll_value(e.args[0], self.types[id(e.args[0])])}.size"))
         t, m, _ = self.coll_ref(e.args[0])
         if name == "size":
             return V(Type("int"), self.tmp("int64_t", f"{m}.size"))
@@ -6430,12 +6495,11 @@ class Compiler:
         for name, (which, kind) in zip(s.vars, parts):
             access = self.vars[name][1]
             if which is None:
-                if kind == "record":
-                    self.store(access, f"{sn}.data[i{ident}]", t.name)
-                elif kind == "string":
-                    self.emit(f"rt_str_set(&{access}, {sn}.data[i{ident}], {line});")
-                else:
-                    self.emit(f"{access} = {sn}.data[i{ident}];")
+                item = V(Type(kind, 0, False, t.name), f"{sn}.data[i{ident}]")
+                if kind == "interface":                             # (an element never given a value)
+                    self.emit(f"if ({item.atom}.tag == 0) rt_fail({line}, \"loop variable '{name}' takes the member of the array, "
+                              f"but cannot assign ? to {t.name}\");")
+                self.loop_store(name, item, f"loop variable '{name}' takes the member of the array, but")
                 continue
             cell = f"{sn}.{which}[i{ident}]"
             if which == "v" and kind in NESTED:
@@ -6446,16 +6510,21 @@ class Compiler:
                     if name in self.allocs:
                         self.emit(f'rt_need_alloc({access}.data, "{name}", {line});')
                     self.emit(f'rt_loop_{nt.kind}_value(&{access}, (const rt_{nt.kind}_arr *){cell}.p, "{name}", {line});')
-            elif kind == "string":
-                self.emit(f"rt_str_set(&{access}, {cell}.s, {line});")
             else:
-                self.emit(f"{access} = {cell}.{CELLS[kind][0]};")
+                part = "member of the set" if t.kind == "set" else f"{'key' if which == 'k' else 'value'} of the map"
+                self.loop_store(name, V(Type(kind), f"{cell}.{'s' if kind == 'string' else CELLS[kind][0]}"),
+                                f"loop variable '{name}' takes the {part}, but")
         self.block(s.body)
         self.emit(f"cycle{ident}: ;")
         self.depth -= 1
         self.emit("}")
         self.emit(f"exit{ident}: ;")
         self.loops.pop()
+
+    def loop_store(self, name, v, what):
+        """Give the loop variable `name` the element `v`, converted as an assignment would."""
+        vt, access = self.vars[name]
+        self.store(access, self.coerce(v, vt, what), skind(vt))
 
     def st_decl(self, s):
         t = self.vars[s.name][0]
@@ -6519,12 +6588,12 @@ class Compiler:
         self.where_block(s, None)
 
     def where_block(self, s, outer):
-        """The mask is worked out once (a variable is read as it is when each part starts, as the interpreter does); each part
+        """The mask is worked out once, before anything is assigned (so a variable is copied: the block may change it); each part
         (`then`, then `elsewhere`) chooses its elements from it (and from the `where` around it)."""
         line = s.line
         self.line = line
         mv = self.value(s.cond)
-        mask, rank = mv.atom, mv.t.rank
+        mask, rank = self.own_array(mv) if isinstance(s.cond, (Var, FieldAccess)) else mv.atom, mv.t.rank
         if outer is not None:
             self.emit(f"if (!rt_shape_same({mask}.shape, {mask}.rank, {outer}.shape, {outer}.rank)) {{ char a_[80], b_[80]; "
                       f"rt_shape_list(a_, {mask}.shape, {mask}.rank); rt_shape_list(b_, {outer}.shape, {outer}.rank); "
@@ -6940,22 +7009,23 @@ class Compiler:
     def select_expr(self, e):
         t = self.types[id(e)]
         sel = self.case_index(e.subject, [a.values for a in e.arms], e)
-        self.n += 1
-        res = f"t{self.n}"
-        if t.kind == "string":
-            self.emit(f"rt_str {res} = {{0}};")
-            self.temps.append(("str", res))
+        if t.rank:
+            res = self.tmp_array(akind(t), t.rank)
         else:
-            self.emit(f"{CSCALAR[t.kind]} {res} = {'false' if t.kind == 'logical' else '0'};")
+            res = self.tmp("rt_map" if t.kind in COLLECTIONS else cscalar(t), "{0}")
+            if t.kind in COLLECTIONS or t.kind == "string" and not t.optional or self.deep.get(skind(t)):
+                self.temps.append(("map" if t.kind in COLLECTIONS else "str" if t.kind == "string" and not t.optional else f"rec_{skind(t)}", res))
         for i, arm in enumerate(e.arms):               # only the chosen arm is worked out
             self.emit(f"if ({sel} == {i}) {{")
             self.depth += 1
             saved, self.temps = self.temps, []
-            atom = self.scalar(arm.value, t.kind)
-            if t.kind == "string":
-                self.emit(f"rt_str_set(&{res}, {atom}, {self.line});")
+            if t.kind in COLLECTIONS:
+                self.emit(f"rt_map_set(&{res}, &{self.coll_value(arm.value, t, 'an arm of the select expression')}, {self.line});")
+            elif t.rank:
+                v = self.record_array(arm.value, t) if isrec(t) else self.value(arm.value)
+                self.keep_array(res, v if v.t.kind == t.kind else V(Type(t.kind, t.rank), v.atom, v.src or v.t.kind))
             else:
-                self.emit(f"{res} = {atom};")
+                self.store(res, self.coerce(self.value(arm.value), t), skind(t))
             for k, name in self.temps:
                 self.emit(f"rt_free_{k}(&{name});")
             self.temps = saved
@@ -7221,7 +7291,7 @@ class Compiler:
         else:
             self.emit(f"rt_stop((int){self.scalar(s.code, 'int')});")
 
-    def st_print(self, s):
+    def st_print(self, s, start=None):
         parts = []
         for a in s.args:
             if self.opt_lits.get(id(a)) == "print" and self.strung(a):          # [v, k]: as a list, with the absent items marked
@@ -7237,7 +7307,14 @@ class Compiler:
                     if xt.kind == "null":
                         items.append((xt, None))
                         continue
-                    v = self.raw(x) if xt.optional else V(Type(kind), self.scalar(x, kind))
+                    v = self.raw(x) if xt.optional or kind == "record" else V(Type(kind), self.scalar(x, kind))
+                    if kind == "record":                       # (a copy: a later item may change what it came from)
+                        held = self.tmp(cscalar(v.t), "{0}")
+                        if self.deep.get(skind(v.t)):
+                            self.temps.append((f"rec_{skind(v.t)}", held))
+                        self.store(held, v.atom, skind(v.t))
+                        items.append((xt, held))
+                        continue
                     items.append((xt, self.tmp(cscalar(v.t), v.atom) if xt.optional or kind != "string" else v.atom))
                 parts.append(("optlit", kind, (items, len(a.rows[0]) if isinstance(a, MatrixLit) else 0)))
                 continue
@@ -7265,6 +7342,8 @@ class Compiler:
                 else:
                     k = self.loop_var()
                     self.emit(f"for (int64_t {k} = 0; {k} < {atom.atom}.n; {k}++) chk_{kind[4:]}({atom.atom}.data[{k}], {self.line});")
+        if start is not None:
+            self.emit(start)
         if s.to is not None:                            # the file is checked once the values are worked out
             self.emit(f"rt_out = rt_file_for_write({self.value(s.to).atom}, {self.line});")
         for i, (kind, rank, atom) in enumerate(parts):
@@ -7283,6 +7362,8 @@ class Compiler:
                 self.emit("fputc(']', rt_out);")
             elif kind == "optlit":                     # a matrix literal is written by rows: [[1, 2], [3, 4]]
                 items, cols = atom
+                if rank == "record":
+                    items = [(xt, None) if xt.kind == "null" else (Type("null"), f"w_{skind(xt)}({held});") for xt, held in items]
                 self.emit("fputc('[', rt_out);")
                 for n, (xt, held) in enumerate(items):
                     if cols and n % cols == 0:
@@ -7290,7 +7371,7 @@ class Compiler:
                     elif n:
                         self.emit('fputs(", ", rt_out);')
                     if xt.kind == "null":
-                        self.emit('rt_write_str("null");')
+                        self.emit(held or 'rt_write_str("null");')
                     elif xt.optional:
                         val = f"{held}.v" if rank == "string" else self.cast(f"{held}.v", xt.kind, rank)
                         self.emit(f'if ({held}.has) {WRITERS[rank]}({val}); else rt_write_str("null");')
@@ -7578,7 +7659,7 @@ class Compiler:
                 f"w_{ft}" if ft in self.records or ft in self.ifaces or self.fopt(fd) else WRITERS[ft]
             label = f'rt_write_str({c_string((", " if i else "") + fd.name + "=")});'
             if fd.dims and len(fd.dims) > 1:                     # a matrix, by rows
-                kind = f"ra_{fd.type}" if fd.type in self.records else fd.type
+                kind = f"ra_{fd.type}" if fd.type in self.records or fd.type in self.ifaces else fd.type
                 parts.append(f"{label} {{ rt_{kind}_arr v = {self.view_of(f'r.m_{fd.name}', self.shape_of(fd))}; rt_write_{kind}_arr(&v); }}")
             elif fd.dims:
                 parts.append(f'{label} rt_write_str("["); for (int i = 0; i < {fd.dims[0].value}; i++) {{ if (i) rt_write_str(", "); '
@@ -7684,8 +7765,7 @@ class Compiler:
         shown = " ".join(f"case {i + 1}: w_{r}(v.u.m_{r}); break;" for i, r in enumerate(members))
         types.append(f'static void w_{name}(r_{name} v) {{ switch (v.tag) {{ {shown} default: rt_write_str("None"); }} }}')
         types.extend(self.array_code(name))
-        types.append(f'static void rt_write_ra_{name}_arr(const rt_ra_{name}_arr *a) {{ rt_write_str("["); '
-                     f'for (int64_t i = 0; i < a->n; i++) {{ if (i) rt_write_str(", "); w_{name}(a->data[i]); }} rt_write_str("]"); }}')
+        types.append(f"RT_DEFINE_WRITE(ra_{name}, r_{name}, w_{name})")
         types.extend(self.unassigned_code(name))
         return types
 

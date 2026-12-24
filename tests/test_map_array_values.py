@@ -188,15 +188,12 @@ class ArrayValues(unittest.TestCase):
                                    'i1 = 3; do i4 in {i1, 2}; println(i4); end do', 'do i4, n in {1: 2}; println(i4, n); end do').returncode, 0)
 
     def test_a_loop_over_a_literal_that_shares_an_array(self):
-        """The interpreter's loop sees `v` change on the way; the compiled one walks copies, so it is refused."""
+        """The loop walks copies: `v` changing on the way is not seen."""
         loop = 'do k, v in {"a": v, "b": v}; println(k, v); end do'
         for body in (loop, 'al = v; do k, v in {"a": al, "b": al}; al[1] = L2; println(k, v); end do',
                      'al = v; do k, v in {"a": al, "b": al}; call arr(@al); println(k, v); end do'):
-            with self.subTest(body), tempfile.TemporaryDirectory() as tmp:
-                path = os.path.join(tmp, "p.bor")
-                with open(path, "w") as f:
-                    f.write(program("int8", body))
-                self.assertIn("a literal holding an array that the loop may change", boreas("build", path, "-o", path + ".x").stderr)
+            with self.subTest(body):
+                self.assertEqual(self.runs("int8", body).returncode, 0)
 
     def test_module_variables_declarations_and_out_parameters(self):
         source = """module bank

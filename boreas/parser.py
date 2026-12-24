@@ -1651,7 +1651,7 @@ class Parser:
         if not any(a.values is None for a in arms):
             raise LangError(f"line {line}: a select expression must end with a 'case default -> ...' arm")
         check_cases([(a.values, a.line) for a in arms])
-        kinds = arm_types(arms)
+        kinds = arm_types(arms) - {"null"}
         if len(kinds) > 1 and kinds != {"int", "real"}:
             raise LangError(f"line {line}: the arms of a select expression have different types "
                             f"({' and '.join(sorted(kinds))})")
