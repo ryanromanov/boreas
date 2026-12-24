@@ -62,6 +62,49 @@ def program(*lines):
     return DEFS + "program t\n" + "\n".join("  " + x for x in lines) + "\nend program\n"
 
 
+STATE = """module st
+  public int :: g = 1
+  public int[2] :: ga = [1, 2]
+  public interface shp
+    subroutine grow(inout self, inout int :: k)
+  end interface
+  public record ra is shp
+    int :: x = 0
+    subroutine grow(inout self, inout int :: k)
+      @k = k + g
+    end subroutine
+  end record
+  public subroutine uses(inout int :: a)
+    @a = 5
+    println(g)
+  end subroutine
+  public subroutine clean(inout int :: a)
+    @a = a + 5
+  end subroutine
+  public function peek() -> int
+    return g
+  end function
+  public subroutine deep(out int :: a)
+    @a = peek()
+  end subroutine
+  public subroutine arr(inout int[] :: a)
+    @a[1] = 5
+    println(size(ga))
+  end subroutine
+  public subroutine one(inout int :: a)
+    @a = ga[2]
+  end subroutine
+  public subroutine run(inout int :: a, subroutine(inout int) :: f)
+    call f(@a)
+  end subroutine
+end module
+subroutine local(inout int :: a)
+  int :: g = 3
+  @a = g
+end subroutine
+"""
+
+
 class OddCases(unittest.TestCase):
     def out(self, *lines):
         """What the lines print, as a main program; the same lines must also do the same inside a subroutine."""
@@ -200,6 +243,30 @@ class OddCases(unittest.TestCase):
     def test_findloc_and_powers(self):
         self.out("int8[2] :: a = [1, 2]", "real32[2] :: r = [1.0, 2.5]", "complex[2] :: z = cmplx(2.0, 0.0)", "int? :: o = 2", "int? :: none", "real32 :: x = 2.0",
                  "println(findloc(a, 2.0), findloc(r, 1), findloc(z, 2), findloc(a, o), findloc(a, 1.5))", "println(abs(z[1] ** x - cmplx(4.0, 0.0)) < 0.001)")
+
+    def test_a_module_variable_passed_to_a_procedure_that_uses_it(self):
+        def state(*lines):
+            return STATE + "program t\n  use st: g, ga, ra, shp, uses, clean, deep, arr, one, run\n" + "\n".join("  " + x for x in lines) + "\nend program\n"
+        for lines, out in ((["call clean(@g)", "println(g)"], "6\n"), (["call run(@g, clean)", "println(g)"], "6\n"), (["call local(@g)", "println(g)"], "3\n"),
+                           (["int :: k", "call run(@k, uses)", "call run(@g, clean)", "println(g, k)"], "1\n6 5\n"), (["int :: k", "call uses(@k)"], "1\n")):
+            with self.subTest(lines):                             # (`run` uses g only when it is handed a procedure that does)
+                r = same_as_interpreter(self, state(*lines))
+                self.assertEqual((r.returncode, r.stdout), (0, out))
+        for lines, message in ((["call uses(@g)"], "'g' is passed as inout to uses, which also uses it directly (line 15)"),
+                               (["call deep(@g)"], "'g' is passed as out to deep, which also uses it through peek (line 21)"),
+                               (["call arr(@ga)"], "'ga' is passed as inout to arr"), (["call one(@ga[1])"], "'ga' is passed as inout to one"),
+                               (["call run(@g, uses)"], "'g' is passed as inout to run, which also uses it through uses (line 15)"),
+                               (["ra :: r", "call @r.grow(@g)"], "'g' is passed as inout to grow"), (["shp :: r = ra()", "call @r.grow(@g)"], "'g' is passed as inout to grow")):
+            with self.subTest(lines):
+                r = same_or_rejected(self, state('println("ran")', *lines))
+                self.assertEqual(r.stdout, "")
+                self.assertIn(message, r.stderr)
+
+    def test_one_name_has_one_type(self):
+        self.assertEqual(self.out("if 1 > 2 then", "  int[3] :: s", "else", "  int[2] :: s = 4", "  println(s)", "end if"), "[4, 4]\n")
+        for one, two in (("int", "real"), ("int", "int?"), ("map[string, int]", "set[int]"), ("int[2]", "int")):
+            with self.subTest(f"{one} and {two}"):
+                self.stops("one name has one type in a procedure", 'println("ran")', "if 1 > 2 then", f"  {one} :: s", "else", f"  {two} :: s", "end if")
 
 
 if __name__ == "__main__":

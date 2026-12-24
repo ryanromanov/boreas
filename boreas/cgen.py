@@ -1277,7 +1277,7 @@ class Compiler:
                     what = "allocatable " if s.allocatable else ""
                     self.refuse(f"the declaration of '{s.name}' ({what}{s.type})", s)
                 if self.vars_type(s.name, body, f) != t:         # (the checker and the C keep one type a name)
-                    self.refuse(f"two variables called '{s.name}' of different types", s)
+                    self.refuse(f"two variables called '{s.name}' of different types", s)      # (a mistake before running)
                 if isinstance(s.type, str):
                     self.visible(s.type, s)
                 if s.name in self.scope.consts:                  # a module constant or variable of that name is already declared
@@ -2139,86 +2139,60 @@ class Compiler:
         return [g] if g is not None else []
 
     def module_effects(self):
-        """For each procedure, two sets of module variables (by the id of their slot): the ones running it may assign, and the
-        ones it may look at or assign, itself or through what it calls. None in a set stands for "any of them"."""
+        """For each procedure, the module variables (by the id of their slot) that running it may assign, itself or through what
+        it calls. None in a set stands for "any of them"."""
         if self.effects is None:
             effects = Effects(self.interp)
             procs = [f for f in all_functions(self) if id(f) in self.interp.scopes]
-            calls, uses_of, writes, uses = {}, {}, {}, {}
+            calls, writes = {}, {}
             for f in procs:
                 effects.scan(f)
-                scope = self.interp.scopes[id(f)]
-                shared = effects.module_vars(f, scope)
-                writes[id(f)] = set(effects.direct[id(f)])
-                uses[id(f)] = set()
-                calls[id(f)], uses_of[id(f)] = [], []
-                proc_params = {pname for typ, pname, _ in f.params if isinstance(typ, ProcType)}
+                shared = effects.module_vars(f, self.interp.scopes[id(f)])
+                writes[id(f)], calls[id(f)] = set(effects.direct[id(f)]), []
                 for n in walk(f.body):
-                    names = [n.name] if isinstance(n, (Var, Apply, Allocate, Deallocate)) else [n.var] if isinstance(n, Do) \
-                        else n.vars if isinstance(n, DoEach) else []
-                    uses[id(f)] |= {id(shared[x]) for x in names if x in shared}
-                    if isinstance(n, Call) and not (n.receiver is None and n.name in ("add", "remove")):
-                        targets = self.callees(n, f)
-                        if targets is None:
-                            writes[id(f)].add(None)
-                            uses[id(f)].add(None)
-                            continue
-                        args = ([n.receiver] if n.receiver is not None else []) + list(n.args)
-                        for g in targets:
-                            calls[id(f)].append(g)
-                            uses_of[id(f)].append(g)
-                            writes[id(f)] |= {id(shared[root_of(a)]) for (_, _, intent), a in zip(g.params, args)
-                                              if intent in CHANGES and root_of(a) in shared}
-                    elif isinstance(n, (Var, Apply)) and not getattr(n, "bracket", False):    # a function called, or passed on
-                        if n.name in proc_params:
-                            uses[id(f)].add(None)
-                        elif n.name in scope.funcs:
-                            uses_of[id(f)].append(scope.funcs[n.name])
-                    elif isinstance(n, FieldAccess) and n.args is not None and not n.bracket:         # x.area()
-                        bt = self.types.get(id(n.base))
-                        if bt is None or not isrec(bt):
-                            uses[id(f)].add(None)
-                            continue
-                        records = self.members.get(bt.name, ()) if bt.kind == "interface" else (bt.name,)
-                        uses_of[id(f)] += [g for r in records if (g := self.methods.get((r, n.field))) is not None]
-                uses[id(f)] |= writes[id(f)]
-            for found, edges in ((writes, calls), (uses, uses_of)):
-                changed = True
-                while changed:
-                    changed = False
-                    for f in procs:
-                        for g in edges[id(f)]:
-                            more = found.get(id(g), set()) - found[id(f)]
-                            if more:
-                                found[id(f)] |= more
-                                changed = True
-            self.effects = writes, uses
+                    if not isinstance(n, Call) or n.receiver is None and n.name in ("add", "remove"):
+                        continue
+                    targets = self.callees(n, f)
+                    if targets is None:
+                        writes[id(f)].add(None)
+                        continue
+                    args = ([n.receiver] if n.receiver is not None else []) + list(n.args)
+                    for g in targets:
+                        calls[id(f)].append(g)
+                        writes[id(f)] |= {id(shared[root_of(a)]) for (_, _, intent), a in zip(g.params, args)
+                                          if intent in CHANGES and root_of(a) in shared}
+            changed = True
+            while changed:
+                changed = False
+                for f in procs:
+                    for g in calls[id(f)]:
+                        more = writes.get(id(g), set()) - writes[id(f)]
+                        if more:
+                            writes[id(f)] |= more
+                            changed = True
+            self.effects = writes
         return self.effects
 
     def check_module_arguments(self, s, f, args):
-        """A module variable (or part of one) handed to a procedure that could tell it from the parameter. The interpreter gives
-        an `inout` or `out` parameter a value of its own and stores it afterwards, so the procedure must not look at the variable
-        any other way; an `in` parameter keeps the value it was given, so when the procedure may assign the variable it is given a
+        """A module variable (or part of one) handed to a procedure that could tell it from the parameter. One that uses the variable
+        it is given as `inout` or `out` was a mistake before running (shared.py); an `in` parameter keeps the value it was given, so when the procedure may assign the variable it is given a
         copy (`copy_ins`). (A single number or logical passed `in` is a copy in both.)"""
         targets = None if isinstance(f, ProcFn) else self.callees(s, self.cur_fn)
         changed = {root_of(a) for a, (_, _, intent) in zip(args, f.params) if intent in CHANGES}      # what this very call hands over to be changed
 
-        def touched(name, reads):
-            """May the call assign (or, with `reads`, also look at) the module variable `name`?"""
+        def touched(name):
+            """May the call assign the module variable `name`?"""
             if name in self.locals_of_body or self.scope is None or name not in self.scope.consts or self.scope.consts[name][3] != "module":
                 return False
-            found = self.module_effects()[1 if reads else 0]
+            found = self.module_effects()
             slots = set().union(set(), *found.values()) if targets is None else \
                 set().union(set(), *(found.get(id(g), {None}) for g in targets))
             return id(self.scope.consts[name]) in slots or None in slots
         for a, (typ, _, intent) in zip(args, f.params):
             pt, root = self.param_type(typ), root_of(a)
-            if intent in CHANGES:
-                if root is not None and touched(root, True):
-                    self.refuse(f"the module variable '{root}' passed to a procedure that may use it", s)
-            elif pt is not None and pt.kind not in ("proc", "file") and not (pt.rank == 0 and pt.kind in CKINDS):
+            if intent not in CHANGES and pt is not None and pt.kind not in ("proc", "file") and not (pt.rank == 0 and pt.kind in CKINDS):
                 names = {n.name for n in walk(a) if isinstance(n, Var) or isinstance(n, Apply) and n.bracket}
-                if any(touched(name, False) for name in names) or root is None and names & changed:
+                if any(touched(name) for name in names) or root is None and names & changed:
                     self.copy_ins.add(id(a))
 
     def field_entry(self, a):

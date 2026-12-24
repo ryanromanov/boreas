@@ -374,6 +374,10 @@ class Checker:
         self.func = None
         if u.program is not None and interp.program_scope is not None:
             self.procedure([], u.program.body, interp.program_scope)
+        from .shared import SharedUse
+        for node, message in SharedUse(self).problems():
+            self.stmt = node
+            self.error(message, node)
         return self
 
     def all_functions(self):
@@ -459,9 +463,15 @@ class Checker:
                 self.alloc[name] = (True in kinds) if len(kinds) == 1 else None
         if "pi" not in env and "pi" not in declared:      # the constant every program has, until it declares its own
             self.fixed["pi"] = self.intent["pi"] = "const"
+        first = {}                                        # name -> its first declaration: another block may declare it again, with the same type
         for node in walk(body):
             if isinstance(node, Decl):
-                env[node.name] = self.decl_type(node, scope)
+                t = env[node.name] = self.decl_type(node, scope)
+                shown = str(node.type) if isinstance(node.type, (MapType, SetType)) else str(t)
+                was, line, before = first.setdefault(node.name, (t, node.line, shown))
+                if (was if was.known else None) != (t if t.known else None) and node.name not in self.outer:
+                    self.stmt = node
+                    self.error(f"'{node.name}' is declared as {before} on line {line} and as {shown} here: one name has one type in a procedure", node)
             elif isinstance(node, IsType) and node.var:
                 env[node.var] = Type("interface" if node.type in scope.interfaces else "record", 0, False, node.type)
             elif isinstance(node, SelectType):

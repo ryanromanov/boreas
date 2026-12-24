@@ -1240,7 +1240,7 @@ class RefusalTests(unittest.TestCase):
                 self.refused(prog(body), "'v' used where its declaration may not have run")
 
     def test_a_module_variable_passed_to_a_procedure_that_may_change_it(self):
-        used = "the module variable 'mv' passed to a procedure that may use it"
+        used = "the module variable 'mv' is passed as "
         def module(decl, body, more=""):
             return (f"module keep\n  public {decl}\n\n  public subroutine s({body}\n  end subroutine\n{more}end module\n\n")
         def main(setup, arg, names="mv, s"):
@@ -1279,12 +1279,12 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(body):                      # (refused until the tested optional rule: they compile now)
                 self.assertEqual(same_as_interpreter(self, prog(body)).returncode, 0)
 
-    def test_one_name_declared_with_two_types_is_refused(self):
-        """The checker and the C keep one type for a name: compiled, `println(s)` wrote 0 where the interpreter writes null."""
+    def test_one_name_declared_with_two_types_is_a_mistake(self):
+        """In any block of one procedure: reported before running."""
         for one, two in (("int", "int?"), ("int?", "int"), ("string", "string?"), ("int", "real"), ("int32", "int8"), ("int[2]", "int")):
             with self.subTest(f"{one} and {two}"):
                 self.refused(prog(f"  if 1 > 2 then\n    {one} :: s\n  else\n    {two} :: s\n    println(s)\n  end if"),
-                             "two variables called 's' of different types")
+                             f"'s' is declared as {one.split('[')[0]}")
         self.assertEqual(same_as_interpreter(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
                                                         "    println(s)\n  end if")).stdout, "[4, 4]\n")
 
