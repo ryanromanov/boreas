@@ -64,7 +64,12 @@ def program(*lines):
 
 class OddCases(unittest.TestCase):
     def out(self, *lines):
+        """What the lines print, as a main program; the same lines must also do the same inside a subroutine."""
+        inside = same_as_interpreter(self, DEFS + "subroutine all()\n" + "\n".join("  " + x for x in lines)
+                                     + "\nend subroutine\nprogram t\n  int :: g\n  g = 1\n  call all()\nend program\n")
+        self.assertEqual(inside.returncode, 0, inside.stderr)
         r = same_as_interpreter(self, program(*lines))
+        self.assertEqual(inside.stdout, r.stdout)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 

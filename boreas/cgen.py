@@ -7451,6 +7451,10 @@ class Compiler:
             if isinstance(d, Decl) and d.name not in seen:
                 seen.add(d.name)
                 self.vars[d.name] = (self.decl_type(d), c_name(d.name))
+        # what the checks worked out for a procedure (check_body), for the one being written now: some questions are asked again
+        self.locals_of_body = {name for _, name, _ in params} | seen
+        self.module_colls = {n: t for n, (t, _) in self.vars.items() if n not in self.locals_of_body and t.kind in COLLECTIONS}
+        self.vtypes = {n: t for n, (t, _) in self.vars.items() if n in self.locals_of_body or n in self.module_colls}
 
     def c_params(self, f):
         out = []
