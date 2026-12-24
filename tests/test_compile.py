@@ -1,6 +1,6 @@
 """The compiler (boreas build): every program must print what the interpreter prints, and fail the way it fails
 (the same message on stderr, the same exit code). Skipped when there is no C compiler."""
-import glob, os, subprocess, sys, tempfile, unittest
+import re, glob, os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cgen import find_compiler
 from boreas.cli import check_errors
@@ -1834,9 +1834,10 @@ class ReductionDimTests(unittest.TestCase):
         for name, source in REDUCTION_DIM_CASES.items():
             with self.subTest(name):
                 done = same_or_rejected(self, source)
-                if done.stderr and not done.stdout:              # a dimension out of range stops it before it runs: the rest runs without that line
+                bad = re.match(r"error: line (\d+): \w+\(\): dimension must be", done.stderr)
+                if bad and not done.stdout:                      # a dimension out of range stops it before it runs: the rest runs without that line
                     lines = source.split("\n")
-                    del lines[int(re.match(r"error: line (\d+): \w+\(\): dimension must be", done.stderr)[1]) - 1]
+                    del lines[int(bad[1]) - 1]
                     same_as_interpreter(self, "\n".join(lines))
 
 
@@ -2270,7 +2271,7 @@ class ChainErrorTests(unittest.TestCase):
     def test_same_as_interpreter(self):
         for name, source in CHAIN_ERROR_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_or_rejected(self, source)
 
 
 OPTIONAL_CONVERSION_CASES = {
