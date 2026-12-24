@@ -22,7 +22,7 @@ from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool,
 from .effects import CHANGES, Effects, mark_problem, root_of
 from .interp import NEED_NULL, TEXT, conformance, text_null
 from .kinds import INT_BITS, INT_RANGE
-from .tree import bodies, is_node, statements_in, walk
+from .tree import declared_before, bodies, is_node, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
 
@@ -1100,7 +1100,7 @@ class Compiler:
                     if x is None:
                         got.append(None)
                         continue
-                    v = self.case_val(x)
+                    v = self.case_val(x, node)
                     if v is NOT_LITERAL or (type(v) is not want and not (want is int and isinstance(v, int) and not isinstance(v, bool)))\
                             or (want is str and not all(0 < ord(ch) < 128 for ch in v)):
                         self.refuse("a case value that is not a literal or a constant of the selector's kind", node)
@@ -1120,23 +1120,16 @@ class Compiler:
             except LangError as err:
                 self.case_errors[id(node)] = str(err).split(": ", 1)[1]
 
-    def case_val(self, x):
+    def case_val(self, x, node):
         """The value of a case value: a literal, or the name of a constant (a local one, or a module's)."""
         v = literal_value(x)
         if v is not NOT_LITERAL or not isinstance(x, Var):
             return v
-        from .interp import coerce
         if x.name in self.locals_of_body:
-            for d in statements_in(self.current_body):
-                if isinstance(d, Decl) and d.name == x.name and d.const and d.dims is None and isinstance(d.type, str):
-                    iv = literal_value(d.init) if d.init is not None else NOT_LITERAL
-                    if iv is NOT_LITERAL:
-                        return NOT_LITERAL
-                    try:
-                        return coerce(d.type, iv, "a constant")
-                    except Exception:
-                        return NOT_LITERAL
-            return NOT_LITERAL
+            decls = [d for d in statements_in(self.current_body) if isinstance(d, Decl)]
+            seen = declared_before(self.current_body, node, x.name)
+            known = self.interp.known_value(x.name, [seen] if seen is not None else [d for d in decls if d.name == x.name], decls, self.scope, self.locals_of_body)
+            return known[0] if known is not None and isinstance(known[0], (int, float, str, bool)) else NOT_LITERAL
         slot = self.scope.consts.get(x.name) if self.scope is not None else None
         if slot is not None and slot[3] == "const" and id(slot) not in self.interp.late and not slot[2] and isinstance(slot[1], (int, float, str, bool)):
             return slot[1]

@@ -97,3 +97,18 @@ def rewrite(node, fn, first=None):
                 setattr(node, f.name, new)
         return fn(node)
     return node
+
+
+def declared_before(body, node, name):
+    """The declaration of `name` that `node`, somewhere in the statement list `body`, sees: the last one before it in its own block
+    or in one around it; None when there is none."""
+    found = None
+    for s in body:
+        if any(n is node for n in walk(s)):
+            for inner in bodies(s):
+                if any(n is node for n in walk(inner)):
+                    return declared_before(inner, node, name) or found
+            return found
+        if isinstance(s, P.Decl) and s.name == name:
+            found = s
+    return found

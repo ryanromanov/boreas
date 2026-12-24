@@ -1816,8 +1816,11 @@ class Interp:
         saved, self.scope = self.scope, scope
         try:
             for r in records.values():
-                if not self.record_waits(r.name, set()):
-                    self.new_record(r)
+                for fd in r.fields:
+                    if fd.init is not None and self.waits(fd.init, scope.consts, set()):
+                        raise LangError(f"line {fd.line}: the default of field '{fd.name}' is only worked out when the program runs "
+                                        f"(defaults are constants): set the field where the record is made")
+                self.new_record(r)
         finally:
             self.scope = saved
 
@@ -1917,6 +1920,37 @@ class Interp:
             elif isinstance(n, Apply) and not n.bracket and (n.name in RUN_TIME_BUILTINS or self.record_waits(n.name, seen)):
                 return True
         return False
+
+    def known_value(self, name, decls, all_decls, scope, local, busy=()):
+        """The value of the single constant `name` in a tuple when it is known before the program runs, else None. `decls` are its
+        declarations in the procedure (none: a module's), `local` the names the procedure has itself."""
+        if name not in local:
+            slot = scope.consts.get(name)
+            return (slot[1],) if slot is not None and slot[3] == "const" and not slot[2] and id(slot) not in self.late else None
+        if name in busy or not decls or any(not d.const or d.dims is not None or d.init is None for d in decls):
+            return None
+        values = []
+        saved, self.scope = self.scope, scope
+        try:
+            for d in decls:
+                env = {n: slot for n, slot in scope.consts.items() if n not in local}
+                for n in walk(d.init):
+                    if isinstance(n, (Var, Apply)) and n.name in env and env[n.name][3] != "const":
+                        return None                                  # (a module variable: it may have changed by then)
+                    if isinstance(n, (Var, Apply)) and n.name in local and n.name not in env:
+                        known = self.known_value(n.name, [x for x in all_decls if x.name == n.name], all_decls, scope, local, (*busy, name))
+                        if known is None:
+                            return None
+                        env[n.name] = [next(x.type for x in all_decls if x.name == n.name), known[0], False, "const"]
+                if self.waits(d.init, env, set()):
+                    return None
+                self.declare(d, env)
+                values.append(env[name][1])
+        except LangError:
+            return None
+        finally:
+            self.scope = saved
+        return (values[0],) if all(type(v) is type(values[0]) and v == values[0] for v in values) else None
 
     def record_waits(self, name, seen):
         """Does a new record `name` have a default that is worked out when the program runs?"""

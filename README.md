@@ -1025,7 +1025,9 @@ A module variable can be `allocatable`; see Allocatable arrays above.
 A module's variables and constants get their starting values when the program starts, before its first statement, in the order they are
 written (the modules a module uses come first). A starting value can call a function (`public int :: limit = read_limit()`) and can ask
 about the run (`argument(1)`, `read_line()`, `exists("a.txt")`, `random()`); building or checking the program does not run any of these.
-A function called for a starting value that uses a variable without one yet is an error reported before running.
+A function called for a starting value that uses a variable without one yet is an error reported before running. So is a constant whose
+value comes from such a call (`public const int :: limit = f(2)`), or from a variable, as a `case` value or in the default of a record's
+field: those must be known before the program runs.
 
 ## Compiling to a native program (so far)
 

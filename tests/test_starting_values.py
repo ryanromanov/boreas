@@ -126,6 +126,30 @@ class StartingValueTests(unittest.TestCase):
                 self.assertEqual(r.stdout, "")
                 self.assertIn(message, r.stderr)
 
+    def test_a_constant_known_only_at_run_time_is_no_case_value_or_default(self):
+        select = ["int :: k = 4", "select case k", "  case c", '    println("yes")', "  case default", '    println("no")', "end select"]
+        late = "is only worked out when the program runs"
+        for decls, use, lines in ((["const int :: c = f(2)"], "c", select), (["int :: g = 4"], "f", ["const int :: c = f(2)", *select]),
+                                  (["int :: g = 4"], "g", ["const int :: c = g", *select]),
+                                  (["const int :: g = f(2)", "record w", "  int :: x = g", "end record"], "w", ["println(w())"])):
+            with self.subTest(decls=decls, lines=lines):
+                src = program([d for d in decls if "record" not in d and "x = g" not in d], use, *lines)
+                if "record w" in decls:
+                    src = src.replace("end module", "  public record w\n    int :: x = g\n  end record\nend module")
+                r = same_or_rejected(self, src)
+                self.assertEqual(r.stdout, "")
+                self.assertIn(late, r.stderr)
+        for decls, use, lines, out in ((["const int :: b = 2", "const int :: c = b * 2"], "c", select, "yes\n"), (["const int :: b = 2"], "b", ["const int :: c = max(b, 1) + 2", *select], "yes\n"),
+                                       (["int :: g = 1"], "g", ["if g > 1 then", "  const int :: c = 1", "  println(c)", "else", "  const int :: c = 4", *select, "end if"], "yes\n")):
+            with self.subTest(decls=decls, lines=lines):
+                self.assertEqual(self.out(decls, use, *lines), out)
+
+    def test_a_constant_of_another_type_as_a_case_value(self):
+        for decl, message in (('const string :: c = "a"', 'case value "a" is string, but the select value is int'), ("const real :: c = 4.0", "case value 4.0 is real, but the select value is int")):
+            with self.subTest(decl):
+                r = same_or_rejected(self, program(["int :: g = 1"], "g", decl, "select case g", "  case c", "    println(1)", "end select"))
+                self.assertIn(message, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

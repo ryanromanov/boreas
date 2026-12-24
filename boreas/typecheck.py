@@ -15,7 +15,7 @@ from . import types as T
 from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Deallocate, Decl, ResultList, ReturnMany, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
                      CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Print, Return, Select, SelectExpr, Break, Exit, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
-from .tree import STATEMENTS, bodies, children, statements_in, walk
+from .tree import STATEMENTS, bodies, children, declared_before, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import INT_RANGE, LO32, HI32
 
@@ -440,6 +440,9 @@ class Checker:
             if not isinstance(typ, str) and hasattr(typ, "params"):
                 self.procs[name] = typ
         declared = {}
+        self.body = body
+        self.decls = [d for d in walk(body) if isinstance(d, Decl)]
+        self.locals = {name for _, name, _ in params} | {d.name for d in self.decls}
         self.select_names = {n.var for n in walk(body) if isinstance(n, SelectType) and n.var}
         for node in walk(body):
             if isinstance(node, Decl):
@@ -1395,14 +1398,30 @@ class Checker:
                         continue
                     if isinstance(x, Var):
                         xt = self.type_of_node(x)
-                        if x.name in self.fixed and (self.fixed[x.name] != "const" or (xt.known and xt.rank > 0)):
+                        if x.name in self.fixed and (self.fixed[x.name] != "const" or (xt.known and xt.rank > 0)) \
+                                or self.intent.get(x.name) == "module" and x.name not in self.fixed:
                             return self.error(f"case value '{x.name}' is not a scalar const", node)
-                        return
+                        if self.fixed.get(x.name) == "const" and (known := self.const_value(x.name, node)) is None:
+                            return self.error(f"case value '{x.name}' is only worked out when the program runs: a case value must be "
+                                              f"known before (use an if instead)", node)
+                        if self.fixed.get(x.name) != "const":
+                            return
+                        kind = xt.kind if xt.known else want
+                        if ("int" if kind in T.INTEGERS else kind) != want:
+                            return self.error(f"case value {show_value(known[0])} is {kind}, but the select value is {want}", node)
+                        continue
                     v = literal_value(x)
                     if v is NOT_LITERAL:
                         return
                     if literal_type(v) != want:
                         return self.error(f"case value {show_value(v)} is {literal_type(v)}, but the select value is {want}", node)
+
+    def const_value(self, name, node):
+        """The value of the single constant `name` as the statement or expression `node` sees it, in a tuple, or None when only running the
+        program gives it (it comes from a function of the program, a variable, input, ...)."""
+        seen = declared_before(self.body, node, name)
+        decls = [seen] if seen is not None else [d for d in self.decls if d.name == name]
+        return self.interp.known_value(name, decls, self.decls, self.scope, self.locals)
 
     def check_builtin(self, name, arg_nodes, args, e):
         """A call of a built-in: how many arguments, and the first one of a text function being a number or logical."""
