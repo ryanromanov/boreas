@@ -1,0 +1,15 @@
+{
+"044bddb241953829": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pa(x=6), pa(x=2)]\n", "stderr": ""},
+"0a60474f33d49ac0": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "h(s=[pa(x=1), pb(y=2)])\n", "stderr": ""},
+"20b1f24a2a749747": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pa(x=6), pb(y=7)]\n", "stderr": ""},
+"852500fca6c5ef0e": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pb(y=7), pa(x=5)]\n", "stderr": ""},
+"9269696db90bae09": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pa(x=1), pb(y=1)]\n", "stderr": ""},
+"b75127780876736f": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pa(x=5), pb(y=7)]\n", "stderr": ""},
+"c62ec6a980e7c282": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "2\n", "stderr": ""},
+"d5a2cd902dc88331": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pa(x=5), pa(x=5)]\n", "stderr": ""},
+"e3089c4a2b631cdd": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pb(y=7), pa(x=6)]\n", "stderr": ""},
+"e44d31e2dd3c90f7": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "6\n70\n", "stderr": ""},
+"f65bb8dd3ab98936": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[pa(x=6), pb(y=7)]\n", "stderr": ""},
+"f7f8eff354dfbb00": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "h(s=[pb(y=7), pa(x=6)])\nh(s=[pa(x=6), pb(y=7)])\n", "stderr": ""},
+"ffd1da0eeaab320f": {"test": "MixedRecordTests.test_an_array_of_an_interface_takes_them", "code": 0, "stdout": "[[pa(x=6), pb(y=7)], [pb(y=7), pa(x=6)]]\n", "stderr": ""}
+}

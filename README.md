@@ -603,6 +603,8 @@ field per line, with no default values:
 - A record is a value: assigning one, passing it, or returning it copies it, so two variables never
   share fields. Records can hold other records and fixed-size array fields (`int[3] :: tags` or `real[2, 2] :: g`,
   with a literal size), and you can make arrays of records (`point[10] :: pts`).
+  An array holds one type of record: `[circle(1.0), square(2.0)]` is allowed only where an array of an interface both
+  fit is wanted (`shape[2] :: s = [circle(1.0), square(2.0)]`), and is an error reported before running anywhere else.
 - Fields start at their type's default value (see Declarations), nested records and array fields
   included, so `point :: p` is a usable zero point. A field may declare its own default with a
   constant expression (literals, `const` names from the same module, arithmetic, array literals,

@@ -10,6 +10,7 @@ every expression the interpreter evaluates is compared with its static type (see
 import json
 import os
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 from . import types as T
 from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Deallocate, Decl, ResultList, ReturnMany, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
@@ -354,6 +355,8 @@ class Checker:
         self.map_fields = {}            # id(`r.m[k]`) -> the type of the map that is a field
         self.printed = ()               # ids of the arguments of the println being looked at
         self.where = {}                 # error -> the statement it was found in
+        self.mixed_items = {}           # id(array literal) -> (its item types, line, statement): records of more than one type in it
+        self.homes = {}                 # id(array literal) -> the type of array it is stored in, passed as or returned as
         self.line = 0                   # the line of the statement being looked at
         self.stmt = None                # ... and the statement itself
         self.func = None                # the function being looked at
@@ -374,6 +377,7 @@ class Checker:
         self.func = None
         if u.program is not None and interp.program_scope is not None:
             self.procedure([], u.program.body, interp.program_scope)
+        self.mixed_literals()
         from .shared import SharedUse
         shared = SharedUse(self)
         for node, message in [*shared.problems(), *shared.too_early()]:
@@ -580,6 +584,7 @@ class Checker:
             return self.field(e, env)
         if k is ArrayLit:
             t = self.array_literal(e.items, 1, env)
+            self.note_mixed(e)
             if id(e) not in self.printed and (n := null_item(e.items)):
                 self.error(f"an array cannot hold null: item {n} of the array literal is null")
             for x in e.items:
@@ -591,6 +596,7 @@ class Checker:
         if k is MatrixLit:
             for row in e.rows:
                 self.expr(row, env)
+            self.note_mixed(e)
             bad = next(((n, m) for n, row in enumerate(e.rows, 1) for m, x in enumerate(row, 1)
                         if self.type_of_node(x).known and self.type_of_node(x).rank > 0), None)
             for n, row in enumerate(e.rows, 1):
@@ -684,6 +690,8 @@ class Checker:
         if any(items) and all(i or t.known and t.rank > 0 and t.kind in ("record", "interface") for i, t in zip(items, ts)):
             ranks = {(1 if isinstance(x, ArrayLit) else 2) if i else t.rank for x, i, t in zip(nodes, items, ts)}
             if len(ranks) == 1:                              # [circle(1.0), square(2.0)] in an arm: waits for the place too
+                for x in nodes:
+                    self.mixed_items.pop(id(x), None)
                 self.mixed[id(e)] = (e, [k for i, t in zip(items, ts) for k in i or [t.element()]], ranks.pop())
                 return UNKNOWN
         full = [(x, t) for x, t in zip(nodes, ts) if t.kind != "null"]
@@ -948,6 +956,8 @@ class Checker:
     def settle_empty(self, node, target):
         """`[]` has no items to say what kind of array it is, so it takes the kind of the place it goes to (`target`: a
         variable, a parameter, a map's value, the other side of `==`). Always one-dimensional, as any `[...]` is."""
+        if isinstance(node, (ArrayLit, MatrixLit)) and target.known:
+            self.homes[id(node)] = target
         if empty_literal(node) and target.known and target.kind in SETTLES and not self.type_of_node(node).known:
             self.types[id(node)] = Type(target.kind, 1, False, target.name)
             for x in node.items:                             # [[], []]
@@ -966,6 +976,34 @@ class Checker:
         if not others:                                       # (one whose type is not known may still say it)
             self.error("nothing here says what kind of array '[]' is; store it in a declared array first, "
                        "such as 'allocatable int[] :: a'")
+
+    def note_mixed(self, e):
+        """Remember the array literal `e` when it holds records of more than one type, or a record next to something else."""
+        nodes = leaves(e.items if type(e) is ArrayLit else [x for row in e.rows for x in row])
+        ts = [t for x in nodes if (t := self.type_of_node(x)).kind != "null" and not empty_literal(x)]
+        if all(t.known for t in ts) and any(t.kind in ("record", "interface") for t in ts) and len({(t.kind, t.name) for t in ts}) > 1:
+            self.mixed_items[id(e)] = (ts, self.line, self.stmt)
+            self.keep.append(e)
+
+    def mixed_literals(self):
+        """An array holds one type: records of different types go together only into an array of an interface they all fit."""
+        for key, (ts, line, stmt) in self.mixed_items.items():
+            home = self.homes.get(key, UNKNOWN)
+            name = lambda t: t.name or t.kind
+            if home.kind == "interface":
+                items = [replace(t, rank=0, optional=False) for t in ts]
+                message = next((p for t in items if (p := self.conform_problem(home.element(), t) or self.assign_problem(home.element(), t)
+                                                     or (t.kind == "interface" and t.name != home.name and f"cannot assign {t.name} to {home.name}"))), None)
+            elif home.kind == "record":
+                message = f"cannot assign {next(name(t) for t in ts if t.name != home.name)} to {home.name}"
+            else:
+                first, other = ts[0], next(t for t in ts if (t.kind, t.name) != (ts[0].kind, ts[0].name))
+                message = f"the items of the array literal have different types ({name(first)} and {name(other)})"
+                if {first.kind, other.kind} <= {"record", "interface"}:
+                    message += "; only an array of an interface they fit can hold both"
+            if message:
+                self.line, self.stmt = line, stmt
+                self.error(message)
 
     def alone(self, x):
         """`x` is printed, given to a built-in or walked by a loop: no place says what kind a `[]` in it is."""
