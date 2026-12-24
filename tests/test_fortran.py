@@ -1,7 +1,7 @@
 import os, re, shutil, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.fortran import convert, parse_fortran
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source, without_comments
@@ -22,7 +22,7 @@ def read(path):
 
 def run_bor(text):
     out = []
-    Interp(parse(text), out.append).run()
+    run_source(text, out.append)
     return out
 
 

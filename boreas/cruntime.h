@@ -168,6 +168,18 @@ static void rt_write_sep(void) { fputc(' ', rt_out); }
 static void rt_write_nl(void) { fputc('\n', rt_out); }
 static void rt_stop(int code) { fflush(stdout); exit(code); }
 
+/* `boreas FILE` runs the program for someone who watches (BOREAS_RUN): each line is shown at once, also through a pipe, and
+   Control-C leaves quietly with the shell's code for it. `rt_live`: text written without its newline is shown at once too */
+static bool rt_live = false;
+static void rt_interrupted(int sig) { (void)sig; _exit(130); }
+static void rt_begin(void) {
+    bool run = getenv("BOREAS_RUN") != NULL;
+    rt_live = run || isatty(1);
+    if (!run) return;
+    setvbuf(stdout, NULL, _IOLBF, 8192);
+    if (signal(SIGINT, rt_interrupted) == SIG_IGN) signal(SIGINT, SIG_IGN);
+}
+
 /* ---- 64-bit integers: checked unless -DBOREAS_RELEASE -------------------------------------------------------- */
 
 static inline void rt_overflow(int line, int64_t a, char op, int64_t b) {

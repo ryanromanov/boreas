@@ -2,7 +2,7 @@ import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import GFORTRAN, fixture, read, run_bor, run_gfortran, todos
 from boreas.fortran import convert
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
@@ -31,7 +31,7 @@ def run(src):
     import io, contextlib
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        Interp(parse(src)).run()
+        run_source(src)
     return out.getvalue().split()
 
 

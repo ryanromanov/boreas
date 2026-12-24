@@ -3,9 +3,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import GFORTRAN, check_syntax, conv, fixture, read, run_bor, todos
 from boreas.verify import same_output
 from boreas.fortran import convert
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
-from boreas.parser import parse
 
 
 def out(body, extra=""):
@@ -56,8 +55,8 @@ class SystemTests(unittest.TestCase):
 
     def test_arguments(self):
         lines = []
-        Interp(parse('program t\n  println(argument_count(), argument(1), argument(2) == "")\nend program\n'),
-               lines.append, ["prog", "--version"]).run()
+        run_source('program t\n  println(argument_count(), argument(1), argument(2) == "")\nend program\n',
+               lines.append, ["prog", "--version"])
         self.assertEqual(lines, ["1 --version true"])
 
 
@@ -145,7 +144,7 @@ class CharsFixtureTests(unittest.TestCase):
         text, findings = convert(read(path), "chars.f90")
         self.assertEqual(todos(findings), [])
         out_lines = []
-        Interp(parse(text), out_lines.append, stdin=stdin).run()
+        run_source(text, out_lines.append, stdin=stdin)
         with tempfile.TemporaryDirectory() as tmp:
             exe = os.path.join(tmp, "a.out")
             subprocess.run([GFORTRAN, os.path.abspath(path), "-o", exe], check=True, capture_output=True, cwd=tmp)

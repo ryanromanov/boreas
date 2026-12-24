@@ -349,8 +349,9 @@ class ProcedureTests(unittest.TestCase):
                "module b\n use a: make\n public function take(point :: p) -> real\n  return p.x\n end function\n"
                " record point\n  real :: x\n end record\nend module\n"
                "program t\n use a: make\n use b: take\n println(take(make()))\nend program")
+        from boreas.cli import interpret_source               # (the compiler does not take two records of one name yet)
         with self.assertRaisesRegex(LangError, "two records share that name"):
-            run_source(src)
+            interpret_source(src)
 
     def test_distinct_fields_may_be_passed_together(self):
         swap = ("subroutine swap(inout real :: a, inout real :: b)\n  real :: t\n  t = a\n"

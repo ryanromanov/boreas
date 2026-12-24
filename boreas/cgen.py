@@ -1006,11 +1006,11 @@ class Compiler:
 
     @staticmethod
     def result_member_ok(t):
-        """One of several results: a number, logical, text, record or optional one of these, or an array of numbers,
-        logicals or texts (as a single result may be)."""
+        """One of several results: a number, logical, text, record or optional one of these, an interface value, a map or set, or
+        an array of numbers, logicals, texts or records (as a single result may be)."""
         if t.rank != 0:
-            return t.kind in (*CKINDS, "string") and not t.optional
-        return t.kind in (*CKINDS, "string", "record")
+            return t.kind in (*CKINDS, "string", "record") and not t.optional
+        return t.kind in (*CKINDS, "string", "record", "interface", *COLLECTIONS)
 
     def res_name(self, f):
         """The C struct several results come back in: named by their types, so any two functions that agree on them share one."""
@@ -1042,7 +1042,7 @@ class Compiler:
         record's or interface's."""
         out = []
         for t in f.ret.types:
-            pt = self.param_type(t) if isinstance(t, str) else None
+            pt = self.param_type(t)
             if pt is None or not self.result_member_ok(pt):
                 self.refuse(f"function '{f.name}' returns several values ({f.ret})")
             out.append(pt)
@@ -1328,6 +1328,9 @@ class Compiler:
                 if len(s.values) != len(types):
                     self.refuse("a return with the wrong number of values", s)
                 for v, typ in zip(s.values, f.ret.types):
+                    if not isinstance(typ, str):                  # a map or set
+                        self.check_coll_value(v, self.param_type(typ), s, True)
+                        continue
                     self.check_result(v, typ, s, many=True)
             elif kind is MultiAssign:
                 self.check_multi(s, fixed, body, f)
@@ -2646,7 +2649,7 @@ class Compiler:
                 self.refuse("a map or set that is not a variable of the same type", where)
             self.coll_ok_nodes.add(id(e))
             return
-        t = self.coll_type(e) if self.is_coll_var(e) else self.types.get(id(e)) if isinstance(e, SelectExpr) else None
+        t = self.coll_type(e) if self.is_coll_var(e) else self.types.get(id(e)) if isinstance(e, (SelectExpr, Pre)) else None
         if t is None or t.kind != target.kind or t.args != target.args:
             self.refuse("a map or set that is not a variable of the same type", where)
         self.coll_ok_nodes.add(id(e))
@@ -2987,6 +2990,12 @@ class Compiler:
             lt, rt = self.types.get(id(e.left)), self.types.get(id(e.right))
             lcoll = (lt is not None and lt.kind in COLLECTIONS) or isinstance(e.left, CollLit)
             rcoll = (rt is not None and rt.kind in COLLECTIONS) or isinstance(e.right, CollLit)
+            if (lcoll or rcoll) and e.op in ("==", "/=") and "null" in {t.kind for t in (lt, rt) if t is not None}:       # m == null: it is always there
+                e_, t_ = (e.left, lt) if lcoll else (e.right, rt)
+                if t_ is not None and t_.kind in COLLECTIONS:
+                    self.check_coll_value(e_, t_, e, True)
+                    self.opt_ok.add(id(e.right if lcoll else e.left))
+                    return
             if lcoll or rcoll:
                 tgt = lt if lt is not None and lt.kind in COLLECTIONS else rt
                 if e.op not in ("==", "/=") or tgt is None or tgt.kind not in COLLECTIONS or not self.kind_ok(tgt):
@@ -3025,6 +3034,8 @@ class Compiler:
                 self.opt_ok.update(id(x) for x in operands)
             for x in ((e.operand,) if kind is Unary else (e.left, e.right)):
                 xt = self.types.get(id(x))
+                if isrec(xt) and e.op in ("==", "/=") and any((t := self.types.get(id(y))) is not None and t.kind == "null" for y in operands):
+                    continue                                 # (`p == null` of one that is always there)
                 if isrec(xt) and e.op != "??":
                     self.refuse(f"a record with the operator '{e.op}'", e)
             kinds = {self.types[id(x)].kind if self.types.get(id(x)) is not None else None
@@ -3920,6 +3931,9 @@ class Compiler:
         lt, rt = self.types.get(id(e.left)), self.types.get(id(e.right))
         if (lt is not None and lt.kind in COLLECTIONS) or (rt is not None and rt.kind in COLLECTIONS):      # two collections compared
             tgt = lt if lt is not None and lt.kind in COLLECTIONS else rt
+            if "null" in (lt and lt.kind, rt and rt.kind):
+                self.coll_value(e.left if lt.kind in COLLECTIONS else e.right, tgt, "comparison")
+                return V(Type("logical"), "false" if op == "==" else "true")
             a, b = self.coll_value(e.left, tgt, "comparison"), self.coll_value(e.right, tgt, "comparison")
             same = f"rt_map_equal(&{a}, &{b})"
             return V(Type("logical"), self.tmp("bool", same if op == "==" else f"!{same}"))
@@ -7251,8 +7265,13 @@ class Compiler:
 
     def st_returnmany(self, s):
         types = self.multi_types(self.func)
-        vals = [self.value(v) for v in s.values]                  # all of them first, then each converted to its type
+        said_by = f"function {self.func.name}"
+        vals = [self.coll_value(v, t, said_by, at="call_line") if t.kind in COLLECTIONS else self.value(v)
+                for v, t in zip(s.values, types)]                 # all of them first, then each converted to its type
         for i, (v, t) in enumerate(zip(vals, types)):
+            if t.kind in COLLECTIONS:
+                self.emit(f"rt_map_set(&ret.m{i}, &{v}, {self.line});")
+                continue
             self.give_back(f"ret.m{i}", t, v)
         for k, name in self.temps:
             self.emit(f"rt_free_{k}(&{name});")
@@ -7275,6 +7294,8 @@ class Compiler:
                 self.temps.append((akind(t), f"{res}.m{i}"))
             elif t.kind == "string" and not t.optional:
                 self.temps.append(("str", f"{res}.m{i}"))
+            elif t.kind in COLLECTIONS:
+                self.temps.append(("map", f"{res}.m{i}"))
             elif (isrec(t) or t.optional) and self.deep.get(skind(t)):
                 self.temps.append((f"rec_{skind(t)}", f"{res}.m{i}"))
         for a, pre, i in self.multi[id(s)]:
@@ -7390,6 +7411,8 @@ class Compiler:
                 self.emit(f"rt_write_{kind}_arr(&{tmp});")
         if s.newline:
             self.emit("rt_write_nl();")
+        elif s.to is None and start is None:                    # `write`: a prompt, or the dots of something that takes long
+            self.emit("if (rt_live) fflush(stdout);")
         if s.to is not None:
             self.emit("rt_out = stdout;")
 
@@ -7552,6 +7575,8 @@ class Compiler:
             for i, t in enumerate(many):
                 if isrec(t) and t.rank == 0 and not t.optional:
                     self.emit(f"ret.m{i} = d_{t.name}();")
+                elif t.kind in COLLECTIONS:
+                    self.emit(f"ret.m{i}.kk = {KEYKINDS[t.args[0]]}; ret.m{i}.vk = {VALKINDS[t.args[1]] if t.kind == 'map' else -1};")
             self.emit("int call_line = rt_call_line;")
         elif rt:
             start = "{0}" if rt.optional or rt.kind in COLLECTIONS or rt.rank != 0 else f"d_{rt.name}()" if isrec(rt) else "{0}" if rt.kind == "string" else self.zero(rt.kind)
@@ -7832,7 +7857,7 @@ class Compiler:
         for s in self.interp.starters:                          # (the function's result is the variable's own from here on)
             inits.append(f"    {self.global_for(s.decl.name, s.slot)[0]} = {self.cnames[id(s.func)]}();")
         main = ["static int __attribute__((noinline)) rt_program(void) {           /* (part of main, it would be on main's own stack) */"] + inits + self.lines + ["}", "",
-                "int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout;", "    return rt_run(rt_program);", "}"]
+                "int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout; rt_begin();", "    return rt_run(rt_program);", "}"]
         runtime = open(os.path.join(HERE, "cruntime.h")).read()
         flags = []
         if self.release:
@@ -7925,28 +7950,3 @@ def build(src_c, output, release=False, keep=False):
             shutil.copy(path, output + ".c")
         r = subprocess.run([cc, *flags, "-o", output, path, "-lm", "-pthread"], capture_output=True, text=True)
     return None if r.returncode == 0 else r.stderr.strip() or "the C compiler failed"
-
-
-def install_corpus_dump(interp_class, directory):
-    """Development only (BOREAS_COMPILE_CORPUS=<directory>): every program an interpreter runs is also written there as
-    source, so that tools/compile_oracle.py can try to compile each one and compare the two."""
-    import hashlib
-    from .printer import to_source
-    os.makedirs(directory, exist_ok=True)
-    original = interp_class.run_program
-
-    def run_program(self):
-        try:
-            text = to_source(self.unit)
-            name = hashlib.sha1(text.encode()).hexdigest()[:12] + ".bor"
-            path = os.path.join(directory, name)
-            if not os.path.exists(path):                 # several test processes may save the same program at once
-                part = f"{path}.{os.getpid()}.part"
-                with open(part, "w") as f:
-                    f.write(text)
-                os.replace(part, path)
-        except Exception:
-            pass
-        return original(self)
-
-    interp_class.run_program = run_program

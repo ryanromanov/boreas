@@ -2305,6 +2305,13 @@ class Checker:
                 for (target, _), typ in zip(s.targets, f.ret.types):
                     problem = self.assign_problem(self.type_of_node(target), parse(typ, scope), None) \
                         if target is not None and isinstance(typ, str) else None
+                    if target is not None and problem is None:
+                        tt, vt = self.type_of_node(target), parse(typ, scope)
+                        if tt.known and tt.kind in ("map", "set"):
+                            inner = self.collection_problem(tt, None, vt)
+                            problem = f"'{self.map_name(target)}': {inner}" if inner else None
+                        elif vt.known and vt.kind in ("map", "set") and self.plain(tt) and tt.kind in T.SCALAR_KINDS:
+                            problem = f"cannot assign {vt.kind} to {tt.kind}"
                     if problem:
                         self.error(problem, s)
                         break

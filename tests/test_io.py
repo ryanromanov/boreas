@@ -2,7 +2,7 @@ import os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import GFORTRAN, check_syntax, conv, fixture, read, todos
 from boreas.fortran import convert
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
@@ -11,7 +11,7 @@ from boreas.verify import same_output
 
 def run(body, stdin="", extra=""):
     out = []
-    code = Interp(parse(f"{extra}program t\n{body}\nend program\n"), out.append, stdin=stdin).run()
+    code = run_source(f"{extra}program t\n{body}\nend program\n", out.append, stdin=stdin)
     return out, code
 
 
@@ -87,7 +87,7 @@ class WriteAndStopTests(unittest.TestCase):
 
 def run_converted(text, stdin=""):
     out = []
-    code = Interp(parse(text), out.append, stdin=stdin).run()
+    code = run_source(text, out.append, stdin=stdin)
     return out, code
 
 
@@ -197,7 +197,7 @@ class ReadFixtureTests(unittest.TestCase):
         text, findings = convert(read(path), "read.f90")
         self.assertEqual(todos(findings), [])
         out = []
-        code = Interp(parse(text), out.append, stdin=stdin).run()
+        code = run_source(text, out.append, stdin=stdin)
         with tempfile.TemporaryDirectory() as tmp:
             exe = os.path.join(tmp, "a.out")
             subprocess.run([GFORTRAN, os.path.abspath(path), "-o", exe], check=True, capture_output=True, cwd=tmp)

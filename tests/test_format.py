@@ -3,13 +3,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import FixtureTests, conv, run_bor, todos
 from boreas.fortran import convert
 from boreas.lexer import LangError
-from boreas.parser import parse
-from boreas.interp import Interp
+from boreas import run_source
 
 
 def out(body):
     lines = []
-    Interp(parse(f"program t\n{body}\nend program\n"), lines.append).run()
+    run_source(f"program t\n{body}\nend program\n", lines.append)
     return lines
 
 

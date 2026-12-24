@@ -2,10 +2,10 @@ import ctypes, ctypes.util, os, struct, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import FixtureTests
 from boreas import kinds
-from boreas.interp import Interp
+from boreas import run_source
+from boreas.cli import interpret_source
 from boreas.kinds import Real32, single_function
 from boreas.lexer import LangError
-from boreas.parser import parse
 from boreas.verify import tokens_equal
 
 
@@ -16,7 +16,7 @@ def f32(x):
 def run(body, ieee=False):
     out = []
     src = ("use ieee\n\n" if ieee else "") + f"program t\n{body}\nend program\n"
-    Interp(parse(src), out.append).run()
+    run_source(src, out.append)
     return out
 
 
@@ -96,6 +96,10 @@ class StrictTests(unittest.TestCase):
 
 class FallbackTests(unittest.TestCase):
     def test_without_the_library_double_precision_is_rounded(self):
+        def run(body):                                       # (how the interpreter itself does without the library)
+            out = []
+            interpret_source(f"program t\n{body}\nend program\n", out.append)
+            return out
         saved = dict(kinds._single_cache)
         try:
             kinds._single_cache.update({n: None for n in list(kinds.SINGLE_UNARY) + list(kinds.SINGLE_BINARY)})

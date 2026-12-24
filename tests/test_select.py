@@ -475,9 +475,9 @@ end program t
                " case default -> \"outer\"\nend select, 1 + select case 3\n case 3 -> 4\n case default -> 5\nend select)\nend program t\n")
         text = stable(src)
         out1, out2 = [], []
-        from boreas.interp import Interp
-        Interp(parse(src), out1.append).run()
-        Interp(parse(text), out2.append).run()
+        from boreas import run_source
+        run_source(src, out1.append)
+        run_source(text, out2.append)
         self.assertEqual(out1, out2)
         self.assertEqual(out1, ["inner 5"])
 

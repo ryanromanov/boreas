@@ -137,7 +137,7 @@ class OracleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = os.path.join(tmp, "oracle.jsonl")
             for path in paths:
-                subprocess.run([sys.executable, "-m", "boreas", path], cwd=ROOT, stdin=subprocess.DEVNULL,
+                subprocess.run([sys.executable, "-m", "boreas", "--interpret", path], cwd=ROOT, stdin=subprocess.DEVNULL,
                                capture_output=True, env={**os.environ, "BOREAS_TYPE_ORACLE": log}, timeout=120)
             rows = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
         return rows
