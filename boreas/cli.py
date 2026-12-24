@@ -53,7 +53,18 @@ def check_source(src):
             errors = sorted(errors + type_errors(unit, interp), key=lambda err: (err[0] or 0, err[1] or 0))
         except Exception:                      # the type check never stops the check of names
             pass
-        return errors, unused_variables(unit)
+        warnings = unused_variables(unit)
+        if not errors:
+            from .samename import Apart
+            from .typecheck import type_errors
+            apart = Apart(unit)                # types of one name from two modules, mixed up
+            if apart.written:
+                try:
+                    errors = [(line, col, apart.shown(message), length)
+                              for line, col, message, length in type_errors(unit, Interp(unit, lambda *a: None))]
+                except Exception:
+                    pass
+        return errors, warnings
     except LangError as e:
         m = re.match(r"line (\d+): (.*)", str(e), re.S)
         return [(int(m.group(1)) if m else None, e.col, m.group(2) if m else str(e), None)], []
@@ -215,9 +226,21 @@ def source_to_c(src, path, release):
     interp = Interp(unit, lambda *a: None)
     from .typecheck import stop_before_running
     stop_before_running(unit, interp)                          # the interpreter's error: "error: line N: ...", exit 1
+    from .samename import Apart
+    apart = Apart(unit)                                        # (two modules may each have a record of one name)
+    if not apart.written:
+        apart = None
+    else:
+        try:
+            interp = Interp(unit, lambda *a: None)
+            stop_before_running(unit, interp)
+        except LangError as err:
+            raise LangError(apart.shown(str(err))) from None
     try:
-        return compile_unit(unit, interp, release), None
+        text = compile_unit(unit, interp, release)
+        return apart.c_text(text) if apart else text, None
     except NotCompiled as err:
+        err = apart.shown(str(err)) if apart else err
         return None, f"{path}: {err}"
 
 

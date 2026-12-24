@@ -1011,6 +1011,9 @@ Nothing is visible without a `use`. Importing a private or missing name is an
 error, an imported constant is read-only, and modules cannot import each other in
 a cycle. See `examples/modules.bor`.
 
+Two modules may each have a record or an interface of the same name. They are different types: a `point` of one module cannot be stored
+in, or passed as, a `point` of the other, and mixing them up is an error reported before running.
+
 A module can also hold variables. They keep their value between calls, and every write
 to one is marked with `@`, the same mark that marks a write to an `out` parameter:
 

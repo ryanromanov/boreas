@@ -1,0 +1,19 @@
+{
+"03f89a131c5a0116": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "3 3\n", "stderr": ""},
+"1285b79cfd8b1604": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "3 8\n", "stderr": ""},
+"1d7dbac35573f177": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "point(k=5, v=[1, 2]) 5\npoint(x=1.0, n=made)\nb point 5\n", "stderr": ""},
+"1d85bc6bfaeb5ea8": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "3 2 [2, 2, 2]\n", "stderr": ""},
+"1dd978d50f1263b8": {"test": "SameNameTests.test_programs", "code": 1, "stdout": "", "stderr": "error: line 67: 's' is used before it is assigned\n"},
+"2445298f75dc5441": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "point(x=1.0, n=made)\npoint(x=1.0, n=made)\npoint(k=3, v=[3, 3])\n[point(x=1.0, n=m1), point(x=2.0, n=m2)]\n", "stderr": ""},
+"2ca30719b2993866": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "4.0\npoint(x=4.0, n=s)\npoint(x=4.0, n=s)\n", "stderr": ""},
+"683e5e1b43b0761d": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "12\n", "stderr": ""},
+"8291aad4cb3e1ce3": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "point(k=8, v=[8, 8]) point(x=9.0, n=o)\n", "stderr": ""},
+"940a4edd13a1aba8": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "point(x=1.0, n=made)\n", "stderr": ""},
+"b7a0fba0c48a8d2a": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "3 4\n", "stderr": ""},
+"c92676b0fca86a4c": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "point(only=own)\npoint(x=1.0, n=made) point(k=1, v=[1, 1])\n", "stderr": ""},
+"cc9c05a85987de16": {"test": "SameNameTests.test_programs", "code": 1, "stdout": "", "stderr": "error: line 68: index 3 out of bounds 1..2\n"},
+"ced2a923a9ad5ba8": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "point(x=4.0, n=z) 4.0\nb point 6\n[point(x=1.0, n=m1), point(x=2.0, n=m2)]\n2\n", "stderr": ""},
+"d505f834621d398c": {"test": "SameNameTests.test_programs", "code": 1, "stdout": "", "stderr": "error: line 72: argument 'f' of apply is function(point) -> int, but 'side' is function(bp :: p) -> int\n"},
+"d5f832983920b1bd": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "1\n3\n", "stderr": ""},
+"e69eabdbb217da8b": {"test": "SameNameTests.test_programs", "code": 0, "stdout": "holds(p=point(k=5, v=[1, 2]), q=null)\nholds(p=point(k=5, v=[1, 2]), q=point(k=2, v=[2, 2])) false\n", "stderr": ""}
+}

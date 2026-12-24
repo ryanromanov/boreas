@@ -2405,7 +2405,7 @@ class Interp:
             missing = v.first_unassigned()
             if missing:
                 raise LangError(f"cannot print a {v.rdef.name}: its field '{missing}' has no value yet")
-            return v.rdef.name + "(" + ", ".join(f"{n}={self.show(s[VALUE])}" for n, s in v.fields.items()) + ")"
+            return getattr(v.rdef, "shown", v.rdef.name) + "(" + ", ".join(f"{n}={self.show(s[VALUE])}" for n, s in v.fields.items()) + ")"
         if isinstance(v, MapValue):
             return "{" + ", ".join(f"{self.show(k)}: {self.show(x)}" for k, x in v.data.items()) + "}"
         if isinstance(v, SetValue):

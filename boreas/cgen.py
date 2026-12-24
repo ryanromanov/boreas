@@ -3522,7 +3522,7 @@ class Compiler:
         if ka == kb:
             return ka if not isrec(self.types[id(a)]) or self.types[id(a)].name == self.types[id(b)].name else None
         for lit, other, kl, ko in ((a, b, ka, kb), (b, a, kb, ka)):
-            if isinstance(lit, Num) and (kl, ko) == ("real", "real32"):
+            if literal_number(lit) is not None and (kl, ko) == ("real", "real32"):
                 return ko
             if kl == "int" and ko in WHOLE and self.literal_fits(lit, ko):
                 return ko

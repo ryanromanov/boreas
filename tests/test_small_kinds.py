@@ -263,6 +263,25 @@ class SmallKindTests(unittest.TestCase):
                 self.assertNotEqual(boreas("emit-c", path).returncode, 0)
                 self.assertIn("both values must have the same type", boreas(path).stderr)
 
+    def test_merge_of_a_number_and_a_literal(self):
+        from test_compile import prog, same_as_interpreter
+        for body in ("int8 :: a = 1\nprintln(merge(a, 5, false), merge(-5, a, true))",
+                     "real32 :: x = 2.5\nprintln(merge(x, -1.5, false), merge(1.5, x, true), merge(-1.5, x, false))"):
+            with self.subTest(body):
+                same_as_interpreter(self, prog(body))
+
+    def test_merge_of_two_types_is_reported_before_running(self):
+        from boreas.cli import check_errors
+        decls = "int8 :: a = 1\nint :: b = 1\nint8[2] :: v = 1\nreal32 :: x = 1.0\n"
+        for call, message in (("merge(a, b, false)", "both values must have the same type, got int8 and int"),
+                              ("merge(v, 300, [true, false])", "both values must have the same type, got int8 and int"),
+                              ("merge(x, 1, false)", "both values must have the same type, got real32 and int"),
+                              ("merge(true, 1, true)", "both values must have the same type, got logical and int"),
+                              ("merge(a, 5, 1)", "the mask must be logical, got int8")):
+            with self.subTest(call):
+                found = check_errors(f"program t\n{decls}println({call})\nend program\n")
+                self.assertEqual([m for _, _, m, _ in found], ["merge(): " + message])
+
 
 TEXT = """module m
   public string? :: note = "abc"
