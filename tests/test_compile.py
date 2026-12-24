@@ -1270,8 +1270,8 @@ class RefusalTests(unittest.TestCase):
 
     def test_what_arrays_of_text_cannot_do_yet_is_refused(self):
         for body, why in [("  allocatable string[] :: p\n  p = split(\"a\", \",\")\n  println(upper(p))", "upper(): needs a string, got array"),
-                          ("  allocatable string[] :: p\n  p = [\"a\", \"b\"]\n  println([p, 1])", "an array literal"),
-                          ("  println([\"a\", 1])", "an array literal"),
+                          ("  allocatable string[] :: p\n  p = [\"a\", \"b\"]\n  println([p, 1])", "the items of the array literal have different types (string and int)"),
+                          ("  println([\"a\", 1])", "the items of the array literal have different types (string and int)"),
                           ("  allocatable string[] :: p\n  p = split(3, \",\")", "split(): needs a string, got int")]:
             with self.subTest(why):
                 self.refused(prog(body), why)
