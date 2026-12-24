@@ -278,7 +278,8 @@ NaN into an integer stop the program either way.
 
 `pi` is always there (3.141592653589793, a `real`; `real32 :: x = pi` rounds it). A program that declares its
 own `pi` gets its own, so older code keeps working. A `const` needs a value and can never be assigned, used as a `do` variable, or
-passed as an `out`/`inout` argument. Fortran's `parameter` converts to `const`.
+passed as an `out`/`inout` argument. A name cannot be a constant in one block of a procedure and a variable in another. Fortran's
+`parameter` converts to `const`.
 
 ## Complex numbers
 
