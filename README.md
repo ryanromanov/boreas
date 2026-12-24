@@ -16,6 +16,10 @@ Currently a tree-walking interpreter written in Python.
 This runs the tests several at a time, one process per core (about two minutes on a 10-core machine).
 `python3 -m unittest discover -s tests` runs the same tests one at a time.
 
+The tests of the compiler compare each program with what the interpreter printed for it, saved in `tests/expected/`. After adding or
+changing such a test, run `python3 tools/record_outputs.py test_compile` (or the test's own module) and read the difference before
+committing it.
+
 ## Example
 
     function square(real :: x) -> real
@@ -1075,8 +1079,8 @@ about 18 seconds in the interpreter; a loop of two million steps with a square r
 
 `--release` leaves out the whole-number overflow checks and the call depth check (the answers then wrap around, as in
 Fortran), and the program is a little faster; everything else is unchanged. `--keep` also writes `prog.c`. The
-tests compare the compiler with the interpreter on every program in `tests/compiled/`, and `python3
-tools/compile_oracle.py` does the same for every program the test suite runs.
+tests compare compiled programs, every one in `tests/compiled/` among them, with what the interpreter printed (saved in
+`tests/expected/`), and `python3 tools/compile_oracle.py` compares the two on every program the test suite runs.
 
 ## Checking a file
 

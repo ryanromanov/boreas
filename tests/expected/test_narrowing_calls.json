@@ -1,0 +1,6 @@
+{
+"c0f0fa7a9cb497b5": {"test": "NarrowingCalls.test_a_function_run_once_per_element", "code": 0, "stdout": "[5, 5] [7, 7] 3\n14\n", "stderr": ""},
+"35caec279b7e5589": {"test": "NarrowingCalls.test_a_number_that_does_not_fit_still_stops_when_it_runs", "code": 1, "stdout": "", "stderr": "error: line 64: argument 'k': 300 does not fit in int8 (8 bits)\n"},
+"5c03ed379d7ce3a2": {"test": "NarrowingCalls.test_a_number_that_does_not_fit_still_stops_when_it_runs", "code": 1, "stdout": "", "stderr": "error: line 64: argument 'k': 300 does not fit in int8 (8 bits)\n"},
+"6fbc84c46d462775": {"test": "NarrowingCalls.test_what_needs_no_conversion", "code": 0, "stdout": "3 3 4 4 5 3 0.5 5.0\n2 1\np 3\np 4\n7 1\n3 4 5 2\ngs 3\n", "stderr": ""}
+}
