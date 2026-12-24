@@ -232,9 +232,9 @@ BUILTIN_RULES.update({
     "maxloc": locating(False), "minloc": locating(False), "findloc": locating(True),
     "matmul": matmul, "dot_product": dot, "transpose": keep, "reshape": reshape,
     "norm2": lambda args: Type(float_kind(args)) if args and args[0].known and args[0].is_number else UNKNOWN,
-    "pack": lambda args: Type(args[0].kind, 1) if args and args[0].known and args[0].is_array else UNKNOWN,
-    "spread": lambda args: Type(args[0].kind, max(args[0].rank, 0) + 1) if args and args[0].known and args[0].rank >= 0 else UNKNOWN,
-    "cshift": keep, "flatten": lambda args: Type(args[0].kind, 1) if args and args[0].known and args[0].is_array else UNKNOWN,
+    "pack": lambda args: Type(args[0].kind, 1, False, args[0].name) if args and args[0].known and args[0].is_array else UNKNOWN,
+    "spread": lambda args: Type(args[0].kind, max(args[0].rank, 0) + 1, False, args[0].name) if args and args[0].known and args[0].rank >= 0 else UNKNOWN,
+    "cshift": keep, "flatten": lambda args: Type(args[0].kind, 1, False, args[0].name) if args and args[0].known and args[0].is_array else UNKNOWN,
     "merge": lambda args: Type(args[0].kind, rank_of(args), False, args[0].name) if len(args) == 3
     and all(a.known for a in args) and args[0].kind == args[1].kind and args[0].rank >= 0 else UNKNOWN,
     "trim": fixed(STRING), "upper": fixed(STRING), "lower": fixed(STRING), "replace": fixed(STRING),
@@ -374,6 +374,10 @@ class Checker:
         self.func = None
         if u.program is not None and interp.program_scope is not None:
             self.procedure([], u.program.body, interp.program_scope)
+        from .shared import SharedUse
+        for node, message in SharedUse(self).problems():
+            self.stmt = node
+            self.error(message, node)
         return self
 
     def all_functions(self):
@@ -459,14 +463,21 @@ class Checker:
                 self.alloc[name] = (True in kinds) if len(kinds) == 1 else None
         if "pi" not in env and "pi" not in declared:      # the constant every program has, until it declares its own
             self.fixed["pi"] = self.intent["pi"] = "const"
+        first = {}                                        # name -> its first declaration: another block may declare it again, with the same type
         for node in walk(body):
             if isinstance(node, Decl):
-                env[node.name] = self.decl_type(node, scope)
+                t = env[node.name] = self.decl_type(node, scope)
+                shown = str(node.type) if isinstance(node.type, (MapType, SetType)) else str(t)
+                was, line, before = first.setdefault(node.name, (t, node.line, shown))
+                if (was if was.known else None) != (t if t.known else None) and node.name not in self.outer:
+                    self.stmt = node
+                    self.error(f"'{node.name}' is declared as {before} on line {line} and as {shown} here: one name has one type in a procedure", node)
             elif isinstance(node, IsType) and node.var:
                 env[node.var] = Type("interface" if node.type in scope.interfaces else "record", 0, False, node.type)
             elif isinstance(node, SelectType):
                 env[node.var] = UNKNOWN
         self.scope = scope
+        self.mixed = {}              # select expressions whose arms are records of several types, in the statement being checked
         over = {}                    # id(statement) -> the names a select type or `is` gives its copy, with their types there
         for s in statements_in(body):
             self.line = getattr(s, "line", 0) or self.line
@@ -616,19 +627,7 @@ class Checker:
                 self.expr(arm.values, env)
                 self.expr(arm.value, env)
             self.check_select(e.subject, [arm.values for arm in e.arms], e)
-            ts = {self.types[id(arm.value)] for arm in e.arms if id(arm.value) in self.types}
-            kinds = {t.kind for t in ts if self.plain(t) and t.kind in TAKES_SCALAR}
-            if all(self.plain(self.types.get(id(arm.value), UNKNOWN)) and self.types[id(arm.value)].kind in TAKES_SCALAR
-                   for arm in e.arms) and len(kinds) > 1 and not all(k in T.NUMBERS for k in kinds):
-                # every arm must fit, also one that never runs (the interpreter looks only at the arm it takes)
-                self.error(f"the arms of a select expression have different types ({' and '.join(sorted(kinds))})", e)
-                return UNKNOWN
-            if len(ts) == 1 and next(iter(ts)).known:
-                return next(iter(ts))
-            if ts and all(t.known and t.is_number and t.rank == 0 and not t.optional for t in ts):
-                kind = self.one_kind([arm.value for arm in e.arms], "arms of the select expression", e)
-                return Type(kind, 0) if kind is not None else UNKNOWN
-            return UNKNOWN
+            return self.select_type(e)
         if k is CollLit:
             for c in children(e):
                 self.expr(c, env)
@@ -660,6 +659,160 @@ class Checker:
             self.expr(c, env)
         return UNKNOWN
 
+    def select_type(self, e):
+        """The one type of the arms of a select expression (every arm must fit, also one that never runs): a number written out
+        takes the kind of the others, `null` or an optional arm makes it optional, and a record next to an interface value is
+        one. Records of several types wait for the place they are stored in (`settle_select`)."""
+        nodes = [arm.value for arm in e.arms]
+        known = [t for x in nodes if not isinstance(x, CollLit) and self.plain(t := self.type_of_node(x)) and t.kind in ("map", "set")]
+        for x in nodes:
+            if isinstance(x, CollLit) and not known:
+                self.settle_collection(x)
+            elif isinstance(x, CollLit):
+                problem = self.collection_problem(known[0], x, UNKNOWN)
+                if problem:
+                    self.error(f"an arm of the select expression: {problem}", e)
+                    return UNKNOWN
+                self.types[id(x)] = known[0]
+        self.bare_empty(nodes)
+        ts = [self.type_of_node(x) for x in nodes]
+        items = [self.record_items(x) if not t.known else None for x, t in zip(nodes, ts)]
+        if any(items) and all(i or t.known and t.rank > 0 and t.kind in ("record", "interface") for i, t in zip(items, ts)):
+            ranks = {(1 if isinstance(x, ArrayLit) else 2) if i else t.rank for x, i, t in zip(nodes, items, ts)}
+            if len(ranks) == 1:                              # [circle(1.0), square(2.0)] in an arm: waits for the place too
+                self.mixed[id(e)] = (e, [k for i, t in zip(items, ts) for k in i or [t.element()]], ranks.pop())
+                return UNKNOWN
+        full = [(x, t) for x, t in zip(nodes, ts) if t.kind != "null"]
+        if not full:
+            self.error("every arm of the select expression is null, so nothing says what it is", e)
+            return UNKNOWN
+        if not all(t.known and t.rank >= 0 for t in ts):
+            return UNKNOWN
+        ranks = {t.rank for _, t in full}
+        optional = len(full) < len(ts) or any(t.optional for t in ts)
+        if len(ranks) > 1:
+            self.error("the arms of a select expression must all be single values, or all arrays of the same number of dimensions", e)
+            return UNKNOWN
+        rank = ranks.pop()
+        if optional and (rank > 0 or any(t.kind in ("map", "set", "interface") for _, t in full)):
+            what = "an array" if rank else article_for(next(t.kind for _, t in full if t.kind in ("map", "set", "interface")))
+            self.error(f"{what} cannot be null, so no arm of this select expression can be", e)
+            return UNKNOWN
+        if len({(t.kind, t.name, t.args) for _, t in full}) == 1:
+            t = full[0][1]
+            return Type(t.kind, rank, optional, t.name, t.args)
+        if all(t.is_number for _, t in full):
+            kind = self.one_kind([n for x, _ in full for n in self.number_leaves(x)], "arms of the select expression", e)
+            return Type(kind, rank, optional) if kind is not None else UNKNOWN
+        kinds = {t.kind for _, t in full}
+        if kinds <= {"record", "interface"}:
+            names = {t.name for _, t in full if t.kind == "interface"}
+            if len(names) == 1:
+                target = Type("interface", rank, False, names.pop())
+                problem = next((p for _, t in full if (p := self.conform_problem(target, t))), None)
+                if problem is None:
+                    return target
+                self.error(problem, e)
+                return UNKNOWN
+            if not names:
+                self.mixed[id(e)] = (e, [t.element() for t in ts], rank)
+                return UNKNOWN
+        shown = sorted({t.name or t.kind for _, t in full})
+        self.error(f"the arms of a select expression have different types ({' and '.join(shown)})", e)
+        return UNKNOWN
+
+    def settle_select(self, node, target):
+        """A select expression whose arms are records of several types, stored where an interface is declared."""
+        if id(node) in self.mixed and target.known and target.kind == "interface":
+            _, ts, rank = self.mixed.pop(id(node))
+            problem = next((p for t in ts if (p := self.conform_problem(target.element(), t)
+                                              or t.kind == "interface" and t.name != target.name and f"cannot assign {t.name} to {target.name}")), None)
+            if problem:
+                self.error(problem, node)
+            else:
+                self.types[id(node)] = target.with_rank(rank)
+
+    def record_items(self, x):
+        """The types of the items of an array literal of records or interface values, else None."""
+        items = x.items if isinstance(x, ArrayLit) else [i for row in x.rows for i in row] if isinstance(x, MatrixLit) else ()
+        ts = [self.type_of_node(i) for i in items]
+        return ts if ts and all(t.known and t.rank == 0 and not t.optional and t.kind in ("record", "interface") for t in ts) else None
+
+    @staticmethod
+    def number_leaves(x):
+        """The numbers an array literal is written with, or `x` itself."""
+        if isinstance(x, ArrayLit) and x.items:
+            return list(leaves(x.items))
+        if isinstance(x, MatrixLit):
+            return [n for row in x.rows for n in row]
+        return [x]
+
+    def settle_collection(self, e):
+        """A map or set literal that stands alone (printed, walked by a loop, given to size(), has(), text() ...): the type it has
+        from what is written in it, every key and value of one kind, as in an array literal."""
+        if self.type_of_node(e).known:
+            return
+        t = self.literal_type(e)
+        if t.known:
+            self.types[id(e)] = t
+
+    def literal_type(self, e):
+        noun, whole = ("key", "map") if e.kind == "map" else ("member", "set")
+        if not e.keys:
+            self.error("nothing here says what '{}' holds; store it in a declared map or set first, such as 'set[int] :: s'")
+            return UNKNOWN
+        ks = [self.type_of_node(k) for k in e.keys]
+        if not all(t.known and t.rank == 0 for t in ks):
+            return UNKNOWN
+        bad = next((t.kind for t in ks if t.kind != "string" and t.kind not in T.INTEGERS), None)
+        if bad is not None:
+            if bad in T.SCALAR_KINDS:
+                self.error(f"a {noun} must be a single integer or string, not {article_for(bad)}", e)
+            return UNKNOWN
+        if len({t.kind == "string" for t in ks}) == 2:
+            self.error(f"the {noun}s of a {whole} literal must be all whole numbers or all text", e)
+            return UNKNOWN
+        key = "string" if ks[0].kind == "string" else "int"
+        if e.kind == "set":
+            return Type("set", 0, False, "", (key,))
+        inner = [self.literal_type(x) if isinstance(x, CollLit) and x.kind == "set" else self.type_of_node(x) for x in e.values]
+        if any(isinstance(x, CollLit) and x.kind == "map" or t.kind == "map" for x, t in zip(e.values, inner)):
+            self.error("a map cannot hold maps", e)
+            return UNKNOWN
+        if any(t.kind == "null" for t in inner):
+            self.error("a map cannot hold null", e)
+            return UNKNOWN
+        if not all(t.known and t.rank >= 0 for t in inner):
+            return UNKNOWN
+        wrong = next((t for t in inner if t.kind in ("record", "interface", "file")), None)
+        if wrong is not None:
+            self.error(f"a map holds numbers, text, logicals, sets and arrays, not {article_for(wrong.name or wrong.kind)}", e)
+            return UNKNOWN
+        if len({t.rank for t in inner}) > 1 or len({t.kind == "set" for t in inner}) > 1:
+            self.error("the values of a map literal must all be single values, or all sets, or all arrays of the same number of dimensions", e)
+            return UNKNOWN
+        rank = inner[0].rank
+        if inner[0].kind == "set":
+            if len({t.args for t in inner}) > 1:
+                self.error("the sets of a map literal must all hold whole numbers or all hold text", e)
+                return UNKNOWN
+            for x, t in zip(e.values, inner):
+                self.types[id(x)] = t
+            return Type("map", 0, False, "", (key, f"set[{inner[0].args[0]}]"))
+        kinds = {t.kind for t in inner}
+        if len(kinds) == 1:
+            kind = kinds.pop()
+        elif kinds <= set(T.INTEGERS):
+            kind = "int"
+        elif all(t.is_number for t in inner):
+            kind = self.one_kind([n for x in e.values for n in self.number_leaves(x)], "values of the map literal", None)
+            if kind is None:
+                return UNKNOWN
+        else:
+            self.error(f"the values of a map literal have different types ({' and '.join(sorted(kinds))})", e)
+            return UNKNOWN
+        return Type("map", 0, False, "", (key, f"{kind}[{',' * (rank - 1)}]" if rank else kind))
+
     def broadcast(self, a, b):
         if a.rank < 0 or b.rank < 0:
             return -1
@@ -668,12 +821,36 @@ class Checker:
     def binary(self, e, env):
         lt, rt = self.expr(e.left, env), self.expr(e.right, env)
         op = e.op
+        if op == "??" and type(e.left) is Null:
+            self.error("the left side of '??' is null, so the answer is always the right side: write that alone")
+            return rt
+        if op == "??" and type(e.right) is Null:
+            self.error("a fallback of null changes nothing: write the left side of '??' alone")
+            return lt
         if op == "??":
             if empty_literal(e.right) and isinstance(e.left, Apply) and e.left.name == "get" and e.left.args:
                 mt = self.type_of_node(e.left.args[0])       # get(m, k) ?? []
                 if mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ARRAY_VALUES:
                     self.settle_empty(e.right, ARRAY_VALUES[mt.args[1]])
                     rt = self.type_of_node(e.right)
+            left = lt
+            if isinstance(e.left, Apply) and e.left.name == "get" and "get" not in self.scope.funcs and e.left.args:
+                mt = self.type_of_node(e.left.args[0])
+                if mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in SET_VALUES:
+                    left = Type("set", 0, False, "", (mt.args[1][4:-1],))
+            if left.known and rt.known and left.rank == rt.rank == 0 and "null" not in (left.kind, rt.kind) and "interface" not in (left.kind, rt.kind) \
+                    and (left.kind, left.name) != (rt.kind, rt.name) and not (left.is_number and rt.is_number):
+                self.error(f"the two sides of '??' must have the same type: the left side is {article_for(left.name or left.kind)}, "
+                           f"the right side {article_for(rt.name or rt.kind)}")
+                return UNKNOWN
+            if lt.known and rt.known and lt.rank == rt.rank == 0 and lt.kind in T.INTEGERS and rt.kind in ("real", "real32", "complex"):
+                self.error(f"the fallback of ??: cannot assign {rt.kind} to {lt.kind}")
+                return UNKNOWN
+            if left.kind == "set" and (isinstance(e.right, CollLit) or rt.kind == "set"):
+                problem = self.collection_problem(left, e.right, rt)
+                if problem:
+                    self.error(f"the fallback of ??: {problem}")
+                    return UNKNOWN
             if lt.known and rt.known and "null" not in (lt.kind, rt.kind) and min(lt.rank, rt.rank) == 0 < max(lt.rank, rt.rank):
                 one, many = "a single value", "an array"     # the answer would be one or the other, known only when it runs
                 self.error(f"the two sides of '??' must both be single values or both be arrays: the left side is "
@@ -692,12 +869,17 @@ class Checker:
         if op not in ("==", "/=") and (type(e.left) is Null or type(e.right) is Null):     # v + null can only stop
             self.error(f"operator '{op}' cannot be used with null; check with present() or use ??")
             return UNKNOWN
+        if isinstance(e.left, CollLit) and isinstance(e.right, CollLit):
+            self.settle_collection(e.left)                   # {1, 2} == {2, 1}
+            lt = self.type_of_node(e.left)
         for node, other in ((e.left, rt), (e.right, lt)):    # m == {"a": []}
             if isinstance(node, CollLit) and other.kind == "map" and len(other.args) == 2 and other.args[1] in ARRAY_VALUES:
                 for x in node.values or ():
                     self.settle_empty(x, ARRAY_VALUES[other.args[1]])
         if op in ("==", "/=") and ("map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind)):     # two collections (or a literal) compared
             self.collection_binary(e, lt, rt)
+            if isinstance(e.left, CollLit) and isinstance(e.right, CollLit) and lt.known:
+                self.types[id(e.right)] = lt                 # (the right one is read as the type of the left)
             return LOGICAL
         if "map" in (lt.kind, rt.kind) or "set" in (lt.kind, rt.kind):
             self.collection_binary(e, lt, rt)
@@ -784,6 +966,8 @@ class Checker:
     def alone(self, x):
         """`x` is printed, given to a built-in or walked by a loop: no place says what kind a `[]` in it is."""
         self.bare_empty(x.values or () if isinstance(x, CollLit) else [x])
+        if isinstance(x, CollLit):
+            self.settle_collection(x)
         if isinstance(x, ArrayLit) and not empty_literal(x):
             self.bare_empty(x.items)                         # [[], null]
 
@@ -877,6 +1061,8 @@ class Checker:
         if e.chain:
             self.expr(e.chain, env)
             mt = env.get(e.name)
+            if mt is not None and e.bracket:
+                self.second_subscript(e, e.name, mt, arg_nodes)
             if mt is not None and mt.kind == "map" and len(mt.args) == 2 and mt.args[1] in ARRAY_VALUES and e.bracket \
                     and len(args) == 1 and len(e.chain) == ARRAY_VALUES[mt.args[1]].rank:      # m["a"][i] or m["a"][lo:hi]: of an array in a map
                 return self.index_type(ARRAY_VALUES[mt.args[1]], e.chain)
@@ -907,6 +1093,8 @@ class Checker:
                     if v in ARRAY_VALUES:
                         return ARRAY_VALUES[v]
                 return UNKNOWN
+            if t.known and t.rank == 0 and e.bracket and t.kind != "string":
+                return Type(t.kind, 0, False, t.name)        # (the program stops when it gets there)
             if t.rank > 0 and e.bracket:
                 for a in arg_nodes:
                     for x in ((a.step, a.lo, a.hi) if isinstance(a, Slice) else (a,)):      # (a section's step, then its ends)
@@ -957,7 +1145,7 @@ class Checker:
             self.bare_empty(arg_nodes[:together])            # max(a, []): the kind of the other
             for a in arg_nodes[together:]:
                 self.alone(a)
-            args = [self.type_of_node(a) if empty_literal(a) else t for a, t in zip(arg_nodes, args)]
+            args = [self.type_of_node(a) if empty_literal(a) or isinstance(a, CollLit) else t for a, t in zip(arg_nodes, args)]
         self.check_builtin(name, arg_nodes, args, e)
         if name in VALUE_DEPENDENT:
             self.value_dependent.append((e.line, f"{name}() gives an int or an int32 depending on its value"))
@@ -966,12 +1154,34 @@ class Checker:
                 and args[0].known and args[0].is_array:
             return Type(args[0].kind, len(arg_nodes[1].items), False, args[0].name)     # the shape is written out: its length is the rank
         rule = BUILTIN_RULES.get(name)
+        if name in self.BACK_AT and len(args) > self.DIM_AT[name] and literal_value(arg_nodes[self.DIM_AT[name]]) == 0 \
+                and args[0].known and args[0].rank > 1:
+            return Type("int", 1)                            # (a dimension of 0 is the whole array: its subscripts)
         if rule is not None and all(a.known for a in args):
             try:
                 return rule(args)
             except (IndexError, AttributeError):
                 return UNKNOWN
         return UNKNOWN
+
+    def second_subscript(self, e, name, t, arg_nodes):
+        """`x[...][...]` of anything but an array kept in a map: the interpreter's words."""
+        if not t.known or t.optional or t.kind in ("proc", "set"):
+            return
+        if t.kind != "map":
+            return self.error(f"'{name}' is not a map, so it takes one subscript list: write {name}[i, j] for a matrix", e)
+        if len(t.args) != 2 or len(arg_nodes) != 1 or isinstance(arg_nodes[0], Slice):
+            return
+        val = t.args[1]
+        if val in SET_VALUES:
+            self.error(f"an entry of '{name}' is a set, so test a member with has(m[key], x)", e)
+        elif val in TAKES_SCALAR:
+            self.error(f"an entry of '{name}' is one {val}, not an array, so it takes no second subscript", e)
+        elif val in ARRAY_VALUES and len(e.chain) != ARRAY_VALUES[val].rank:
+            from .interp import describe_array_type
+            rank = ARRAY_VALUES[val].rank
+            self.error(f"this entry of '{name}' is {describe_array_type(val)}, so it takes {rank} subscript{'s' if rank != 1 else ''}, "
+                       f"got {len(e.chain)}", e)
 
     NEEDS_STRING = ("upper", "lower", "trim", "len", "split", "fields", "repeat", "to_integer", "to_real", "to_logical")
 
@@ -1221,9 +1431,43 @@ class Checker:
             problem = self.argument_problem(name, arg_nodes, args)
         if problem is None:
             problem = self.complex_problem(name, args) or self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
-                or self.collection_builtin(name, args, arg_nodes)
+                or self.collection_builtin(name, args, arg_nodes) or self.dimension_problem(name, arg_nodes, args) \
+                or self.array_text_problem(name, args)
         if problem:
             self.error(problem, e, len(name))
+
+    DIMS = {**dict.fromkeys(("size", "sum", "product", "maxval", "minval", "any", "all", "count", "ubound", "lbound", "maxloc", "minloc",
+                             "spread"), 1), "findloc": 2, "cshift": 2}
+
+    def dimension_problem(self, name, arg_nodes, args):
+        """A `dim` that is not a whole number, or one written out that the array does not have; two arrays of cmplx() of
+        different ranks; a value no element of findloc's array can be."""
+        at = self.DIMS.get(name)
+        if at is not None and len(args) > at and args[0].known and args[0].rank >= (0 if name == "spread" else 1) and args[at].known:
+            top = args[0].rank + (name == "spread")
+            v, t = literal_value(arg_nodes[at]), args[at]
+            low = 0 if name in self.BACK_AT else 1
+            if t.rank > 0 or t.kind not in T.INTEGERS or isinstance(v, int) and not isinstance(v, bool) and not low <= v <= top:
+                return f"{name}(): dimension must be 1..{top}"
+        if name == "cmplx" and len(args) == 2 and all(a.known and a.rank > 0 for a in args) and args[0].rank != args[1].rank:
+            return f"cmplx(): both arrays must have the same number of dimensions, got {args[0].rank} and {args[1].rank}"
+        if name == "findloc" and len(args) >= 2 and args[0].known and args[0].rank > 0 and args[1].known and args[1].rank == 0:
+            sort = lambda t: "number" if t.is_number else t.kind
+            if sort(args[0]) != sort(args[1]) and {sort(args[0]), sort(args[1])} <= {"number", "string", "logical", "null"}:
+                return "findloc(): an array never holds null" if args[1].kind == "null" else \
+                    f"findloc(): cannot look for a {args[1].kind} in an array of {args[0].kind}s"
+        return None
+
+    ONE_TEXT = ("upper", "lower", "trim", "len", "split", "fields", "repeat", "to_integer", "to_real", "to_logical", "index", "contains",
+                "starts_with", "ends_with", "replace", "adjustl", "adjustr")
+
+    def array_text_problem(self, name, args):
+        """An array given to a function of one text."""
+        if name in self.ONE_TEXT and args and args[0].known and args[0].rank > 0:
+            return f"{name}(): needs a string, got array"
+        if name == "iachar" and args and args[0].known and args[0].rank > 0:
+            return "iachar(): needs a one-character string, got an array"
+        return None
 
     BIT_ARGS = {"iand": 2, "ior": 2, "ieor": 2, "bitnot": 1, "ishft": 2, "ibset": 2, "ibclr": 2, "ibits": 3,
                 "popcnt": None, "leadz": None, "trailz": None, "bit_size": None}      # (None: Python counts them)
@@ -1357,6 +1601,8 @@ class Checker:
     def scalar_problem(self, name, args):
         """What is wrong with single values given to a built-in that wants others (all of them plain int, real, logical or
         string: an array might be empty, and then the interpreter never looks at its elements)."""
+        if name == "merge" and len(args) == 3 and all(t.known and t.kind in ("record", "interface") for t in args[:2]) and args[0].name != args[1].name:
+            return f"merge(): both values must have the same type, got {args[0].name} and {args[1].name}"
         if not args or not all(a.known and a.rank == 0 and not a.optional and a.kind in ("int", "real", "logical", "string")
                                for a in args):
             return None
@@ -1500,6 +1746,8 @@ class Checker:
             name = f"{e.base.name}.{e.field}"
             self.error(f"'{name}' is a set, which has no entries to index; test a member with has({name}, x)", e)
             return UNKNOWN
+        if e.args is not None and e.bracket and e.chain and self.plain_place(e.base):
+            self.second_subscript(e, f"{self.write_name(e.base)}.{e.field}", ft, arg_nodes)
         if e.args is not None and e.bracket:
             if ft.kind == "map" and ft.rank == 0 and len(ft.args) == 2 and len(arg_nodes) == 1 and not isinstance(arg_nodes[0], Slice):
                 self.map_fields[id(e)] = ft
@@ -1513,6 +1761,9 @@ class Checker:
                     return self.index_type(ARRAY_VALUES[v], e.chain) if v in ARRAY_VALUES and len(e.chain) == ARRAY_VALUES[v].rank else UNKNOWN
                 return Type("set", 0, False, "", (v[4:-1],)) if v.startswith("set[") else ARRAY_VALUES[v]
             if e.chain:
+                return UNKNOWN
+            if ft.known and ft.rank == 0 and ft.kind not in ("map", "set", "string") and self.plain_place(e.base):
+                self.error(f"field '{self.write_name(e.base)}.{e.field}' is not an array", e)
                 return UNKNOWN
             if ft.kind == "map" and len(ft.args) == 2 and len(arg_nodes) == 1 and ft.args[1] in TAKES_SCALAR:
                 return Type(ft.args[1])                         # a value of a map that is a field
@@ -1604,13 +1855,17 @@ class Checker:
 
     def check_operands(self, e, lt, rt):
         op = e.op
-        if op != "??" and self.plain(lt) and self.plain(rt) and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"record", "interface"} \
+        if op != "??" and lt.rank == rt.rank == 0 and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"record", "interface"} \
                 and {lt.kind, rt.kind} & {"record", "interface"}:
             self.error(f"records cannot be used with '{op}'; use their fields")
             return
         if op in ("and", "or"):
             self.need_logical(lt)
             self.need_logical(rt)
+            return
+        if op in ("==", "/=", "<", "<=", ">", ">=") and lt.known and rt.known and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"record", "interface"} \
+                and {lt.kind, rt.kind} & {"record", "interface"}:
+            self.error(f"records cannot be used with '{op}'; use their fields")      # (arrays of them too)
             return
         if op in ("==", "/=", "<", "<=", ">", ">="):
             def category(t):
@@ -1752,6 +2007,9 @@ class Checker:
                     rdef = self.record_def(t.name)
                     return rdef.name if rdef is not None else None
                 return t.kind if t.kind in T.SCALAR_KINDS else None
+            if target.kind == "record" and value.kind == "interface" and self.record_def(target.name) is not None:
+                name = self.record_def(target.name).name
+                return f"cannot assign a {value.name} to {name}: it may be another record; test it first (if x is {name} as y then)"
             if target.kind == "interface" or value.kind == "interface":
                 return f"cannot assign {value.kind} to {target.name}" if value.kind in T.SCALAR_KINDS else None
             a, b = shown(target), shown(value)
@@ -1759,6 +2017,8 @@ class Checker:
                                           and self.record_def(target.name) is self.record_def(value.name)):
                 return None
             return f"cannot assign {b} to {a}"
+        if target.known and value.known and target.kind == "record" and value.kind == "interface" and target.rank == value.rank > 0:
+            return f"cannot assign an array of {value.name} to an array of {target.name}: an element may be another record"
         if not (target.known and value.known) or target.kind not in simple or value.kind not in simple:
             return None
         if target.rank == 0 and value.rank > 0:
@@ -1858,7 +2118,7 @@ class Checker:
         elif name not in owner.functions:
             self.error(f"'{name}' is not part of {bt.name} (it lists: {', '.join(owner.functions)}){hint}", node)
 
-    def check_each(self, s):
+    def check_each(self, s, env):
         """`do key, value in m`: a map takes two variables, a set or an array one."""
         t = self.types.get(id(s.source))
         if t is None or not t.known:
@@ -1875,6 +2135,45 @@ class Checker:
             return
         if len(s.vars) != want:
             self.error(f"{what} loop takes {'two variables' if want == 2 else 'one variable'}, like '{shape}'{hint}", s)
+        else:
+            self.check_loop_variables(s, t, env)
+
+    def check_loop_variables(self, s, t, env):
+        """What each loop variable is given must fit it, as in an assignment. (`do x in [1, 2]` with an int8 x: every number
+        written out has to fit.)"""
+        whole = "array" if t.rank > 0 else t.kind
+        if t.rank > 0:
+            parts = [("member", t.element(), s.source)]
+        elif len(t.args) != (2 if t.kind == "map" else 1):
+            return
+        else:
+            keys, values = (s.source.keys, s.source.values) if isinstance(s.source, CollLit) else (None, None)
+            parts = [("member" if t.kind == "set" else "key", Type(t.args[0]), keys)]
+            if t.kind == "map":
+                v = t.args[1]
+                parts.append(("value", Type("set", 0, False, "", (v[4:-1],)) if v in SET_VALUES else ARRAY_VALUES.get(v, Type(v)), values))
+        for name, (part, et, nodes) in zip(s.vars, parts):
+            vt = env.get(name, UNKNOWN)
+            if not vt.known or not et.known:
+                continue
+            what = f"loop variable '{name}' takes the {part} of the {whole}, but"
+            if vt.rank != et.rank and vt.rank > 0:
+                problem = f"it is an array: declare it as a single value, such as {et} :: {name}" if et.rank == 0 else \
+                    f"it has {vt.rank} dimension{'s' if vt.rank != 1 else ''} and the value has {et.rank}"
+            else:
+                problem = self.assign_problem(vt, et) or self.conform_problem(vt, et)
+                if not problem and self.narrowing_problem(vt, et, None):
+                    lits = nodes if isinstance(nodes, list) else [nodes] if isinstance(nodes, (ArrayLit, MatrixLit)) else None
+                    lits = [x for n in lits for x in leaves(n.items if isinstance(n, ArrayLit) else [x for row in n.rows for x in row]
+                                                            if isinstance(n, MatrixLit) else [n])] if lits is not None else None
+                    def fits(x):                             # a number written out, or a value of a kind that is no wider
+                        v, xt = self.literal_number(x), self.type_of_node(x)
+                        return literal_fits(v, vt.kind) if v is not None else \
+                            xt.known and xt.is_number and not self.narrowing_problem(vt.element(), xt.element(), None)
+                    if lits is None or not all(fits(x) for x in lits):
+                        problem = f"cannot assign {et.kind} to {vt.kind}; declare it as {et} :: {name}"
+            if problem:
+                return self.error(f"{what} {problem}", s)
 
     def check_alias(self, s, env):
         """`call two(@x, x[1])`: a whole variable passed as out or inout, and the same variable again in the call (as itself,
@@ -1910,7 +2209,17 @@ class Checker:
         if isinstance(s, Print):
             for a in s.args:
                 self.alone(a)
-        elif isinstance(s, DoEach):
+        for node, target in ((s.value, lambda: self.type_of_node(s.target)),) if isinstance(s, Assign) else \
+                ((s.init, lambda: env.get(s.name, UNKNOWN)),) if isinstance(s, Decl) else \
+                ((s.value, lambda: parse(self.func.ret, self.scope)),) if isinstance(s, Return) and self.func is not None \
+                and isinstance(self.func.ret, str) else ():
+            if id(node) in self.mixed:
+                self.settle_select(node, target())
+        for e, ts, _ in self.mixed.values():
+            shown = sorted({t.name for t in ts})
+            self.error(f"the arms of a select expression have different types ({' and '.join(shown)})", e)
+        self.mixed.clear()
+        if isinstance(s, DoEach):
             if isinstance(s.source, CollLit) and len(s.vars) == 2 and s.source.kind == "map":     # do k, v in {"a": []}
                 for x in s.source.values:
                     self.settle_empty(x, env.get(s.vars[1], UNKNOWN))
@@ -1968,15 +2277,6 @@ class Checker:
             v = s.value if isinstance(s, Assign) else s.init
             if isinstance(v, Var) and v.name in self.procs:
                 self.error(f"'{v.name}' is a procedure parameter; call it, or pass it on as an argument", s)
-        if isinstance(s, DoEach) and len(s.vars) == 2:
-            t = self.types.get(id(s.source))
-            if t is not None and self.plain(t) and t.kind == "map" and len(t.args) == 2:
-                for v, part, kind in zip(s.vars, ("key", "value"), t.args):
-                    if kind in ("int", "string", "real", "logical") and v in env:
-                        problem = self.assign_problem(env[v], Type(kind))
-                        if problem:
-                            self.error(f"loop variable '{v}' takes the {part} of the map, but {problem}", s)
-                            break
         if isinstance(s, MultiAssign) and isinstance(s.value, Apply) and s.value.name in self.scope.funcs \
                 and s.value.name not in env:             # each result is stored as a single assignment would store it
             f = self.scope.funcs[s.value.name]
@@ -2014,7 +2314,7 @@ class Checker:
             if t.known and not t.optional and (t.rank == 0 or t.kind != "logical"):
                 self.error("'where' needs an array of logicals, such as a > 0", s)
         if isinstance(s, DoEach):
-            self.check_each(s)
+            self.check_each(s, env)
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.name not in env \
                 and s.name not in self.scope.funcs:
             self.check_collection_call(s, env)

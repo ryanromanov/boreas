@@ -513,7 +513,7 @@ def _size(a, dim=None):
     _need_array("size", a)
     if dim is None:
         return len(a.data)
-    if not isinstance(dim, int) or not 1 <= dim <= a.rank:
+    if isinstance(dim, bool) or not isinstance(dim, int) or not 1 <= dim <= a.rank:
         raise LangError(f"size(): dimension must be 1..{a.rank}")
     return a.shape[dim - 1]
 
@@ -647,7 +647,7 @@ def _merge(a, b, mask):
     """`a` where `mask` is true, else `b` (an array or a single value for each; the arrays share a shape)."""
     if not isinstance(mask, bool):
         raise LangError(f"merge(): the mask must be logical, got {type_of(mask)}")
-    if type_of(a) != type_of(b):
+    if type_of(a) != type_of(b) and not (isinstance(a, Record) and isinstance(b, Record)):   # (two interface values: the checker compared them)
         raise LangError(f"merge(): both values must have the same type, got {type_of(a)} and {type_of(b)}")
     return a if mask else b
 
@@ -2337,10 +2337,20 @@ class Interp:
         if len(set(keys)) != len(keys):
             dup = next(k for i, k in enumerate(keys) if k in keys[:i])
             raise LangError(f"line {e.line}: {show_value(dup)} appears twice in this literal")
+        t = self.static_type(e)                               # known for one that stands alone: println({"a": 1, "b": 2.5})
+        t = t if t is not None and t.kind in ("map", "set") and t.args else None
         if e.kind == "set":
-            return SetValue(None, dict.fromkeys(keys), True)
+            return SetValue(t.args[0] if t is not None else None, dict.fromkeys(keys), True)
         values = [self.eval(x, env) for x in e.values]
-        return MapValue(None, None, dict(zip(keys, values)), True)
+        if t is not None:
+            for x in values:
+                if x is NULL:
+                    raise LangError(f"line {e.line}: cannot assign null to {t.args[1]} (declare it '{t.args[1]}?' to allow null)")
+            kind = t.args[1].partition("[")[0]
+            if kind in NUMERIC:
+                values = [Array(x.shape, [self.as_kind(kind, y, True) for y in x.data]) if isinstance(x, Array) else
+                          self.as_kind(kind, x, True) for x in values]
+        return MapValue(t.args[0] if t is not None else None, None, dict(zip(keys, values)), True)
 
     def array_literal(self, e, env, null_ok=False):
         """`[a, b, c]`. An array never holds null, so an item with no value (an optional one, or `null`) stops here, except
@@ -3017,8 +3027,10 @@ class Interp:
         n = self.select_index(e.subject, [a.values for a in e.arms], env, e.line)
         v = self.eval(e.arms[n].value, env)
         t = self.static_type(e)
-        if t is not None and t.rank == 0 and t.kind in NUMERIC and type_of(v) in NUMERIC:   # the kind of what is written
-            return self.as_kind(t.kind, v, _is_literal(e.arms[n].value))
+        if t is not None and t.kind in NUMERIC and isinstance(v, Array):
+            return Array(v.shape, [self.as_kind(t.kind, x, True) for x in v.data])
+        if t is not None:                                      # the kind of what is written
+            return self.as_kind(t.kind, v, _is_literal(e.arms[n].value)) if t.kind in NUMERIC else v
         t, kinds = type_of(v), arm_types(e.arms)      # kinds: arms whose type is known without evaluating
         if kinds - {t}:
             if kinds <= {"int", "real"} and t in ("int", "real"):
@@ -3202,6 +3214,9 @@ class Interp:
             if any(_is_real32(a) for a in args):      # ... and a real literal next to a real32 is a real32
                 args = [SINGLE_LITERALS.get(a) or single_literal(a) if type(a) is float and _is_literal(n) else a
                         for a, n in zip(args, e.args)]
+            at = {"maxloc": 1, "minloc": 1, "findloc": 2}.get(e.name, 9)
+            if len(args) > at and args[at] == 0 and type(e.args[at]) is not Num and isinstance(args[0], Array) and args[0].rank > 2:
+                raise LangError(f"line {e.line}: {e.name}(): dimension must be 1..{args[0].rank}")    # (0, the whole array, gives another shape: written out only)
             result = self.call_builtin(e.name, args, e.line)
             if e.name in ("sum", "product", "dot_product", "matmul"):
                 result = self.real_if_real(e, result)
@@ -3415,15 +3430,16 @@ class Interp:
         """`do key, value in m` / `do x in s` / `do x in a`. The loop walks a snapshot, so the body may add to or
         remove from the collection (or change the array) without disturbing the loop."""
         c = self.eval(s.source, env)
+        held = lambda x: x.copy() if isinstance(x, (Array, SetValue, Record)) else x      # (a change inside one is not seen either)
         if isinstance(c, MapValue):
             want, shape = 2, "do key, value in m"
-            rows = list(c.data.items())
+            rows = [(k, held(x)) for k, x in c.data.items()]
         elif isinstance(c, SetValue):
             want, shape = 1, "do x in s"
             rows = [(k,) for k in c.data]
         elif isinstance(c, Array):
             want, shape = 1, "do x in a"
-            rows = [(x,) for x in c.data]            # the elements in column-major order, as a snapshot
+            rows = [(held(x),) for x in c.data]      # the elements in column-major order, as a snapshot
         else:
             raise LangError(f"line {s.line}: 'do ... in' loops over a map, a set or an array, got {type_of(c)}")
         what = {MapValue: "map", SetValue: "set", Array: "array"}[type(c)]
@@ -3464,6 +3480,7 @@ class Interp:
         if outer is not None and outer.shape != mask.shape:
             raise LangError(f"line {s.line}: this 'where' has a mask of shape {list(mask.shape)}, "
                             f"but the 'where' around it has shape {list(outer.shape)}")
+        mask = Array(mask.shape, list(mask.data))         # (a variable's own array: the block may change it)
         inside = outer.data if outer is not None else [True] * len(mask.data)
         for body, want in ((s.body, True), (s.orelse, False)):
             chosen = Array(mask.shape, [o and m == want for m, o in zip(mask.data, inside)])

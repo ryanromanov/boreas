@@ -170,7 +170,7 @@ class ComplexArrayTests(unittest.TestCase):
             print(dbl(sum(z0))); print(matmul(z2, z0) + 1); print(product(m))|p = sum(al)|p = sum(z0)|v[1] = sum(z0)|call opt(sum(z0))
             call opt(sum(v[2:n]))|deallocate al; allocate al[n]; print(sum(al))|deallocate al; allocate al[2]; print(sum(al))
             deallocate al; print(sum(al))|r[1] = real(sum(v[2:n]))|if (sum(z0) == 0) then; print("zero"); end if|b.z = sum(z0)
-            mp["c"] = z0; print(sum(mp["c"]))|ms["c"] = sum(z0)|print(sum(m, 3))""")
+            mp["c"] = z0; print(sum(mp["c"]))|ms["c"] = sum(z0)""")
 
     def test_dot_product_and_matmul_with_another_kind(self):
         self.alike(r"""

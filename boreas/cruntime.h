@@ -2318,6 +2318,21 @@ static void rt_sbw_complex(rt_sb *b, rt_cx z, int line) {
     rt_sb_puts(b, o, line);
 }
 static void rt_sbw_string(rt_sb *b, rt_str s, int line) { rt_sb_add(b, rt_cs(s), (size_t)s.n, line); }
+/* text() of a record, a map or a set: what println writes, written to memory instead */
+typedef struct { FILE *before, *here; char *p; size_t n; } rt_capture;
+static void rt_capture_start(rt_capture *c, int line) {
+    c->before = rt_out;
+    c->here = open_memstream(&c->p, &c->n);
+    if (!c->here) rt_fail(line, "out of memory");
+    rt_out = c->here;
+}
+static rt_str rt_capture_end(rt_capture *c, int line) {
+    rt_out = c->before;
+    if (fclose(c->here) != 0) rt_fail(line, "out of memory");
+    rt_str r = rt_str_new(c->p, (int64_t)c->n, line);
+    free(c->p);
+    return r;
+}
 #define RT_DEFINE_TEXT(NAME, ARR, WRITE)                                                                           \
     static rt_str rt_text_##NAME##_arr(const ARR *a, int line) {                                                   \
         rt_sb b = {0};                                                                                             \

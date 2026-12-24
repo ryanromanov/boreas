@@ -2,7 +2,7 @@
 is run compiled and by the interpreter, and the two must agree."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, same_as_interpreter
+from test_compile import boreas, same_as_interpreter, rejected_alike
 
 LONG = "a piece of text that is a good deal longer than the others"
 DEFS = f"""module store
@@ -147,7 +147,13 @@ class TextMatrices(unittest.TestCase):
                  'al = get(m, "no") ?? m["y"] & println(al, m == m) & call mark(@m["y"]) & call remove(@m, "x") & println(m)',
                  'm = {"p": a, "q": b} & do k, each in m & println(k, each) & each = "changed" & end do & println(m)',
                  'r.m["k"] = a & r.m["k"][2, 3] = "end" & println(r, r.m["k"][2, 3])')
-        self.stops("so it takes 2 subscripts, got 1", 'm["x"] = a & println(m["x"][1])')
+        with tempfile.TemporaryDirectory() as d:                 # (reported before running)
+            path = os.path.join(d, "x.bor")
+            with open(path, "w") as f:
+                f.write(program('m["x"] = a & println(m["x"][1])'))
+            built = boreas("emit-c", path)
+            self.assertIn("so it takes 2 subscripts, got 1", built.stderr)
+            self.assertTrue(rejected_alike(self, path, built))
 
     def test_mistakes(self):
         self.stops("index 4 out of bounds 1..3 in dimension 2", "i = 4 & a[1, i] = \"x\"")
