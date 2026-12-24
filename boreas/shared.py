@@ -10,17 +10,17 @@ from .tree import walk
 
 class SharedUse:
     def __init__(self, checker):
-        self.checker, self.interp = checker, checker.interp
+        self.checker, self.linked = checker, checker.linked
         self.scanned = {}                  # id(f) -> ({id(slot): line of its first use}, [(node, functions or a parameter's name, arguments)])
         self.records = [r for u in (checker.unit, *checker.unit.modules.values()) for r in u.records.values()]
         self.fits = {}
 
     def scope(self, f):
-        return self.interp.scopes.get(id(f)) if f is not None else self.interp.program_scope
+        return self.linked.scopes.get(id(f)) if f is not None else self.linked.program_scope
 
     def functions_of(self, base, name, scope):
         """The functions `x.name()` can run: a record's own, or those of every record that fits the interface."""
-        from .interp import conformance
+        from .values import conformance
         t = self.checker.types.get(id(base))
         if t is None or not t.known:
             return []
@@ -101,8 +101,8 @@ class SharedUse:
     def problems(self):
         """(statement, message) for each call that hands over a module variable the procedure also uses."""
         program = self.checker.unit.program
-        starts = [(f, {}) for f in self.checker.all_functions() if f.body is not None and id(f) in self.interp.scopes]
-        if program is not None and self.interp.program_scope is not None:
+        starts = [(f, {}) for f in self.checker.all_functions() if f.body is not None and id(f) in self.linked.scopes]
+        if program is not None and self.linked.program_scope is not None:
             for call in self.scan(None, program.body)[1]:
                 yield from self.look(None, {}, call)
                 starts += list(self.targets(None, {}, call))
@@ -116,8 +116,8 @@ class SharedUse:
 
     def too_early(self):
         """(statement, message) for each starting value that runs a function using a module variable that has no value yet."""
-        waiting = {id(s.slot): s for s in self.interp.starters}
-        for s in self.interp.starters:
+        waiting = {id(s.slot): s for s in self.linked.starters}
+        for s in self.linked.starters:
             for f, _ in self.reached(s.func, {}):
                 for slot, line in self.scan(f, f.body)[0].items() if f.body is not None and f is not s.func else ():
                     if slot in waiting:

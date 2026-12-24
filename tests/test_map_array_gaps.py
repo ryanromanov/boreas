@@ -2,7 +2,7 @@
 loops. Each program is run compiled and by the interpreter, and the two must agree."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, same_as_interpreter, same_or_rejected
+from test_compile import boreas, same_as_saved, same_or_rejected
 
 VALUES = {"int": ["1", "2", "3", "4", "5", "6"],
           "string": ['"ab"', '"c"', '""', '"dd"', '"eee eee eee eee eee eee eee eee"', '"z"'],
@@ -439,19 +439,19 @@ class Rules(unittest.TestCase):
 
     def test_a_fallback_takes_the_kind_of_the_map(self):
         defs = "program t\n  map[string, int8[]] :: m\n  map[string, real32[]] :: r\n  int[2] :: big = 300\n"
-        out = same_as_interpreter(self, defs + '  println((get(r, "z") ?? [0.1, 2]) * real32(3.0), get(m, "z") ?? [1, 2])\nend program\n')
+        out = same_as_saved(self, defs + '  println((get(r, "z") ?? [0.1, 2]) * real32(3.0), get(m, "z") ?? [1, 2])\nend program\n')
         self.assertEqual(out.returncode, 0, out.stderr)
-        out = same_as_interpreter(self, defs + '  println(get(m, "z") ?? big)\nend program\n')
+        out = same_as_saved(self, defs + '  println(get(m, "z") ?? big)\nend program\n')
         self.assertIn("the fallback of ??: 300 does not fit in int8", out.stderr)
 
     def test_a_loop_that_changes_what_it_walks(self):
         for body in ('do s, a in m; m["b"][1] = 6; println(s, a); end do; println(m)',
                      'do s, a in {"x": v, "y": v}; v[1] = 6; println(a); end do', 'do s, a in b.m; b.m["a"][1] = 6; println(a); end do'):
             with self.subTest(body):                             # (it walks a copy)
-                same_as_interpreter(self, program(DEFS, body, "int"))
+                same_as_saved(self, program(DEFS, body, "int"))
 
     def test_a_call_inside_an_argument_keeps_what_is_written_back(self):
-        out = same_as_interpreter(self, """function idx(int :: n) -> int
+        out = same_as_saved(self, """function idx(int :: n) -> int
   return n
 end function
 subroutine two(inout int[] :: x, inout int[] :: y)
@@ -467,7 +467,7 @@ end program
         self.assertEqual(out.stdout, "[5, 6, 3, 4]\n")
 
     def test_get_with_a_fallback_inside_a_procedure(self):
-        same_as_interpreter(self, """subroutine s(map[string, int[]] :: m)
+        same_as_saved(self, """subroutine s(map[string, int[]] :: m)
   int[2] :: v = [1, 2]
   println(get(m, "a") ?? v)
 end subroutine
@@ -478,7 +478,7 @@ end program
 """)
 
     def test_subscripts_of_an_entry_are_worked_out_once(self):
-        out = same_as_interpreter(self, """record box
+        out = same_as_saved(self, """record box
   map[string, int[]] :: m
 end record
 function idx(int :: n) -> int
@@ -503,11 +503,11 @@ end program
                      'call vecel(@m["b"], @m["a"][m["b"][1] - 2])', 'call vecel(@m["b"][m["a"][1]:1], @m["a"][m["a"][2]])',
                      'call vecel(@b.m["a"], @m["a"][b.m["a"][2]])'):
             with self.subTest(body):
-                out = same_as_interpreter(self, program(DEFS, body + "; println(m, b)", "int"))
+                out = same_as_saved(self, program(DEFS, body + "; println(m, b)", "int"))
                 self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_two_entries_of_a_map_field_in_one_call(self):
-        out = same_as_interpreter(self, """record box
+        out = same_as_saved(self, """record box
   map[string, int[]] :: m
 end record
 subroutine one(inout int[] :: x, inout int :: y)

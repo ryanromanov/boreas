@@ -2,7 +2,7 @@
 line an error inside `where` or `else if` names. Each program is run compiled and by the interpreter, and the two must agree."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, rejected_alike, same_as_interpreter
+from test_compile import boreas, rejected_alike, same_as_saved
 
 # `; ` ends a line of a program, and `|` separates programs.
 DEFS = """module store
@@ -100,7 +100,7 @@ class ComplexArrayTests(unittest.TestCase):
         for row in rows.replace("\n", "|").split("|"):
             if row.strip():
                 with self.subTest(row.strip()):
-                    same_as_interpreter(self, program(row.strip()))
+                    same_as_saved(self, program(row.strip()))
 
     def test_pack_merge_and_moving_elements(self):
         self.alike(r"""
@@ -226,7 +226,7 @@ class ComplexArrayTests(unittest.TestCase):
                                  ("where k then; r = r / n; end where", 1, "line 73: division by zero"),
                                  ("if (n == 1) then; print(1); else if (1 / n > 0) then; print(2); end if", 1, "line 74: integer division by zero")):
             with self.subTest(row):
-                done = same_as_interpreter(self, program(row))
+                done = same_as_saved(self, program(row))
                 self.assertEqual(done.returncode, code, done.stderr)
                 self.assertIn(shown, done.stdout + done.stderr)
 

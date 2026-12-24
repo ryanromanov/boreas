@@ -18,7 +18,10 @@ class InterruptTests(unittest.TestCase):
                 f.write(LOOP)
             env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
             p = subprocess.Popen([sys.executable, "-m", "boreas", path], cwd=ROOT, env=env,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 # (a shell starts background commands with Control-C ignored, and the program would inherit that)
+                                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            self.addCleanup(p.kill)                               # the loop never ends by itself: do not leave it behind if this fails
             self.assertEqual(p.stdout.readline(), "ready\n")      # arrived while the program still runs
             # The program prints from a worker thread, so "ready" can arrive before the main thread has finished starting it
             # (and is waiting for it); a Control-C in that instant is not what this test is about. Give it a moment.

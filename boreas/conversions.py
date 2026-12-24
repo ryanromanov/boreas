@@ -9,11 +9,11 @@ from .tree import rewrite
 def add_conversions(unit, rounds=5):
     """Wrap each value the checker reports as a narrowing in its conversion (or in `need`), in place. A unit the interpreter cannot
     link, or the checker cannot follow, is left as it is (running it reports the problem)."""
-    from .interp import Interp
+    from .link import Linker
     from .typecheck import Checker
     for _ in range(rounds):
         try:
-            checker = Checker(unit, Interp(unit, lambda *a: None))
+            checker = Checker(unit, Linker(unit))
             checker.narrowings = {}
             checker.run()
         except Exception:

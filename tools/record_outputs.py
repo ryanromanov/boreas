@@ -3,12 +3,13 @@
     python3 tools/record_outputs.py                     # every test module that has saved outputs, or needs them
     python3 tools/record_outputs.py test_compile        # only these
 
-The interpreter is run for each program, and the compiled program is still compared with it: nothing is written when a test fails."""
+What the compiled programs print is saved as the right answer, so read the difference (`git diff tests/expected`) before committing:
+it says how many answers are new and lists every one that changed. Nothing is written when a test fails."""
 import glob, json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 EXPECTED = os.path.join(ROOT, "tests", "expected")
-HELPERS = r"\b(same_as_interpreter|same_or_rejected|same_or_missing|rejected_alike|expected)\("
+HELPERS = r"\b(same_as_saved|same_or_rejected|same_or_missing|rejected_alike|expected)\("
 
 
 def main():
@@ -32,12 +33,16 @@ def main():
     for module in modules:
         path = os.path.join(EXPECTED, module + ".json")
         entries = sorted(found.get(module, {}).items(), key=lambda x: (x[1]["test"], x[0]))
+        before = json.load(open(path)) if os.path.exists(path) else {}
+        changed = [e["test"] for k, e in entries if k in before and {**before[k], "test": ""} != {**e, "test": ""}]
         if entries:
             with open(path, "w") as f:
                 f.write("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(e)}" for k, e in entries) + "\n}\n")
         elif os.path.exists(path):
             os.remove(path)
-        print(f"{module}: {len(entries)} programs")
+        print(f"{module}: {len(entries)} programs, {len(found.get(module, {}).keys() - before.keys())} new, {len(changed)} changed")
+        for test in changed:
+            print("  CHANGED:", test)
 
 
 if __name__ == "__main__":

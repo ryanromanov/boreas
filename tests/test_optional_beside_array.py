@@ -3,7 +3,7 @@ and the two must agree."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 
 KINDS = {"int8": ("5", "2"), "int16": ("5", "2"), "int32": ("5", "2"), "int": ("5", "2"), "real32": ("0.1", "2.0"), "real": ("0.1", "2.0"),
          "complex": ("cmplx(1.0, 2.0)", "cmplx(0.0, 1.0)"), "logical": ("true", "false"), "string": ('"x"', '"y"')}
@@ -50,12 +50,12 @@ def program(kind, *lines):
 
 class OptionalBesideArray(unittest.TestCase):
     def out(self, kind, *lines):
-        r = same_as_interpreter(self, program(kind, *lines))
+        r = same_as_saved(self, program(kind, *lines))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
     def stops(self, message, *lines):
-        r = same_as_interpreter(self, program("int", *lines))
+        r = same_as_saved(self, program("int", *lines))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(message, r.stderr)
 

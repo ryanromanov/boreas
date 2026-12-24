@@ -1,6 +1,6 @@
 """Compiles the numeric part of Boreas to C (D76, D81).
 
-`compile_unit(unit, interp)` returns the text of one self-contained C file: the runtime (cruntime.h), then the program.
+`compile_unit(unit, linked)` returns the text of one self-contained C file: the runtime (cruntime.h), then the program.
 It reads the types and conversions the type checker worked out (typecheck.py) and never works them out again. A program
 that uses anything outside the subset is refused as a whole, with a message that names the construct and its line: no
 partial code is ever written. Every operation is emitted as three-address code (each part into a temporary, in source
@@ -20,7 +20,7 @@ from math import prod
 from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, CollLit, Comment, Cycle, Deallocate, Decl, Do, DoEach, DoWhile, MapType, SetType, Exit, FieldAccess, If, IsType,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
-from .interp import NEED_NULL, TEXT, conformance, text_null
+from .values import NEED_NULL, TEXT, conformance, text_null
 from .kinds import INT_BITS, INT_RANGE
 from .tree import declared_before, bodies, is_node, statements_in, walk
 from .typecheck import infer
@@ -150,7 +150,7 @@ def all_functions(c):
         by_name = {}
         for f in plain:
             by_name.setdefault(f.name, []).append(f)
-        names, work = set(), [c.unit.program.body, *[s.func.body for s in c.interp.starters], *[f.body for f in c.methods.values()]]
+        names, work = set(), [c.unit.program.body, *[s.func.body for s in c.linked.starters], *[f.body for f in c.methods.values()]]
         while work:
             for n in walk(work.pop()):
                 name = getattr(n, "name", None) if isinstance(n, (Apply, Call, Var)) else getattr(n, "field", None) if isinstance(n, FieldAccess) else None
@@ -158,7 +158,7 @@ def all_functions(c):
                     names.add(name)
                     work.extend(f.body for f in by_name.get(name, ()))
         c._reached = {id(f) for f in plain if f.name in names}
-    return [*[f for f in plain if id(f) in c._reached], *c.methods.values(), *(s.func for s in c.interp.starters)]
+    return [*[f for f in plain if id(f) in c._reached], *c.methods.values(), *(s.func for s in c.linked.starters)]
 
 
 OPT = "opt__"      # the name an optional value's type goes by in C: r_opt__int, r_opt__string, r_opt__address, ...
@@ -261,9 +261,9 @@ class V:
 
 
 class Compiler:
-    def __init__(self, unit, interp, release=False):
-        self.unit, self.interp, self.release = unit, interp, release
-        self.checker = infer(unit, interp)
+    def __init__(self, unit, linked, release=False):
+        self.unit, self.linked, self.release = unit, linked, release
+        self.checker = infer(unit, linked)
         self.types, self.conv = self.checker.types, self.checker.conv
         self.lines, self.depth, self.n, self.line = [], 1, 0, 0
         self.loops = []                 # innermost last: (label name or None, id)
@@ -285,7 +285,7 @@ class Compiler:
         self.members = {}               # interface name -> the records that fit it (a value of the interface holds one, tagged 1, 2, ...)
         self.scope = None               # what the procedure being written can see: its own and imported procedures, constants, variables
         self.globals = {}               # id(slot) -> (C name, Type, initial value, name): the module constants and variables in use
-        self.started = {id(s.func) for s in interp.starters}    # the functions that give module variables their starting values
+        self.started = {id(s.func) for s in linked.starters}    # the functions that give module variables their starting values
         self.bad_globals = set()        # names in scope that are constants or variables of a kind not handled
         self.typevars = set()           # the names a select type or `is` gives to its copy
         self.tvars = {}                 # id(Case or IsType) -> (C name, Type) of that copy (declared at the start of the function)
@@ -408,7 +408,7 @@ class Compiler:
 
     def set_scope(self, f):
         """From now on write the procedure `f` (None: the program), with what it can see."""
-        self.scope = self.interp.scopes.get(id(f)) if f is not None else self.interp.program_scope
+        self.scope = self.linked.scopes.get(id(f)) if f is not None else self.linked.program_scope
         self.procs_here = {pname: ProcFn(pname, typ) for typ, pname, _ in (f.params if f is not None else ())
                            if isinstance(typ, ProcType)}
         self.bad_globals = {name for name, slot in (self.scope.consts.items() if self.scope is not None else ())
@@ -456,12 +456,12 @@ class Compiler:
         if key in self.globals:
             return self.globals[key]
         typ, value, is_array = slot[0], slot[1], slot[2]
-        if key in self.interp.late:                             # its value is worked out when the program starts (program())
-            t = self.result_type(self.interp.late[key].func)
+        if key in self.linked.late:                             # its value is worked out when the program starts (program())
+            t = self.result_type(self.linked.late[key].func)
             g = self.globals[key] = (f"g{len(self.globals)}_{name}", t, LATE, name) if t is not None else None
             return g
         if isinstance(typ, (MapType, SetType)):                 # a map or set whose keys and values the runtime has
-            from .interp import MapValue, SetValue
+            from .values import MapValue, SetValue
             t = self.param_type(typ)
             ok = t is not None and isinstance(value, (MapValue, SetValue)) and all(self.cell_for(k, t.args[0]) is not None for k in value.data) \
                 and (t.kind == "set" or all(self.entry_init(x, t.args[1]) is not None for x in value.data.values()))
@@ -473,20 +473,20 @@ class Compiler:
         if ok and t.optional:                               # `int? :: limit`: absent, or there with its value
             ok = self.kind_ok(t) and self.fill("g", typ, value) is not None
         elif ok and t.kind == "file":                         # only one that is not open yet (it is opened by the program)
-            from .interp import FileHandle
-            ok = isinstance(value, FileHandle) and not value.is_open and value.name is None
+            from .values import FileHandle
+            ok = isinstance(value, FileHandle)
         elif ok and isrec(t):                               # a record or interface value the compiler writes out (or none yet)
             ok = self.fill("g", t.name, value) is not None
         elif ok:
             ok = (t.kind == "string" and isinstance(value, str) and all(0 < ord(ch) < 128 for ch in value)) or \
                  (t.kind != "string" and self.c_literal(t.kind, value) is not None)
         elif isinstance(typ, str) and is_array and (typ in self.records or typ in self.ifaces):
-            from .interp import Array                     # a fixed array of records or interface values, written out
+            from .values import Array                     # a fixed array of records or interface values, written out
             if isinstance(value, Array) and 1 <= value.rank <= (1 if typ in self.ifaces else MAX_RANK) and len(slot) <= 4:
                 t = Type("interface" if typ in self.ifaces else "record", value.rank, False, typ)
                 ok = all(self.fill("g", typ, x) is not None for x in value.data)
         elif isinstance(typ, str) and is_array and typ in (*CKINDS, "string"):       # an array of numbers, logicals or texts: fixed, or allocatable
-            from .interp import Array
+            from .values import Array
             rank = slot[4] if len(slot) > 4 else (value.rank if isinstance(value, Array) else 0)
             if value is None and len(slot) > 4:
                 t, ok = Type(typ, rank), 1 <= rank <= MAX_RANK       # allocatable, not allocated yet
@@ -667,7 +667,7 @@ class Compiler:
         for r in self.records.values():
             for fd in r.fields:
                 note(fd.type)
-        for scope in [self.interp.program_scope, *self.interp.scopes.values()]:      # module variables and constants
+        for scope in [self.linked.program_scope, *self.linked.scopes.values()]:      # module variables and constants
             for slot in (scope.consts.values() if scope is not None else ()):
                 note(slot[0])
         ifuncs = [f for idef in self.all_ifaces.values() for f in idef.functions.values()]
@@ -753,20 +753,20 @@ class Compiler:
         """The default of field `fd` worked out now by the interpreter itself, when it is made only of literals, constants and
         built-in functions (so it gives the same value every time a record is made): a list of C texts (one value, or one per
         element of an array field), or None."""
-        from .interp import PURE_BUILTINS, coerce, Array
-        owner = self.interp.owner.get(id(rdef)) if rdef is not None else None
+        from .values import PURE_BUILTINS, coerce, Array
+        owner = self.linked.owner.get(id(rdef)) if rdef is not None else None
         if owner is None or not isinstance(fd.type, str) or fd.type not in (*KINDS, "string", "complex"):
             return None
         for n in walk(fd.init):
             k = type(n)
-            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.interp.late) \
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.linked.late) \
                     or (k is Apply and not n.bracket and not n.chain and n.name in PURE_BUILTINS and n.name not in owner.funcs
                         and n.name not in owner.records):
                 continue
             return None
-        saved, self.interp.scope = self.interp.scope, owner
+        saved, self.linked.scope = self.linked.scope, owner
         try:
-            value = self.interp.eval(fd.init, dict(owner.consts))
+            value = self.linked.eval(fd.init, dict(owner.consts))
             count = self.count_of(fd)
             if isinstance(value, Array):
                 if tuple(value.shape) != self.shape_of(fd):
@@ -778,7 +778,7 @@ class Compiler:
         except Exception:
             return None
         finally:
-            self.interp.scope = saved
+            self.linked.scope = saved
         out = []
         for x in values:
             if fd.type == "logical" and x is True or x is False:
@@ -802,28 +802,28 @@ class Compiler:
     def fold_default(self, fd, rdef):
         """The interpreter's value of the default of field `fd`, when it is made only of literals, constants, built-in functions
         and records (so it is the same every time a record is made), else None."""
-        from .interp import PURE_BUILTINS
-        owner = self.interp.owner.get(id(rdef)) if rdef is not None else None
+        from .values import PURE_BUILTINS
+        owner = self.linked.owner.get(id(rdef)) if rdef is not None else None
         if owner is None:
             return None
         for n in walk(fd.init):
             k = type(n)
-            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.interp.late) \
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.linked.late) \
                     or (k is Apply and not n.bracket and not n.chain and n.name not in owner.funcs
                         and (n.name in PURE_BUILTINS or n.name in owner.records)):
                 continue
             return None
-        saved, self.interp.scope = self.interp.scope, owner
+        saved, self.linked.scope = self.linked.scope, owner
         try:
-            return self.interp.eval(fd.init, dict(owner.consts))
+            return self.linked.eval(fd.init, dict(owner.consts))
         except Exception:
             return None
         finally:
-            self.interp.scope = saved
+            self.linked.scope = saved
 
     def fill_field(self, rec, fd, value):
         """The C statements that set field `fd` of the record `rec` (in its d_ function, not set before) to `value`, or None."""
-        from .interp import Array
+        from .values import Array
         path = f"{rec}.m_{fd.name}"
         if fd.dims is None:
             return self.fill(path, fd.type, value)
@@ -842,7 +842,7 @@ class Compiler:
     def fill(self, path, typ, x):
         """The C statements that set `path` (not set before) of type `typ` (a field's type) to the interpreter's value `x`, or None
         when it is not one the compiler writes out."""
-        from .interp import Record, NULL
+        from .values import Record, NULL
         if typ.endswith("?"):
             if x is NULL or x is None:
                 return [f"memset(&{path}, 0, sizeof {path});"]
@@ -945,7 +945,7 @@ class Compiler:
         for mod in u.modules.values():
             for f in mod.functions.values():
                 self.cnames[id(f)] = f"f_{mod.name}__{f.name}"
-        for k, s in enumerate(self.interp.starters):
+        for k, s in enumerate(self.linked.starters):
             self.cnames[id(s.func)] = f"start{k}_{s.func.name}"
         for f in all_functions(self):
             if isinstance(f.ret, ResultList):
@@ -1128,10 +1128,10 @@ class Compiler:
         if x.name in self.locals_of_body:
             decls = [d for d in statements_in(self.current_body) if isinstance(d, Decl)]
             seen = declared_before(self.current_body, node, x.name)
-            known = self.interp.known_value(x.name, [seen] if seen is not None else [d for d in decls if d.name == x.name], decls, self.scope, self.locals_of_body)
+            known = self.linked.known_value(x.name, [seen] if seen is not None else [d for d in decls if d.name == x.name], decls, self.scope, self.locals_of_body)
             return known[0] if known is not None and isinstance(known[0], (int, float, str, bool)) else NOT_LITERAL
         slot = self.scope.consts.get(x.name) if self.scope is not None else None
-        if slot is not None and slot[3] == "const" and id(slot) not in self.interp.late and not slot[2] and isinstance(slot[1], (int, float, str, bool)):
+        if slot is not None and slot[3] == "const" and id(slot) not in self.linked.late and not slot[2] and isinstance(slot[1], (int, float, str, bool)):
             return slot[1]
         return NOT_LITERAL
 
@@ -1358,7 +1358,7 @@ class Compiler:
                 if callee is None:
                     self.refuse(f"the call of '{s.name}'", s)
                 if mark_problem(callee, s):
-                    self.refuse(f"a call of '{s.name}' that the interpreter rejects", s)
+                    self.refuse(f"a call of '{s.name}' that cannot be made", s)
                 self.opt_ok.update(id(a) for a in args)
                 self.check_aliasing(s, fixed)
             else:
@@ -2045,7 +2045,7 @@ class Compiler:
         """What a call passes for a procedure parameter: the name of a procedure (or of a procedure parameter of its own) whose
         signature is exactly the parameter's, as the interpreter requires. Anything else stops the program when the call gets
         to that argument, with the interpreter's message (kept in `proc_errors`)."""
-        from .interp import BUILTINS as RUN_BUILTINS, ELEMENTAL as RUN_ELEMENTAL
+        from .values import BUILTINS as RUN_BUILTINS, ELEMENTAL as RUN_ELEMENTAL
         where = f"argument '{pname}' of {f.name}"
         if not isinstance(a, Var):
             self.proc_errors[id(a)] = f"{where} must be the name of a procedure"
@@ -2160,7 +2160,7 @@ class Compiler:
             return [g for n in names if (g := self.methods.get((n, s.name))) is not None]
         if owner is not None and any(pname == s.name and isinstance(typ, ProcType) for typ, pname, _ in owner.params):
             return None
-        scope = self.interp.scopes[id(owner)] if owner is not None else self.interp.program_scope
+        scope = self.linked.scopes[id(owner)] if owner is not None else self.linked.program_scope
         g = scope.funcs.get(s.name)
         return [g] if g is not None else []
 
@@ -2168,12 +2168,12 @@ class Compiler:
         """For each procedure, the module variables (by the id of their slot) that running it may assign, itself or through what
         it calls. None in a set stands for "any of them"."""
         if self.effects is None:
-            effects = Effects(self.interp)
-            procs = [f for f in all_functions(self) if id(f) in self.interp.scopes]
+            effects = Effects(self.linked)
+            procs = [f for f in all_functions(self) if id(f) in self.linked.scopes]
             calls, writes = {}, {}
             for f in procs:
                 effects.scan(f)
-                shared = effects.module_vars(f, self.interp.scopes[id(f)])
+                shared = effects.module_vars(f, self.linked.scopes[id(f)])
                 writes[id(f)], calls[id(f)] = set(effects.direct[id(f)]), []
                 for n in walk(f.body):
                     if not isinstance(n, Call) or n.receiver is None and n.name in ("add", "remove"):
@@ -2707,7 +2707,7 @@ class Compiler:
         """For `x[...][...]` that the interpreter stops at: (what it works out first, the message), else None. A map whose values
         are not arrays (its key first), a map of arrays of another rank (the key, then the entry), an array (whether it is
         allocated, nothing else)."""
-        from .interp import describe_array_type
+        from .values import describe_array_type
         params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
         if isinstance(e, FieldAccess) and self.entry_map(e, True) is not None and self.shown_name(e) is not None:
             vt, name = self.entry_map(e, True), self.shown_name(e)
@@ -2765,7 +2765,7 @@ class Compiler:
         """`call add(@seen, x)` and `call remove(@age, key)`: a variable of this procedure (not an `in` parameter) is changed."""
         marks = s.marks or [False] * len(s.args)
         if len(s.args) != 2 or not marks[0] or marks[1]:
-            self.refuse(f"a call of '{s.name}' that the interpreter rejects", s)
+            self.refuse(f"a call of '{s.name}' that cannot be made", s)
         first = s.args[0]
         if not self.is_coll_var(first) or self.root_name(first) in self.fixed_names:
             self.refuse(f"'{s.name}' of anything but a map or set variable that this procedure may change", s)
@@ -7914,7 +7914,7 @@ class Compiler:
         self.emit("fflush(stdout);")
         self.emit("return 0;")
         inits = [f"    {self.global_init(g)}" for g in self.globals.values() if g is not None]
-        for s in self.interp.starters:                          # (the function's result is the variable's own from here on)
+        for s in self.linked.starters:                          # (the function's result is the variable's own from here on)
             inits.append(f"    {self.global_for(s.decl.name, s.slot)[0]} = {self.cnames[id(s.func)]}();")
         main = ["static int __attribute__((noinline)) rt_program(void) {           /* (part of main, it would be on main's own stack) */"] + inits + self.lines + ["}", "",
                 "int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout; rt_begin();", "    return rt_run(rt_program);", "}"]
@@ -7931,9 +7931,9 @@ class Compiler:
                          + iprotos + ibodies + [""] + defs + [""] + main) + "\n"
 
 
-def compile_unit(unit, interp, release=False):
+def compile_unit(unit, linked, release=False):
     try:
-        return Compiler(unit, interp, release).program()
+        return Compiler(unit, linked, release).program()
     except NotCompiled:
         raise
     except Exception as err:             # a program the compiler cannot make sense of is refused like any other (BOREAS_DEBUG shows why)

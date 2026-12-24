@@ -1,11 +1,12 @@
-"""What each program of the comparison tests prints, saved from the interpreter (tests/expected/<test module>.json), so that the
-compiled program is compared with a fixed answer and not with another run.
+"""What each program of the comparison tests prints (tests/expected/<test module>.json). Most answers were saved from the interpreter
+Boreas started with; a new one is what the compiled program prints.
 
-`tools/record_outputs.py` writes the files: run it after adding or changing such a test, and read the difference before committing it."""
+`tools/record_outputs.py` writes the files: run it after adding or changing such a test, and read the difference before committing it:
+nothing else says that a new answer is right."""
 import hashlib, json, math, os, re, subprocess, sys, tempfile
 
 EXPECTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "expected")
-RECORD = os.environ.get("BOREAS_RECORD")          # a directory: run the interpreter and save what it prints there
+RECORD = os.environ.get("BOREAS_RECORD")          # a directory: save what the programs print there
 SAVED_ON = "darwin"                               # the system the answers were saved on
 # what the system's own maths library works out: the last digit may differ on another system
 LIBM = re.compile(r"\b(a?(sin|cos|tan)h?|atan2|exp|log|log10|log_gamma|gamma|erfc?|bessel_\w+)\b|\*\*")
@@ -32,7 +33,7 @@ def settled(text):
 
 
 def expected(test, source, run, stdin=""):
-    """What the program `source` prints and how it ends, as a CompletedProcess. `run()` runs the interpreter (only to record)."""
+    """What the program `source` prints and how it ends, as a CompletedProcess. `run()` gives what it printed now (only to record)."""
     module = type(test).__module__
     key = hashlib.sha1((settled(source) + "\0" + stdin).encode()).hexdigest()[:16]
     if RECORD:

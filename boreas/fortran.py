@@ -13,7 +13,7 @@ from .preprocess import preprocess
 from .gotos import Goto, LabelMark, Structurer, child_lists
 from .lexer import LangError
 from .parser import *
-from .interp import BUILTINS, ELEMENTAL, PURE_BUILTINS
+from .values import BUILTINS, ELEMENTAL, PURE_BUILTINS
 from .kinds import round32
 from .printer import to_source
 from .callmarks import fill_marks

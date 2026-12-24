@@ -2,7 +2,7 @@
 items have different types."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 from boreas.cli import check_errors
 
 START = """interface shp
@@ -241,10 +241,10 @@ class InterfaceArrayTests(unittest.TestCase):
     def test_programs(self):
         for name, body in PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, START + body + "end program\n")
+                same_as_saved(self, START + body + "end program\n")
 
     def test_functions_of_records_and_interfaces(self):
-        same_as_interpreter(self, METHODS)
+        same_as_saved(self, METHODS)
 
     def test_mistakes_are_reported_before_running(self):
         for body, message in MISTAKES.items():

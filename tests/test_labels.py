@@ -2,7 +2,7 @@
 import os, subprocess, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.fortran import convert
-from boreas.interp import Interp
+from boreas.link import Linker
 from boreas.lexer import LangError
 from boreas.parser import parse, Do, DoWhile, Exit, Cycle
 from boreas.printer import to_source

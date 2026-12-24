@@ -3,7 +3,7 @@ and the two must agree."""
 import os, re, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import boreas, same_as_interpreter
+from test_compile import boreas, same_as_saved
 
 KINDS = {"int8": ("5", "-7"), "int16": ("5", "-7"), "int32": ("5", "-7"), "int": ("5", "-7"), "real32": ("0.1", "-2.5"),
          "real": ("0.1", "-2.5"), "complex": ("cmplx(1.0, 2.0)", "cmplx(0.5, 0.0)"), "logical": ("true", "false"),
@@ -92,7 +92,7 @@ def program(kind, *lines):
 
 class ArrayValues(unittest.TestCase):
     def runs(self, kind, *lines):
-        return same_as_interpreter(self, program(kind, *lines))
+        return same_as_saved(self, program(kind, *lines))
 
     def stops(self, kind, message, *lines):
         r = self.runs(kind, *lines)
@@ -144,7 +144,7 @@ class ArrayValues(unittest.TestCase):
         for kind in KINDS:
             if kind != "string":                              # (a matrix of texts is not compiled)
                 with self.subTest(kind):
-                    self.assertEqual(same_as_interpreter(self, fill(MATRIX, kind)).returncode, 0)
+                    self.assertEqual(same_as_saved(self, fill(MATRIX, kind)).returncode, 0)
 
     def test_numbers_that_do_not_fit(self):
         for kind, bits in (("int8", 8), ("int16", 16), ("int32", 32)):
@@ -166,7 +166,7 @@ class ArrayValues(unittest.TestCase):
             with self.subTest(kind + small):
                 decl = f'{small}[2] :: s = 3'
                 source = program(kind, 'g["a"] = s; println(g); h = {"p": s, "q": v}; println(h, h == {"p": s, "q": v})')
-                self.assertEqual(same_as_interpreter(self, source.replace("  box :: b\n", f"  box :: b\n  {decl}\n")).returncode, 0)
+                self.assertEqual(same_as_saved(self, source.replace("  box :: b\n", f"  box :: b\n  {decl}\n")).returncode, 0)
 
     def test_nan_and_minus_zero(self):
         for kind in ("real", "real32"):
@@ -215,12 +215,12 @@ end program
 """
         for kind in KINDS:
             with self.subTest(kind):
-                self.assertEqual(same_as_interpreter(self, fill(source, kind)).returncode, 0)
+                self.assertEqual(same_as_saved(self, fill(source, kind)).returncode, 0)
 
     def test_the_line_of_a_result_that_does_not_fit(self):
         for typ, value in (("real32[]", "[0.1, 1e300]"), ("real32", "1e300"), ("int8[]", "[1, 300]"), ("int8", "300")):
             with self.subTest(typ):
-                r = same_as_interpreter(self, f"function f() -> map[string, {typ}]\n  return {{\"r\": {value}}}\nend function\n"
+                r = same_as_saved(self, f"function f() -> map[string, {typ}]\n  return {{\"r\": {value}}}\nend function\n"
                                               "program t\n  println(\"start\")\n  println(f())\nend program\n")
                 self.assertIn("line 6", r.stderr)
 

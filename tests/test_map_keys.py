@@ -3,7 +3,7 @@ wider number is converted by name (`int32(n)`), as where a single value is store
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 
 DEFS = """record box
   map[int32, int] :: m
@@ -62,7 +62,7 @@ class MapKeys(unittest.TestCase):
     def same(self, body):
         for kind in ("int32", "int16", "int8"):
             with self.subTest(kind):
-                same_as_interpreter(self, program(body, kind))
+                same_as_saved(self, program(body, kind))
 
     def refused(self, body, message):
         for kind in ("int32", "int16", "int8"):

@@ -3,7 +3,7 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 from test_small_kinds import ENDS
 
 HEAD = """program t
@@ -89,7 +89,7 @@ def of(kind, source):
 class SmallMathTests(unittest.TestCase):
     def runs(self, source, *, stops=None):
         self.assertEqual(check_errors(source), [])                    # (refused before running, it would test nothing)
-        done = same_as_interpreter(self, source)
+        done = same_as_saved(self, source)
         self.assertEqual(done.returncode != 0, stops is not None, done.stderr)
         self.assertIn(stops or "", done.stderr)
 

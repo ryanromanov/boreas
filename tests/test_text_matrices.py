@@ -2,7 +2,7 @@
 is run compiled and by the interpreter, and the two must agree."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, same_as_interpreter, rejected_alike
+from test_compile import boreas, same_as_saved, rejected_alike
 
 LONG = "a piece of text that is a good deal longer than the others"
 DEFS = f"""module store
@@ -79,12 +79,12 @@ def program(*lines):
 
 class TextMatrices(unittest.TestCase):
     def out(self, *lines):
-        r = same_as_interpreter(self, program(*lines))
+        r = same_as_saved(self, program(*lines))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
     def stops(self, message, *lines):
-        r = same_as_interpreter(self, program(*lines))
+        r = same_as_saved(self, program(*lines))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(message, r.stderr)
 

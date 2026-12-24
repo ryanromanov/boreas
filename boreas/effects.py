@@ -50,8 +50,8 @@ def root_of(arg):
 
 
 class Effects:
-    def __init__(self, interp):
-        self.interp = interp
+    def __init__(self, linked):
+        self.linked = linked
         self.direct = {}          # id(f) -> {id(slot): name} of the module variables f changes itself
         self.calls = {}           # id(f) -> [(callee, line)]
         self.passes = {}          # id(f) -> [(line, variable, callee, intent)]
@@ -71,7 +71,7 @@ class Effects:
         return owner.functions.get(name) if owner is not None else None
 
     def scan(self, f):
-        scope = self.interp.scopes[id(f)]
+        scope = self.linked.scopes[id(f)]
         shared = self.module_vars(f, scope)
         types = {**types_in(f.body), **{name: typ for typ, name, _ in f.params if isinstance(typ, str)}}
         direct, calls, passes = {}, [], []
@@ -137,8 +137,8 @@ class Effects:
                                     f"variable '{name}'; make '{f.name}' a subroutine")
 
 
-def check_effects(interp):
-    unit = interp.unit
+def check_effects(linked):
+    unit = linked.unit
     functions = list(unit.functions.values())
     for mod in unit.modules.values():
         functions += mod.functions.values()
@@ -146,4 +146,4 @@ def check_effects(interp):
             functions += r.functions.values()
     for r in unit.records.values():
         functions += r.functions.values()
-    Effects(interp).check([f for f in functions if id(f) in interp.scopes])
+    Effects(linked).check([f for f in functions if id(f) in linked.scopes])

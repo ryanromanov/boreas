@@ -1,14 +1,9 @@
 """The static type checker, first part: it works out the type of every expression it can, without running the program.
 
-`infer(unit, interp)` returns a Checker whose `types` maps `id(node)` to a `Type` (types.py). Anything it cannot work
+`infer(unit, linked)` returns a Checker whose `types` maps `id(node)` to a `Type` (types.py). Anything it cannot work
 out is UNKNOWN, and UNKNOWN never makes an error. A type that depends on a value (`floor(x)` is an `int32` or an
 `int` depending on how big the answer is) is also UNKNOWN: those are recorded in `Checker.value_dependent`, because a
-compiler needs them decided.
-
-The checker is checked against the interpreter, the way the compiler will be: set BOREAS_TYPE_ORACLE to a file name and
-every expression the interpreter evaluates is compared with its static type (see `install_oracle`)."""
-import json
-import os
+compiler needs them decided."""
 import re
 from dataclasses import replace
 from types import SimpleNamespace
@@ -22,7 +17,7 @@ from .kinds import INT_RANGE, LO32, HI32
 
 NARROW_INTS = ("int8", "int16", "int32")    # narrowest first: a whole-number literal next to one takes its width
 from .lexer import LangError
-from .interp import article_for
+from .values import article_for
 
 TAKES_SCALAR = T.SCALAR_KINDS - {"file"}
 
@@ -345,8 +340,8 @@ def literal_fits(v, kind):
 
 
 class Checker:
-    def __init__(self, unit, interp):
-        self.unit, self.interp = unit, interp
+    def __init__(self, unit, linked):
+        self.unit, self.linked = unit, linked
         self.types = {}                 # id(node) -> Type
         self.value_dependent = []       # (line, what): expressions whose type depends on a value
         self.keep = []                  # the nodes, so that their ids stay valid
@@ -364,9 +359,9 @@ class Checker:
 
     # -- procedures ---------------------------------------------------------
     def run(self):
-        u, interp = self.unit, self.interp
+        u, linked = self.unit, self.linked
         for f in self.all_functions():
-            scope = interp.scopes.get(id(f))
+            scope = linked.scopes.get(id(f))
             if scope is not None:
                 self.func = f
                 self.procedure(f.params, f.body, scope)
@@ -375,8 +370,8 @@ class Checker:
                 self.error(f"function {f.name} must return {len(ret.types)} values: return a, b" if isinstance(ret, ResultList)
                            else f"function {f.name} must return a {ret}", SimpleNamespace(line=f.end_line))
         self.func = None
-        if u.program is not None and interp.program_scope is not None:
-            self.procedure([], u.program.body, interp.program_scope)
+        if u.program is not None and linked.program_scope is not None:
+            self.procedure([], u.program.body, linked.program_scope)
         self.mixed_literals()
         from .shared import SharedUse
         shared = SharedUse(self)
@@ -394,7 +389,7 @@ class Checker:
                 out += r.functions.values()
         for r in u.records.values():
             out += r.functions.values()
-        return out + [s.func for s in self.interp.starters]
+        return out + [s.func for s in self.linked.starters]
 
     def record_def(self, name):
         """The record called `name` seen here, or else the one record of that name in the file: a module's variable can be of a
@@ -408,8 +403,8 @@ class Checker:
 
     def slot_home(self, slot):
         """The scope of the module that declares the module variable `slot` (the same slot is shared by every scope that imports it)."""
-        interp = self.interp
-        for sc in list(interp.owner.values()) + list(interp.scopes.values()):
+        linked = self.linked
+        for sc in list(linked.owner.values()) + list(linked.scopes.values()):
             for name, other in sc.consts.items():
                 if other is slot and sc.records is not None and isinstance(typ_base(slot[0]), str) and typ_base(slot[0]) in sc.records:
                     return sc
@@ -1186,7 +1181,7 @@ class Checker:
                 self.check_call(scope.funcs[name], arg_nodes, e)
                 args = [self.type_of_node(a) if empty_literal(a) else t for a, t in zip(arg_nodes, args)]
             return self.call_result(scope.funcs[name], args)
-        from .interp import ELEMENTAL
+        from .values import ELEMENTAL
         if name in ELEMENTAL and name not in ("merge", "max", "min"):
             for a in args:
                 if a.known and a.kind in ("string", "logical"):
@@ -1230,7 +1225,7 @@ class Checker:
         elif val in TAKES_SCALAR:
             self.error(f"an entry of '{name}' is one {val}, not an array, so it takes no second subscript", e)
         elif val in ARRAY_VALUES and len(e.chain) != ARRAY_VALUES[val].rank:
-            from .interp import describe_array_type
+            from .values import describe_array_type
             rank = ARRAY_VALUES[val].rank
             self.error(f"this entry of '{name}' is {describe_array_type(val)}, so it takes {rank} subscript{'s' if rank != 1 else ''}, "
                        f"got {len(e.chain)}", e)
@@ -1409,7 +1404,7 @@ class Checker:
                 return self.assign_problem(Type(want), vt, value_node)
             return None
         if want in ARRAY_VALUES and vt.known and not vt.optional:
-            from .interp import describe_array_type
+            from .values import describe_array_type
             wt = ARRAY_VALUES[want]
             if vt.rank == 0 and (vt.kind in self.PLAIN or vt.kind in T.NUMBERS or vt.kind == "null"):
                 return f"expected {describe_array_type(want)}, got {'an' if vt.kind[0] in 'aeiou' else 'a'} {vt.kind}"
@@ -1469,13 +1464,13 @@ class Checker:
         program gives it (it comes from a function of the program, a variable, input, ...)."""
         seen = declared_before(self.body, node, name)
         decls = [seen] if seen is not None else [d for d in self.decls if d.name == name]
-        return self.interp.known_value(name, decls, self.decls, self.scope, self.locals)
+        return self.linked.known_value(name, decls, self.decls, self.scope, self.locals)
 
     def check_builtin(self, name, arg_nodes, args, e):
         """A call of a built-in: how many arguments, and the first one of a text function being a number or logical."""
         if any(isinstance(a, (NamedArg, Slice)) for a in arg_nodes):
             return
-        from .interp import arity_problem, ELEMENTAL, BUILTINS
+        from .values import arity_problem, ELEMENTAL, BUILTINS
         if name == "present":
             problem = "present() takes one value" if len(arg_nodes) != 1 else None
         elif name == "allocated":
@@ -1492,7 +1487,7 @@ class Checker:
                 and args[0].kind in ("int", "real", "logical", "string") and not args[0].optional:
             problem = f"{name}() needs an array, got {args[0].kind}"
         if problem is None and name == "need" and args[0].known:
-            from .interp import NEED_NULL, need_problem
+            from .values import NEED_NULL, need_problem
             problem = NEED_NULL if args[0].kind == "null" else need_problem("array") if args[0].rank > 0 \
                 else need_problem(args[0].kind) if args[0].kind in ("map", "set") else None
         if problem is None:
@@ -1649,7 +1644,7 @@ class Checker:
     def complex_problem(self, name, args):
         """What is wrong with a complex number given to a built-in that takes none, or aimag and conjg given another number:
         a mistake by type, before running. The words are the interpreter's own, asked for with a sample value of each type."""
-        from .interp import Array, LangError
+        from .values import Array, LangError
         samples = {"complex": 1 + 1j, "int": 1, "real": 1.5, "logical": True, "string": "a"}
         kinds = [a.kind for a in args]
         if not args or not all(a.known and not a.optional and a.rank >= 0 and a.kind in samples for a in args) \
@@ -1663,7 +1658,7 @@ class Checker:
             return None
         values = [Array((1,) * a.rank, [samples[a.kind]]) if a.rank > 0 else samples[a.kind] for a in args]
         try:
-            self.interp.call_builtin(name, values, 0)
+            self.linked.call_builtin(name, values, 0)
         except LangError as err:
             return re.sub(r"^line 0: ", "", str(err))
         return None
@@ -1773,7 +1768,7 @@ class Checker:
         return Type(ret.kind, -1 if min(ranks) < 0 else max(ranks), ret.optional, ret.name)
 
     def call_result(self, f, args):
-        scope = self.interp.scopes.get(id(f), self.scope)
+        scope = self.linked.scopes.get(id(f), self.scope)
         if f.ret is None or hasattr(f.ret, "types"):
             return UNKNOWN
         ret = parse(f.ret, scope)
@@ -1816,7 +1811,7 @@ class Checker:
                 self.check_values(f, arg_nodes, e)
             if f is None or f.ret is None or hasattr(f.ret, "types"):
                 return UNKNOWN
-            its = self.interp.scopes.get(id(f), scope)
+            its = self.linked.scopes.get(id(f), scope)
             return self.over_elements(parse(f.ret, its), [typ for typ, _, _ in f.params[1:]], [self.type_of_node(a) for a in arg_nodes], its)
         if bt.kind != "record":
             return UNKNOWN
@@ -1828,7 +1823,7 @@ class Checker:
             if isinstance(e.base, Var) and e.field not in rdef.functions:
                 self.error(f"{bt.name} '{e.base.name}' has no field '{e.field}'", e)
             return UNKNOWN
-        ft = self.decl_type(field, self.interp.owner.get(id(rdef), scope) if hasattr(self.interp, "owner") else scope)
+        ft = self.decl_type(field, self.linked.owner.get(id(rdef), scope) if hasattr(self.linked, "owner") else scope)
         if e.args is not None and e.bracket and isinstance(field.type, SetType) and isinstance(e.base, Var) and not bt.optional:
             name = f"{e.base.name}.{e.field}"
             self.error(f"'{name}' is a set, which has no entries to index; test a member with has({name}, x)", e)
@@ -1862,7 +1857,7 @@ class Checker:
         value is a single value or an array of another rank (the interpreter's words), else None."""
         if not (isinstance(typ, str) and typ.endswith("]")) or not vt.known or vt.optional:
             return None
-        from .interp import describe_array_type
+        from .values import describe_array_type
         rank = typ.count(",") + 1
         if vt.rank == 0 and (vt.kind in T.SCALAR_KINDS or vt.kind in ("null", "record")):
             return f"{describe_array_type(typ)}, not {vt}"
@@ -1884,7 +1879,7 @@ class Checker:
     def construct_problem(self, rdef, e):
         """`point(1.0, 2.0)` or `point(x = 1.0)`: the interpreter's `construct`, in its order: too many values, a field that
         must be given, then each value in turn (a name it does not have, a name given twice, a value its field cannot hold)."""
-        from .interp import fmt_shape
+        from .values import fmt_shape
         pos = [a for a in e.args if not isinstance(a, NamedArg)]
         named = [a for a in e.args if isinstance(a, NamedArg)]
         if len(pos) > len(rdef.fields):
@@ -1892,7 +1887,7 @@ class Checker:
         if not named and any(f.init is None and not isinstance(f.type, (MapType, SetType)) for f in rdef.fields[len(pos):]):
             return self.error(f"{rdef.name}() needs all {len(rdef.fields)} field(s) ({', '.join(f.name for f in rdef.fields)}), "
                               f"or name the ones you give (only trailing fields with a default may be left out)", e)
-        scope = self.interp.owner.get(id(rdef), self.scope) if hasattr(self.interp, "owner") else self.scope
+        scope = self.linked.owner.get(id(rdef), self.scope) if hasattr(self.linked, "owner") else self.scope
         by_name = {f.name: f for f in rdef.fields}
         given = set()
         def value_problem(field, node):
@@ -1991,7 +1986,7 @@ class Checker:
         idef, rdef = self.scope.interfaces.get(target.name), self.record_def(value.name)
         if idef is None or rdef is None:
             return None
-        from .interp import conformance
+        from .values import conformance
         problems = conformance(rdef, idef)
         return f"{rdef.name} cannot be used as {idef.name}: {problems[0]}" if problems else None
 
@@ -2375,7 +2370,7 @@ class Checker:
                 and s.value.name not in env:             # each result is stored as a single assignment would store it
             f = self.scope.funcs[s.value.name]
             if isinstance(f.ret, ResultList) and len(f.ret.types) == len(s.targets):
-                scope = self.interp.scopes.get(id(f), self.scope)
+                scope = self.linked.scopes.get(id(f), self.scope)
                 for (target, _), typ in zip(s.targets, f.ret.types):
                     problem = self.assign_problem(self.type_of_node(target), parse(typ, scope), None) \
                         if target is not None and isinstance(typ, str) else None
@@ -2446,7 +2441,7 @@ class Checker:
                         self.error(f"'{self.write_name(s.receiver)}' is {'an ' + repr('in') + ' parameter' if kind == 'in' else 'a constant'}"
                                    f" and cannot be passed as {f.params[0][2]}", s)
         if isinstance(s, Decl) and not isinstance(s.type, (MapType, SetType)):
-            from .interp import DEFAULTS, base_type
+            from .values import DEFAULTS, base_type
             base = base_type(s.type)
             if base not in DEFAULTS and base not in self.scope.records and base not in self.scope.interfaces:
                 self.error(f"unknown type '{base}'", s)                   # the interpreter's own words when the declaration runs
@@ -2526,7 +2521,7 @@ class Checker:
     def check_values(self, f, args, node):
         """A call `x.f(...)` of a record's or an interface's function: each value goes into its parameter as in any other call."""
         if len(args) <= len(f.params) - 1:
-            scope = self.interp.scopes.get(id(f), self.scope)
+            scope = self.linked.scopes.get(id(f), self.scope)
             self.check_passed([(typ, intent, f"argument '{pname}'", pname) for typ, pname, intent in f.params[1:]], args, scope, node, f)
 
     def element_problem(self, ptype, atype, a):
@@ -2558,7 +2553,7 @@ class Checker:
             rdef, idef = self.record_def(atype.name), self.scope.interfaces.get(ptype.name)
             if rdef is None or idef is None:
                 return None
-            from .interp import conformance
+            from .values import conformance
             problems = conformance(rdef, idef)
             return f"'{text(a)}' is a {atype.name}, which cannot be used as {idef.name}: {problems[0]}" if problems else None
         if (ptype.kind, ptype.name, ptype.rank, atype.optional) != (atype.kind, atype.name, atype.rank, False):
@@ -2617,7 +2612,7 @@ class Checker:
             count = str(most) if least == most else f"{least} to {most}"
             self.error(f"{f.name} expects {count} arguments, got {len(args)}", node)
             return
-        scope = self.interp.scopes.get(id(f), self.scope)
+        scope = self.linked.scopes.get(id(f), self.scope)
         for (typ, _, intent), a in zip(f.params, args):
             if intent == "in" and isinstance(typ, str):
                 self.settle_empty(a, parse(typ, scope))
@@ -2671,13 +2666,13 @@ class Checker:
 
 
 def ELEMENTAL_OR_BUILTIN():
-    from .interp import BUILTINS, ELEMENTAL
+    from .values import BUILTINS, ELEMENTAL
     return set(BUILTINS) | set(ELEMENTAL)
 
 
 def SCALAR_TYPES():
     """The parameter types the interpreter's `takes_scalar` accepts: one number, string or logical."""
-    from .interp import TYPES
+    from .values import TYPES
     return set(TYPES) - {"file"}
 
 
@@ -2687,17 +2682,17 @@ def typ_base(typ):
     return m.group(1) if m else None
 
 
-def infer(unit, interp):
+def infer(unit, linked):
     """The Checker for a linked program."""
-    return Checker(unit, interp).run()
+    return Checker(unit, linked).run()
 
 
-def type_errors(unit, interp):
+def type_errors(unit, linked):
     """The mistakes of type the checker is sure of, as (line, col, message, length), like `undeclared_names`."""
-    return infer(unit, interp).errors
+    return infer(unit, linked).errors
 
 
-def stop_before_running(unit, interp):
+def stop_before_running(unit, linked):
     """Before a program runs or is compiled: the first mistake `boreas check` is sure of (an undeclared name, a misused call,
     a type error; by line, then column) stops it as a LangError, so neither the interpreter nor the compiler runs any of a
     program that is certainly wrong. Returns the type checker (for the types it worked out), or None if it failed. A
@@ -2705,11 +2700,11 @@ def stop_before_running(unit, interp):
     from .names import undeclared_names
     mistakes = []
     try:
-        mistakes += undeclared_names(unit, interp)
+        mistakes += undeclared_names(unit, linked)
     except Exception:
         pass
     try:
-        checker = infer(unit, interp)
+        checker = infer(unit, linked)
         mistakes += checker.errors
     except Exception:
         checker = None
@@ -2717,121 +2712,3 @@ def stop_before_running(unit, interp):
         line, _, message, _ = min(mistakes, key=lambda err: (err[0] or 0, err[1] or 0))
         raise LangError(f"line {line}: {message}")
     return checker
-
-
-# -- checking the checker against the interpreter -----------------------------
-def runtime_type(v):
-    """(kind, rank, record name) of an interpreter value, or None when it has no single type."""
-    from .interp import Array, MapValue, Record, SetValue, type_of
-    if isinstance(v, Array):
-        if not v.data:
-            return ("?", v.rank, "")
-        first = type_of(v.data[0])
-        if first in T.SCALAR_KINDS:
-            return (first, v.rank, "")
-        if isinstance(v.data[0], Record):
-            return ("record", v.rank, v.data[0].rdef.name)
-        return None
-    if isinstance(v, Record):
-        return ("record", 0, v.rdef.name)
-    if isinstance(v, (MapValue, SetValue)):
-        return None
-    kind = type_of(v)
-    if kind == "null":
-        return ("null", 0, "")
-    return (kind, 0, "") if kind in T.SCALAR_KINDS else None
-
-
-def mismatch(static, runtime):
-    """Why the static type `static` does not fit the value `runtime` (see runtime_type), or None."""
-    kind, rank, name = runtime
-    if static.known is False:
-        return None
-    if kind == "null":
-        return None if static.optional or static.kind == "null" else "kind"
-    if static.kind == "null":
-        return "kind"
-    if kind != "?":
-        if static.kind == "interface" and kind == "record":
-            pass
-        elif static.kind != kind or (static.kind == "record" and static.name != name):
-            return "kind"
-    if static.rank >= 0 and static.rank != rank:
-        return "rank"
-    return None
-
-
-def install_oracle(interp_class, path):
-    """Make every interpreter created from now on compare the type of each expression it evaluates with the checker's
-    answer, writing the differences (and how many expressions had a static type) to the file `path`."""
-    import atexit
-    original_init, original_eval = interp_class.__init__, interp_class.eval
-    seen, counts = set(), {"evaluated": 0, "typed": 0}
-    untyped = {}
-
-    def init(self, *a, **k):
-        original_init(self, *a, **k)
-        try:
-            self.checker = infer(self.unit, self)
-        except Exception as err:                      # a crash in the checker is itself a finding
-            self.checker = None
-            record({"crash": f"{type(err).__name__}: {err}"})
-
-    def append(line):
-        """One write on an append-only handle: whole lines, even when several test processes write at once."""
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            os.write(fd, (line + "\n").encode())
-        finally:
-            os.close(fd)
-
-    def record(item):
-        key = json.dumps(item, sort_keys=True)
-        if key not in seen:
-            seen.add(key)
-            append(key)
-
-    def evaluate(self, e, env):
-        v = original_eval(self, e, env)
-        checker = getattr(self, "checker", None)
-        if checker is not None:
-            counts["evaluated"] += 1
-            static = checker.types.get(id(e))
-            if static is None or not static.known:
-                key = type(e).__name__ + (":" + e.name if hasattr(e, "name") and isinstance(getattr(e, "name"), str) else "")
-                untyped[key] = untyped.get(key, 0) + 1
-            if static is not None and static.known:
-                counts["typed"] += 1
-                runtime = runtime_type(v)
-                if runtime is not None:
-                    why = mismatch(static, runtime)
-                    if why:
-                        from .printer import expr as show
-                        try:
-                            text = show(e)
-                        except Exception:
-                            text = type(e).__name__
-                        record({"why": why, "static": str(static), "runtime": f"{runtime[0]}[{runtime[1]}]{runtime[2]}",
-                                "expr": text, "node": type(e).__name__})
-        return v
-
-    def summary():
-        append(json.dumps({"counts": counts, "untyped": untyped}))
-
-    original_run = interp_class.run_program
-
-    def run_program(self):
-        code = original_run(self)             # no error: so any mistake the checker reports here is suspect
-        checker = getattr(self, "checker", None)
-        if checker is not None:
-            from .printer import stmts
-            for item in checker.errors:
-                try:
-                    text = " / ".join(x.strip() for x in stmts([checker.where[item]], 0))
-                except Exception:
-                    text = "?"
-                record({"false_positive?": item[2], "line": item[0], "statement": text[:120]})
-        return code
-
-    interp_class.__init__, interp_class.eval, interp_class.run_program = init, evaluate, run_program
-    atexit.register(summary)

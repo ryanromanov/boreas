@@ -4,13 +4,11 @@ import re
 import sys
 from .lexer import LangError
 from .parser import parse
-from .interp import Interp
+from .link import Linker
 from .names import undeclared_names, unused_variables
 
 USAGE = """usage:
   boreas FILE.bor [ARGUMENT...]      build a program and run it (the built program is kept until something changes)
-  boreas --interpret FILE.bor [ARGUMENT...]
-                                     run it with the old interpreter instead (this will go away)
   boreas check FILE.bor [--json]     parse and check without running; exit 1 on errors (not on warnings)
   boreas emit-c FILE.bor [--release] print the C the compiler writes for a program
   boreas build FILE.bor -o PROGRAM [--release] [--keep]
@@ -29,15 +27,8 @@ USAGE = """usage:
 
 def run_source(src, out=print, args=(), stdin=None):
     """Build and run a program; returns its exit code (see run.py)."""
-    if os.environ.get("BOREAS_TYPE_ORACLE"):                   # development only: this one looks inside the interpreter
-        return interpret_source(src, out, args, stdin)
     from .run import run_source as build_and_run
     return build_and_run(src, out, args, stdin)
-
-
-def interpret_source(src, out=print, args=(), stdin=None):
-    """Run a program with the old interpreter; returns its exit code."""
-    return Interp(parse(src), out, args, stdin).run()
 
 
 def check_source(src):
@@ -46,11 +37,11 @@ def check_source(src):
     its line and col are None when it does not carry them; its length is always None."""
     try:
         unit = parse(src)
-        interp = Interp(unit, lambda *a: None)
-        errors = undeclared_names(unit, interp)
+        linked = Linker(unit)
+        errors = undeclared_names(unit, linked)
         try:
             from .typecheck import type_errors
-            errors = sorted(errors + type_errors(unit, interp), key=lambda err: (err[0] or 0, err[1] or 0))
+            errors = sorted(errors + type_errors(unit, linked), key=lambda err: (err[0] or 0, err[1] or 0))
         except Exception:                      # the type check never stops the check of names
             pass
         warnings = unused_variables(unit)
@@ -61,7 +52,7 @@ def check_source(src):
             if apart.written:
                 try:
                     errors = [(line, col, apart.shown(message), length)
-                              for line, col, message, length in type_errors(unit, Interp(unit, lambda *a: None))]
+                              for line, col, message, length in type_errors(unit, Linker(unit))]
                 except Exception:
                     pass
         return errors, warnings
@@ -223,21 +214,21 @@ def source_to_c(src, path, release):
     """The C text for the program `src` (from the file `path`), and None; or None and a message for the user."""
     from .cgen import NotCompiled, compile_unit
     unit = parse(src)
-    interp = Interp(unit, lambda *a: None)
+    linked = Linker(unit)
     from .typecheck import stop_before_running
-    stop_before_running(unit, interp)                          # the interpreter's error: "error: line N: ...", exit 1
+    stop_before_running(unit, linked)                          # "error: line N: ...", exit 1
     from .samename import Apart
     apart = Apart(unit)                                        # (two modules may each have a record of one name)
     if not apart.written:
         apart = None
     else:
         try:
-            interp = Interp(unit, lambda *a: None)
-            stop_before_running(unit, interp)
+            linked = Linker(unit)
+            stop_before_running(unit, linked)
         except LangError as err:
             raise LangError(apart.shown(str(err))) from None
     try:
-        text = compile_unit(unit, interp, release)
+        text = compile_unit(unit, linked, release)
         return apart.c_text(text) if apart else text, None
     except NotCompiled as err:
         err = apart.shown(str(err)) if apart else err
@@ -295,8 +286,6 @@ def main():
             convert_command(args[1:])
         elif args[0] == "fmt":
             fmt_command(args[1:])
-        elif args[0] == "--interpret" and len(args) > 1:
-            sys.exit(interpret_source(open(args[1]).read(), args=args[1:]))
         elif args[0] != "" and not args[0].startswith("-"):      # boreas FILE [ARGUMENT ...]
             from .run import run_file
             run_file(args[0], args[1:])

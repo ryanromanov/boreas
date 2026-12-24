@@ -1,12 +1,11 @@
-"""The static type checker: the type it works out for expressions, and a check of the checker against the interpreter."""
-import glob, json, os, subprocess, sys, tempfile, unittest
+"""The static type checker: the type it works out for expressions."""
+import os, sys, unittest
 sys.path.insert(0, os.path.dirname(__file__))
-from boreas.interp import Interp
+from boreas.link import Linker
 from boreas.parser import parse, Print
 from boreas.tree import statements_in
 from boreas.typecheck import infer
 
-ROOT = os.path.join(os.path.dirname(__file__), "..")
 
 DEFS = """record point
   real :: x = 0.0
@@ -44,7 +43,7 @@ DECLS = """  int :: i = 1
 def type_of(expr):
     """The static type, as text, of `expr` written in a program with the DECLS above."""
     unit = parse(DEFS + "program t\n" + DECLS + "  println(" + expr + ")\nend program\n")
-    interp = Interp(unit, lambda s: None)
+    interp = Linker(unit)
     checker = infer(unit, interp)
     last = [s for s in statements_in(unit.program.body) if isinstance(s, Print)][-1]
     return str(checker.types[id(last.args[0])])
@@ -108,7 +107,7 @@ class TypeOfTests(unittest.TestCase):
 
     def test_no_type_depends_on_a_value_any_more(self):
         unit = parse(DEFS + "program t\n" + DECLS + "  println(floor(x), nint(x), opt ?? s, max(i, x), [i, x])\nend program\n")
-        checker = infer(unit, Interp(unit, lambda s: None))
+        checker = infer(unit, Linker(unit))
         self.assertEqual(checker.value_dependent, [])
 
     def test_the_copy_of_a_select_type_or_is_has_the_type_of_its_own_branch(self):
@@ -119,7 +118,7 @@ class TypeOfTests(unittest.TestCase):
                "    case default\n      println(p.area())\n  end select\n"
                "  if f is ca as x then\n    println(x.r)\n  end if\n  if f is re as x then\n    println(x.w)\n  end if\nend program\n")
         unit = parse(src)
-        checker = infer(unit, Interp(unit, lambda s: None))
+        checker = infer(unit, Linker(unit))
         self.assertEqual(checker.errors, [])
         seen = {}
         from boreas.tree import walk
@@ -128,30 +127,6 @@ class TypeOfTests(unittest.TestCase):
             if isinstance(n, FieldAccess) and n.args is None:
                 seen[(n.base.name, n.field)] = str(checker.types[id(n)])
         self.assertEqual(seen, {("p", "r"): "real", ("p", "w"): "real", ("x", "r"): "real", ("x", "w"): "real"})
-
-
-class OracleTests(unittest.TestCase):
-    """Run programs with BOREAS_TYPE_ORACLE: every value the interpreter computes must fit the static type."""
-
-    def run_oracle(self, paths):
-        with tempfile.TemporaryDirectory() as tmp:
-            log = os.path.join(tmp, "oracle.jsonl")
-            for path in paths:
-                subprocess.run([sys.executable, "-m", "boreas", "--interpret", path], cwd=ROOT, stdin=subprocess.DEVNULL,
-                               capture_output=True, env={**os.environ, "BOREAS_TYPE_ORACLE": log}, timeout=120)
-            rows = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
-        return rows
-
-    def test_the_examples_agree_with_the_interpreter(self):
-        paths = sorted(glob.glob(os.path.join(ROOT, "examples", "*.bor")))
-        rows = self.run_oracle(paths)
-        bad = [r for r in rows if "why" in r or "crash" in r]
-        self.assertEqual(bad, [])
-        counts = [r["counts"] for r in rows if "counts" in r]
-        evaluated = sum(c["evaluated"] for c in counts)
-        typed = sum(c["typed"] for c in counts)
-        self.assertGreater(evaluated, 1000)
-        self.assertGreater(typed / evaluated, 0.9)
 
 
 if __name__ == "__main__":

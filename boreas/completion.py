@@ -3,7 +3,7 @@ document that start with the word before the cursor. The document is usually hal
 completion is asked for, so the names are found by scanning its lines, not by parsing it."""
 import re
 
-from .interp import BUILTINS, ELEMENTAL
+from .values import BUILTINS, ELEMENTAL
 from .parser import KEYWORDS, TYPES
 
 # LSP CompletionItemKind values

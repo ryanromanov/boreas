@@ -4,7 +4,7 @@ functions that move the elements of an array of records, loops that change what 
 interpreter, and the two must agree."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import same_as_interpreter, same_or_rejected
+from test_compile import same_as_saved, same_or_rejected
 
 DEFS = """interface figure
   function area(self) -> real
@@ -108,10 +108,10 @@ end subroutine
 class OddCases(unittest.TestCase):
     def out(self, *lines):
         """What the lines print, as a main program; the same lines must also do the same inside a subroutine."""
-        inside = same_as_interpreter(self, DEFS + "subroutine all()\n" + "\n".join("  " + x for x in lines)
+        inside = same_as_saved(self, DEFS + "subroutine all()\n" + "\n".join("  " + x for x in lines)
                                      + "\nend subroutine\nprogram t\n  int :: g\n  g = 1\n  call all()\nend program\n")
         self.assertEqual(inside.returncode, 0, inside.stderr)
-        r = same_as_interpreter(self, program(*lines))
+        r = same_as_saved(self, program(*lines))
         self.assertEqual(inside.stdout, r.stdout)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -237,7 +237,7 @@ class OddCases(unittest.TestCase):
 
     def test_a_subscript_of_a_single_value_stops_when_it_is_reached(self):
         defs = 'function f(int :: v) -> int\n  println("in")\n  return v[1] + 1\nend function\n'
-        r = same_as_interpreter(self, defs + "program t\n  int :: k = 2\n  println(f(k))\nend program\n")
+        r = same_as_saved(self, defs + "program t\n  int :: k = 2\n  println(f(k))\nend program\n")
         self.assertEqual((r.stdout, r.stderr), ("in\n", "error: line 3: 'v' is not an array\n"))
 
     def test_findloc_and_powers(self):
@@ -250,7 +250,7 @@ class OddCases(unittest.TestCase):
         for lines, out in ((["call clean(@g)", "println(g)"], "6\n"), (["call run(@g, clean)", "println(g)"], "6\n"), (["call local(@g)", "println(g)"], "3\n"),
                            (["int :: k", "call run(@k, uses)", "call run(@g, clean)", "println(g, k)"], "1\n6 5\n"), (["int :: k", "call uses(@k)"], "1\n")):
             with self.subTest(lines):                             # (`run` uses g only when it is handed a procedure that does)
-                r = same_as_interpreter(self, state(*lines))
+                r = same_as_saved(self, state(*lines))
                 self.assertEqual((r.returncode, r.stdout), (0, out))
         for lines, message in ((["call uses(@g)"], "'g' is passed as inout to uses, which also uses it directly (line 15)"),
                                (["call deep(@g)"], "'g' is passed as out to deep, which also uses it through peek (line 21)"),
