@@ -1,12 +1,11 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from boreas.interp import Interp
-from boreas.parser import parse
+from boreas import run_source
 
 
 def run(body, decls=""):
     out = []
-    Interp(parse(f"program t\n{decls}\n  println({body})\nend program t\n"), out.append).run()
+    run_source(f"program t\n{decls}\n  println({body})\nend program t\n", out.append)
     return out[0].rstrip("\n")
 
 

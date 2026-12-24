@@ -289,8 +289,8 @@ end program t
 
     def test_printed_program_runs(self):
         out = []
-        from boreas.interp import Interp
-        Interp(parse(to_source(parse(self.SRC.replace("@v = 1", "@v[1] = 1")))), out.append).run()
+        from boreas import run_source
+        run_source(to_source(parse(self.SRC.replace("@v = 1", "@v[1] = 1"))), out.append)
         self.assertEqual(out, ["true"])
 
 

@@ -2,13 +2,12 @@ import os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import GFORTRAN, fixture, read, run_bor, todos
 from boreas.fortran import convert
-from boreas.interp import Interp
-from boreas.parser import parse
+from boreas import run_source
 
 
 def run(expr):
     out = []
-    Interp(parse(f"program t\n  println({expr})\nend program t\n"), out.append).run()
+    run_source(f"program t\n  println({expr})\nend program t\n", out.append)
     return out[0].rstrip("\n")
 
 

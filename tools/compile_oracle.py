@@ -32,7 +32,7 @@ def interpret(path):
     """What the interpreter prints for the program in `path`: [stdout, stderr, exit code], or None when it does not finish."""
     work = tempfile.mkdtemp()                              # (a directory of its own: a file one run writes is not there for the other)
     try:
-        r = run([sys.executable, "-m", "boreas", path], work)
+        r = run([sys.executable, "-m", "boreas", "--interpret", path], work)
         return [r.stdout, r.stderr, r.returncode]
     except subprocess.TimeoutExpired:
         return None

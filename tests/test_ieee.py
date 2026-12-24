@@ -2,7 +2,7 @@ import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import FixtureTests, run_bor, todos
 from boreas.fortran import convert
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
@@ -11,7 +11,7 @@ from boreas.printer import to_source
 def run(body, ieee=True, decls=""):
     out = []
     src = ("use ieee\n\n" if ieee else "") + f"program t\n{decls}\n{body}\nend program\n"
-    Interp(parse(src), out.append).run()
+    run_source(src, out.append)
     return out
 
 

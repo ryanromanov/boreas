@@ -134,12 +134,12 @@ class ParameterAndStringTests(unittest.TestCase):
         text, f = convert("program t\n  character*3 w\n  integer ios\n  read (*, '(A)', iostat=ios) w\n"
                           "  print *, w, ios\nend program t\n")
         self.assertEqual(todos(f), [])
-        from boreas.interp import Interp
+        from boreas import run_source
         out = []
-        Interp(parse(text), out.append, stdin="yesterday\n").run()
+        run_source(text, out.append, stdin="yesterday\n")
         self.assertEqual(out, ["yes 0"])
         out = []
-        Interp(parse(text), out.append, stdin="").run()
+        run_source(text, out.append, stdin="")
         self.assertEqual(out, [" -1"])
 
 

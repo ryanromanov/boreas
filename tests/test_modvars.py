@@ -1,6 +1,6 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
@@ -25,7 +25,7 @@ RNG = ("module rng\n"
 
 def run(body, extra=RNG, stdin=None):
     out = []
-    Interp(parse(f"{extra}program t\n{body}\nend program\n"), out.append, stdin=stdin).run()
+    run_source(f"{extra}program t\n{body}\nend program\n", out.append, stdin=stdin)
     return out
 
 

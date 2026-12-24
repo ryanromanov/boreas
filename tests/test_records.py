@@ -349,7 +349,7 @@ class ProcedureTests(unittest.TestCase):
                "module b\n use a: make\n public function take(point :: p) -> real\n  return p.x\n end function\n"
                " record point\n  real :: x\n end record\nend module\n"
                "program t\n use a: make\n use b: take\n println(take(make()))\nend program")
-        with self.assertRaisesRegex(LangError, "two records share that name"):
+        with self.assertRaisesRegex(LangError, "argument 'p': cannot assign point to point .two types share that name"):
             run_source(src)
 
     def test_distinct_fields_may_be_passed_together(self):

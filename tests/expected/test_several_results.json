@@ -1,0 +1,19 @@
+{
+"ca47fa790ac0ef61": {"test": "SeveralResultsTests.test_a_result_of_the_wrong_type_is_reported_before_running", "code": 1, "stdout": "", "stderr": "error: line 39: cannot assign map to int\n"},
+"e01e372ba48cd756": {"test": "SeveralResultsTests.test_a_result_of_the_wrong_type_is_reported_before_running", "code": 1, "stdout": "", "stderr": "error: line 39: 'm': expected a map[string, real], got a map[string, int]\n"},
+"12893e42c48ee33f": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "false true false\n", "stderr": ""},
+"1d1207cff265ea62": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "{a: 3}\n7\n", "stderr": ""},
+"22fc9dde6e36d5df": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "{1, 2} {1: x}\n", "stderr": ""},
+"371b729675630186": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "{a: [1, 2]} t\n", "stderr": ""},
+"3ce1c33c2e08c1ab": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "false true false\n", "stderr": ""},
+"732010c8f0e1ab3e": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "true\n", "stderr": ""},
+"74a5bb8e02e87980": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "false\n", "stderr": ""},
+"7b34a798191cc215": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "{a: 3} 7\n{a: 4}\n", "stderr": ""},
+"84451f26a554bddf": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "false\n", "stderr": ""},
+"8a759cb76be82e5f": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "false\n", "stderr": ""},
+"b56464bea3a23192": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "false\n", "stderr": ""},
+"d93d193078918afd": {"test": "SeveralResultsTests.test_programs", "code": 1, "stdout": "", "stderr": "error: line 37: 'p' is used before it is assigned\n"},
+"e661ca401b9c08b1": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "9 1\n", "stderr": ""},
+"ead4f241a7841e0d": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "[sq(s=1, n=a name that is long enough), sq(s=2, n=a name that is long enough)] 2\n", "stderr": ""},
+"f56b47fe911795b8": {"test": "SeveralResultsTests.test_programs", "code": 0, "stdout": "{1: 5} 300\n", "stderr": ""}
+}

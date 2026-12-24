@@ -2,8 +2,7 @@ import os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import GFORTRAN, fixture, read, todos
 from boreas.fortran import convert
-from boreas.interp import Interp
-from boreas.parser import parse
+from boreas import run_source
 from boreas.verify import same_output
 
 
@@ -19,7 +18,7 @@ def in_directory(path, work):
 def work_result(path):
     text, findings = convert(read(path), os.path.basename(path))
     out = []
-    Interp(parse(text), out.append).run()
+    run_source(text, out.append)
     return text, findings, out
 
 

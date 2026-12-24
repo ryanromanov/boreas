@@ -35,7 +35,7 @@ def main(names):
             exe = os.path.join(out, name + "_f")
             subprocess.run(["gfortran", "-O2", "-o", exe, f90], capture_output=True)
             rows.append(("gfortran -O2", *timed([exe])))
-        rows.append(("interpreter", *timed([sys.executable, "-m", "boreas", bor], cwd=ROOT)))
+        rows.append(("interpreter", *timed([sys.executable, "-m", "boreas", "--interpret", bor], cwd=ROOT)))
         print(f"== {name}")
         interp = rows[-1][1]
         for label, secs, text in rows:

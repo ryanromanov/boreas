@@ -1449,6 +1449,8 @@ class Checker:
                 else need_problem(args[0].kind) if args[0].kind in ("map", "set") else None
         if problem is None:
             problem = self.argument_problem(name, arg_nodes, args)
+        if problem is None and name == "merge" and len(args) == 3:
+            problem = self.merge_problem(arg_nodes, args)
         if problem is None:
             problem = self.complex_problem(name, args) or self.element_kind_problem(name, arg_nodes) or self.scalar_problem(name, args) \
                 or self.collection_builtin(name, args, arg_nodes) or self.dimension_problem(name, arg_nodes, args) \
@@ -1617,6 +1619,23 @@ class Checker:
         except LangError as err:
             return re.sub(r"^line 0: ", "", str(err))
         return None
+
+    def merge_problem(self, nodes, args):
+        """merge() of two kinds of number (or of a number and a text): a number written out takes the kind of the other when it fits."""
+        a, b = args[:2]
+        if not all(t.known and not t.optional and t.rank >= 0 and t.kind in (*T.NUMBERS, "string", "logical") for t in (a, b)) \
+                or not args[2].known:
+            return None
+        if args[2].kind != "logical":
+            return f"merge(): the mask must be logical, got {args[2].kind}"
+        if a.kind == b.kind:
+            return None
+        for node, t, other in ((nodes[0], a, b), (nodes[1], b, a)):
+            v = self.literal_number(node)
+            if v is not None and (t.kind, other.kind) == ("real", "real32") \
+                    or type(v) is int and other.kind in T.INTEGERS and literal_fits(v, other.kind):
+                return None
+        return f"merge(): both values must have the same type, got {a.kind} and {b.kind}"
 
     def scalar_problem(self, name, args):
         """What is wrong with single values given to a built-in that wants others (all of them plain int, real, logical or
@@ -1920,7 +1939,7 @@ class Checker:
         signature): the interpreter's words, or None."""
         if not (target.known and value.known and target.kind == "interface" and value.kind == "record" and target.rank == value.rank >= 0):
             return None
-        idef, rdef = self.scope.interfaces.get(target.name), self.scope.records.get(value.name)
+        idef, rdef = self.scope.interfaces.get(target.name), self.record_def(value.name)
         if idef is None or rdef is None:
             return None
         from .interp import conformance
@@ -2037,6 +2056,9 @@ class Checker:
                                           and self.record_def(target.name) is self.record_def(value.name)):
                 return None
             return f"cannot assign {b} to {a}"
+        if target.known and value.known and target.kind == value.kind == "record" and target.rank == value.rank > 0:
+            a, b = self.record_def(target.name), self.record_def(value.name)
+            return f"cannot assign {b.name} to {a.name}" if a is not None and b is not None and a is not b else None
         if target.known and value.known and target.kind == "record" and value.kind == "interface" and target.rank == value.rank > 0:
             return f"cannot assign an array of {value.name} to an array of {target.name}: an element may be another record"
         if not (target.known and value.known) or target.kind not in simple or value.kind not in simple:
@@ -2305,6 +2327,13 @@ class Checker:
                 for (target, _), typ in zip(s.targets, f.ret.types):
                     problem = self.assign_problem(self.type_of_node(target), parse(typ, scope), None) \
                         if target is not None and isinstance(typ, str) else None
+                    if target is not None and problem is None:
+                        tt, vt = self.type_of_node(target), parse(typ, scope)
+                        if tt.known and tt.kind in ("map", "set"):
+                            inner = self.collection_problem(tt, None, vt)
+                            problem = f"'{self.map_name(target)}': {inner}" if inner else None
+                        elif vt.known and vt.kind in ("map", "set") and self.plain(tt) and tt.kind in T.SCALAR_KINDS:
+                            problem = f"cannot assign {vt.kind} to {tt.kind}"
                     if problem:
                         self.error(problem, s)
                         break

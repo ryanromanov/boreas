@@ -2405,7 +2405,7 @@ class Interp:
             missing = v.first_unassigned()
             if missing:
                 raise LangError(f"cannot print a {v.rdef.name}: its field '{missing}' has no value yet")
-            return v.rdef.name + "(" + ", ".join(f"{n}={self.show(s[VALUE])}" for n, s in v.fields.items()) + ")"
+            return getattr(v.rdef, "shown", v.rdef.name) + "(" + ", ".join(f"{n}={self.show(s[VALUE])}" for n, s in v.fields.items()) + ")"
         if isinstance(v, MapValue):
             return "{" + ", ".join(f"{self.show(k)}: {self.show(x)}" for k, x in v.data.items()) + "}"
         if isinstance(v, SetValue):
@@ -3870,8 +3870,3 @@ class Interp:
 if os.environ.get("BOREAS_TYPE_ORACLE"):                 # development only: check the type checker against this interpreter
     from .typecheck import install_oracle
     install_oracle(Interp, os.environ["BOREAS_TYPE_ORACLE"])
-
-
-if os.environ.get("BOREAS_COMPILE_CORPUS"):               # development only: collect the programs the tests run
-    from .cgen import install_corpus_dump
-    install_corpus_dump(Interp, os.environ["BOREAS_COMPILE_CORPUS"])

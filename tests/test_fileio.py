@@ -1,6 +1,6 @@
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from boreas.interp import Interp
+from boreas import run_source
 from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
@@ -17,7 +17,7 @@ class FileTests(unittest.TestCase):
     def run_body(self, body, extra="", stdin=None):
         out = []
         src = f"{extra}program t\n{body.replace('PATH', self.path)}\nend program\n"
-        Interp(parse(src), out.append, stdin=stdin).run()
+        run_source(src, out.append, stdin=stdin)
         return out
 
     def fails(self, body, message, extra=""):

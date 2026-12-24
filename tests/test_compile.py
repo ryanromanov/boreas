@@ -25,7 +25,7 @@ def same_as_interpreter(test, source, release=False, name="p"):
         built = boreas("build", path, "-o", exe, *(["--release"] if release else []))
         test.assertEqual(built.returncode, 0, built.stderr)
         compiled = subprocess.run([exe], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
-        interpreted = expected(test, source, lambda: boreas(path))
+        interpreted = expected(test, source, lambda: boreas("--interpret", path))
         if not same_output(source, compiled.stdout, interpreted.stdout):
             test.assertEqual(compiled.stdout, interpreted.stdout, "stdout")
         test.assertEqual(compiled.stderr, interpreted.stderr, "stderr")
@@ -39,7 +39,7 @@ def rejected_alike(test, path, built):
     if not built.stderr.startswith("error: line "):
         return False
     test.assertNotIn("may be missing", built.stderr, "refused before running, so it tests nothing: use same_or_missing")
-    interpreted = expected(test, open(path).read(), lambda: boreas(path))
+    interpreted = expected(test, open(path).read(), lambda: boreas("--interpret", path))
     test.assertEqual(interpreted.stdout, "", "the interpreter ran some of a program with a type error")
     test.assertEqual(built.stderr, interpreted.stderr)
     test.assertEqual(built.returncode, interpreted.returncode)
@@ -72,7 +72,7 @@ def same_or_missing(test, source, missing=None):
         path = os.path.join(tmp, "p.bor")
         with open(path, "w") as f:
             f.write(source)
-        built, interpreted = boreas("emit-c", path), expected(test, source, lambda: boreas(path))
+        built, interpreted = boreas("emit-c", path), expected(test, source, lambda: boreas("--interpret", path))
         test.assertIn("may be missing", built.stderr)
         test.assertEqual((built.stderr, built.returncode, ""), (interpreted.stderr, interpreted.returncode, interpreted.stdout))
         return interpreted
@@ -270,7 +270,7 @@ class ProgramTests(unittest.TestCase):
         # is left before the compiler can do all the interpreter does. When one compiles, move it to tests/compiled.
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "parity", "*.bor"))):
             with self.subTest(os.path.basename(path)):
-                self.assertEqual(boreas(path).returncode, 0, "the interpreter should run it")
+                self.assertEqual(boreas("--interpret", path).returncode, 0, "the interpreter should run it")
                 built = boreas("emit-c", path)
                 self.assertIn("not supported by the compiler yet", built.stderr,
                               "it compiles now: move it to tests/compiled")
@@ -986,7 +986,7 @@ class ErrorTests(unittest.TestCase):
             stdin = b"one\r\ntwo\nthree\rfour"
             compiled = subprocess.run([exe], capture_output=True, input=stdin, timeout=60)
             def run():
-                r = subprocess.run([sys.executable, "-m", "boreas", path], cwd=ROOT, capture_output=True, input=stdin, timeout=60)
+                r = subprocess.run([sys.executable, "-m", "boreas", "--interpret", path], cwd=ROOT, capture_output=True, input=stdin, timeout=60)
                 return subprocess.CompletedProcess([], r.returncode, r.stdout.decode(), r.stderr.decode())
             interpreted = expected(self, source, run, stdin.decode())
             self.assertEqual(compiled.stdout.decode(), interpreted.stdout)

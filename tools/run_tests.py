@@ -7,11 +7,12 @@
 The result is the same as `python3 -m unittest discover -s tests`; only the order differs, and a
 test class that one module imports from another runs once rather than twice. Modules listed in SERIAL
 depend on timing (they send signals and wait), so they run alone after everything else."""
-import argparse, concurrent.futures, os, re, subprocess, sys, time, unittest
+import argparse, concurrent.futures, os, re, subprocess, sys, tempfile, time, unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TESTS = os.path.join(ROOT, "tests")
 SERIAL = {"test_interrupt"}
+CACHE = tempfile.TemporaryDirectory()          # the programs the tests build, away from the user's own
 
 
 def units(only, batch=4):
@@ -41,7 +42,7 @@ def units(only, batch=4):
 
 
 def run(ids):
-    env = dict(os.environ, PYTHONPATH=TESTS + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    env = dict(os.environ, PYTHONPATH=TESTS + os.pathsep + os.environ.get("PYTHONPATH", ""), BOREAS_CACHE=os.environ.get("BOREAS_CACHE", CACHE.name))
     start = time.time()
     p = subprocess.run([sys.executable, "-m", "unittest", *ids], cwd=ROOT, env=env, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL)
