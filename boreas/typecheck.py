@@ -451,7 +451,7 @@ class Checker:
         for node in walk(body):
             if isinstance(node, Decl):
                 declared.setdefault(node.name, set()).add(node.const)
-        for name, consts in declared.items():            # (a name declared both ways, in different blocks, is left alone)
+        for name, consts in declared.items():            # (a name declared both ways, in different blocks, is a mistake: see below)
             self.fixed[name] = "const" if consts == {True} else None
         # what the interpreter's slot of each name says: its intent ("out", "inout", "module", "const", or None for a local)
         # and whether it is an allocatable array (None: not sure)
@@ -476,10 +476,14 @@ class Checker:
             if isinstance(node, Decl):
                 t = env[node.name] = self.decl_type(node, scope)
                 shown = str(node.type) if isinstance(node.type, (MapType, SetType)) else str(t)
-                was, line, before = first.setdefault(node.name, (t, node.line, shown))
+                was, line, before, const = first.setdefault(node.name, (t, node.line, shown, node.const))
                 if (was if was.known else None) != (t if t.known else None) and node.name not in self.outer:
                     self.stmt = node
                     self.error(f"'{node.name}' is declared as {before} on line {line} and as {shown} here: one name has one type in a procedure", node)
+                elif bool(const) != bool(node.const) and node.name not in self.outer:
+                    self.stmt = node
+                    what = ("a constant", "a variable") if const else ("a variable", "a constant")
+                    self.error(f"'{node.name}' is {what[0]} on line {line} and {what[1]} here: give one of them another name", node)
             elif isinstance(node, IsType) and node.var:
                 env[node.var] = Type("interface" if node.type in scope.interfaces else "record", 0, False, node.type)
             elif isinstance(node, SelectType):

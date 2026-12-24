@@ -1293,6 +1293,18 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(same_as_interpreter(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
                                                         "    println(s)\n  end if")).stdout, "[4, 4]\n")
 
+    def test_a_name_is_a_constant_or_a_variable_not_both(self):
+        """In any block of one procedure: reported before running. Another procedure may use the name its own way."""
+        const, var = "const int :: s = 1", "int :: s = 4"
+        for one, two, message in ((const, var, "'s' is a constant on line 3 and a variable here: give one of them another name"),
+                                  (var, const, "'s' is a variable on line 3 and a constant here: give one of them another name")):
+            with self.subTest(one):
+                self.refused(prog(f"  if 1 > 2 then\n    {one}\n    println(s)\n  else\n    {two}\n    println(s)\n  end if"),
+                             "line 6: " + message)
+        self.assertEqual(same_as_interpreter(self, prog(f"  if 1 > 2 then\n    {const}\n    println(s)\n  else\n    const int :: s = 2\n"
+                                                        "    println(s)\n  end if\n  println(f())",
+                                                        f"function f() -> int\n  {var}\n  s = 5\n  return s\nend function\n")).stdout, "2\n5\n")
+
     def test_a_value_that_surely_is_there_can_be_stored_in_a_map(self):
         body = '  int? :: v = 5\n  map[string, int] :: m\n  m = {"q": v}\n  m["r"] = v\n  println(m)'
         self.assertEqual(same_as_interpreter(self, prog(body)).stdout, "{q: 5, r: 5}\n")
