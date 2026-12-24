@@ -114,6 +114,19 @@ class SharedUse:
                     for call in self.scan(f, f.body)[1]:
                         yield from self.look(f, handed, call)
 
+    def too_early(self):
+        """(statement, message) for each starting value that runs a function using a module variable that has no value yet."""
+        waiting = {id(s.slot): s for s in self.interp.starters}
+        for s in self.interp.starters:
+            for f, _ in self.reached(s.func, {}):
+                for slot, line in self.scan(f, f.body)[0].items() if f.body is not None and f is not s.func else ():
+                    if slot in waiting:
+                        late = waiting[slot].decl
+                        yield s.decl, (f"the starting value of '{s.decl.name}' calls {f.name}, which uses '{late.name}' (line {line}) "
+                                       f"before it has its own starting value (line {late.line})")
+                        break
+            del waiting[id(s.slot)]
+
     def look(self, f, given, call):
         node, _, args = call
         consts, params = self.scope(f).consts, {name for _, name, _ in f.params} if f is not None else ()

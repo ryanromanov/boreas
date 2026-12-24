@@ -22,7 +22,7 @@ from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool,
 from .effects import CHANGES, Effects, mark_problem, root_of
 from .interp import NEED_NULL, TEXT, conformance, text_null
 from .kinds import INT_BITS, INT_RANGE
-from .tree import bodies, is_node, statements_in, walk
+from .tree import declared_before, bodies, is_node, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
 
@@ -123,6 +123,9 @@ NULL_LOOP = "a do loop bound cannot be null; check with present() or use ??"    
 PLAIN_FIELD = (*KINDS, "string")
 
 
+LATE = object()    # the value of a module variable that is worked out when the program starts
+
+
 class NotCompiled(Exception):
     """The program uses something the compiler does not handle yet."""
     def __init__(self, what, line=None):
@@ -147,7 +150,7 @@ def all_functions(c):
         by_name = {}
         for f in plain:
             by_name.setdefault(f.name, []).append(f)
-        names, work = set(), [c.unit.program.body, *[f.body for f in c.methods.values()]]
+        names, work = set(), [c.unit.program.body, *[s.func.body for s in c.interp.starters], *[f.body for f in c.methods.values()]]
         while work:
             for n in walk(work.pop()):
                 name = getattr(n, "name", None) if isinstance(n, (Apply, Call, Var)) else getattr(n, "field", None) if isinstance(n, FieldAccess) else None
@@ -155,7 +158,7 @@ def all_functions(c):
                     names.add(name)
                     work.extend(f.body for f in by_name.get(name, ()))
         c._reached = {id(f) for f in plain if f.name in names}
-    return [*[f for f in plain if id(f) in c._reached], *c.methods.values()]
+    return [*[f for f in plain if id(f) in c._reached], *c.methods.values(), *(s.func for s in c.interp.starters)]
 
 
 OPT = "opt__"      # the name an optional value's type goes by in C: r_opt__int, r_opt__string, r_opt__address, ...
@@ -282,6 +285,7 @@ class Compiler:
         self.members = {}               # interface name -> the records that fit it (a value of the interface holds one, tagged 1, 2, ...)
         self.scope = None               # what the procedure being written can see: its own and imported procedures, constants, variables
         self.globals = {}               # id(slot) -> (C name, Type, initial value, name): the module constants and variables in use
+        self.started = {id(s.func) for s in interp.starters}    # the functions that give module variables their starting values
         self.bad_globals = set()        # names in scope that are constants or variables of a kind not handled
         self.typevars = set()           # the names a select type or `is` gives to its copy
         self.tvars = {}                 # id(Case or IsType) -> (C name, Type) of that copy (declared at the start of the function)
@@ -452,6 +456,10 @@ class Compiler:
         if key in self.globals:
             return self.globals[key]
         typ, value, is_array = slot[0], slot[1], slot[2]
+        if key in self.interp.late:                             # its value is worked out when the program starts (program())
+            t = self.result_type(self.interp.late[key].func)
+            g = self.globals[key] = (f"g{len(self.globals)}_{name}", t, LATE, name) if t is not None else None
+            return g
         if isinstance(typ, (MapType, SetType)):                 # a map or set whose keys and values the runtime has
             from .interp import MapValue, SetValue
             t = self.param_type(typ)
@@ -519,6 +527,8 @@ class Compiler:
 
     def global_init(self, g):
         cname, t, v, _ = g
+        if v is LATE:
+            return f"/* {cname}: see below */"
         if t.optional:
             return "\n    ".join(self.fill(cname, (t.name if t.kind in ("record", "interface") else t.kind) + "?", v))
         if t.kind in COLLECTIONS:
@@ -749,7 +759,7 @@ class Compiler:
             return None
         for n in walk(fd.init):
             k = type(n)
-            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.interp.late) \
                     or (k is Apply and not n.bracket and not n.chain and n.name in PURE_BUILTINS and n.name not in owner.funcs
                         and n.name not in owner.records):
                 continue
@@ -798,7 +808,7 @@ class Compiler:
             return None
         for n in walk(fd.init):
             k = type(n)
-            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const") \
+            if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.interp.late) \
                     or (k is Apply and not n.bracket and not n.chain and n.name not in owner.funcs
                         and (n.name in PURE_BUILTINS or n.name in owner.records)):
                 continue
@@ -935,12 +945,18 @@ class Compiler:
         for mod in u.modules.values():
             for f in mod.functions.values():
                 self.cnames[id(f)] = f"f_{mod.name}__{f.name}"
+        for k, s in enumerate(self.interp.starters):
+            self.cnames[id(s.func)] = f"start{k}_{s.func.name}"
         for f in all_functions(self):
             if isinstance(f.ret, ResultList):
                 self.multi_types(f)                      # (refuses what it cannot handle)
             elif f.ret is not None:
                 rt = self.param_type(f.ret)
                 records = rt is not None and rt.kind == "record" and rt.rank >= 1 and not rt.optional       # (an array of records)
+                if id(f) in self.started:                # (a module variable can be of a few more types than a function gives back)
+                    if self.result_type(f) is None:
+                        self.refuse(f"the module variable '{f.name}' ({f.ret})", f.body[0])
+                    continue
                 if rt is None or (rt.rank != 0 and not records and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
                     self.refuse(f"function '{f.name}' returns {f.ret if isinstance(f.ret, str) else str(f.ret) if isinstance(f.ret, (MapType, SetType)) else 'several values'}")
             for typ, name, intent in f.params:
@@ -1000,13 +1016,17 @@ class Compiler:
         """The C struct several results come back in: named by their types, so any two functions that agree on them share one."""
         return "res_" + "_".join(skind(t) if t.rank == 0 else f"{akind(t)}{t.rank}" for t in self.multi_types(f))
 
+    def result_type(self, f):
+        """The Type of what `f` gives back (one value), or None."""
+        return Type("file", 0, True) if f.ret == "file?" and id(f) in self.started else self.param_type(f.ret)
+
     def ret_ctype(self, f):
         """The C type a procedure gives back."""
         if f.ret is None:
             return "void"
         if isinstance(f.ret, ResultList):
             return self.res_name(f)
-        rt = self.param_type(f.ret)
+        rt = self.result_type(f)
         return f"rt_{akind(rt)}_arr" if rt.rank != 0 else cscalar(rt)
 
     def callee_text(self, f):
@@ -1080,7 +1100,7 @@ class Compiler:
                     if x is None:
                         got.append(None)
                         continue
-                    v = self.case_val(x)
+                    v = self.case_val(x, node)
                     if v is NOT_LITERAL or (type(v) is not want and not (want is int and isinstance(v, int) and not isinstance(v, bool)))\
                             or (want is str and not all(0 < ord(ch) < 128 for ch in v)):
                         self.refuse("a case value that is not a literal or a constant of the selector's kind", node)
@@ -1100,25 +1120,18 @@ class Compiler:
             except LangError as err:
                 self.case_errors[id(node)] = str(err).split(": ", 1)[1]
 
-    def case_val(self, x):
+    def case_val(self, x, node):
         """The value of a case value: a literal, or the name of a constant (a local one, or a module's)."""
         v = literal_value(x)
         if v is not NOT_LITERAL or not isinstance(x, Var):
             return v
-        from .interp import coerce
         if x.name in self.locals_of_body:
-            for d in statements_in(self.current_body):
-                if isinstance(d, Decl) and d.name == x.name and d.const and d.dims is None and isinstance(d.type, str):
-                    iv = literal_value(d.init) if d.init is not None else NOT_LITERAL
-                    if iv is NOT_LITERAL:
-                        return NOT_LITERAL
-                    try:
-                        return coerce(d.type, iv, "a constant")
-                    except Exception:
-                        return NOT_LITERAL
-            return NOT_LITERAL
+            decls = [d for d in statements_in(self.current_body) if isinstance(d, Decl)]
+            seen = declared_before(self.current_body, node, x.name)
+            known = self.interp.known_value(x.name, [seen] if seen is not None else [d for d in decls if d.name == x.name], decls, self.scope, self.locals_of_body)
+            return known[0] if known is not None and isinstance(known[0], (int, float, str, bool)) else NOT_LITERAL
         slot = self.scope.consts.get(x.name) if self.scope is not None else None
-        if slot is not None and slot[3] == "const" and not slot[2] and isinstance(slot[1], (int, float, str, bool)):
+        if slot is not None and slot[3] == "const" and id(slot) not in self.interp.late and not slot[2] and isinstance(slot[1], (int, float, str, bool)):
             return slot[1]
         return NOT_LITERAL
 
@@ -1232,6 +1245,10 @@ class Compiler:
             if kind is Return:
                 if f is None or (s.value is None) != (f.ret is None):
                     self.refuse("a return that does not match its procedure", s)
+                if f is not None and id(f) in self.started:      # (the variable itself: see st_return)
+                    self.opt_ok.add(id(s.value))
+                    self.coll_ok_nodes.add(id(s.value))
+                    continue
                 if s.value is None:                              # a plain `return` in a subroutine
                     continue
                 if isinstance(f.ret, (MapType, SetType)):          # a map or set: a variable (copied out) or a literal
@@ -7202,6 +7219,11 @@ class Compiler:
         self.emit(f"goto cycle{self.loop_for(s.label, 'cycle', s.line)};")
 
     def st_return(self, s):
+        if self.func is not None and id(self.func) in self.started:         # a module variable's starting value: handed over, not copied
+            name = self.vars[self.func.name][1]
+            self.emit(f"ret = {name}; memset(&{name}, 0, sizeof {name});")
+            self.emit("goto fn_end;")
+            return
         if self.func is not None and self.func.ret is not None:
             rt = self.param_type(self.func.ret)
             if rt.kind in COLLECTIONS:
@@ -7521,7 +7543,7 @@ class Compiler:
         self.set_scope(f)
         self.declare_vars(f.params, f.body)
         many = self.multi_types(f) if isinstance(f.ret, ResultList) else None
-        rt = self.param_type(f.ret) if f.ret and many is None else None
+        rt = self.result_type(f) if f.ret and many is None else None
         ctype = self.ret_ctype(f)
         head = f"static {ctype} {self.cnames[id(f)]}({self.c_params(f)})"
         self.lines, self.depth, self.line, self.arrays = [], 1, 0, []
@@ -7546,7 +7568,7 @@ class Compiler:
         if many:
             self.emit(f'rt_fail(call_line, "function {f.name} must return {len(many)} values: return a, b");')
         elif f.ret is not None:
-            rname = str(f.ret) if isinstance(f.ret, (MapType, SetType)) or rt.rank != 0 else f.ret if f.ret in self.records or f.ret in self.ifaces or f.ret.endswith("?") else self.param_type(f.ret).kind
+            rname = str(f.ret) if isinstance(f.ret, (MapType, SetType)) or rt.rank != 0 else f.ret if isrec(rt) or f.ret.endswith("?") else self.param_type(f.ret).kind
             self.emit(f'rt_fail(call_line, "function {f.name} must return a {rname}");')
         self.emit("fn_end: ;")
         for k, name in self.arrays:
@@ -7807,6 +7829,8 @@ class Compiler:
         self.emit("fflush(stdout);")
         self.emit("return 0;")
         inits = [f"    {self.global_init(g)}" for g in self.globals.values() if g is not None]
+        for s in self.interp.starters:                          # (the function's result is the variable's own from here on)
+            inits.append(f"    {self.global_for(s.decl.name, s.slot)[0]} = {self.cnames[id(s.func)]}();")
         main = ["static int __attribute__((noinline)) rt_program(void) {           /* (part of main, it would be on main's own stack) */"] + inits + self.lines + ["}", "",
                 "int main(int argc, char **argv) {", "    rt_argc = argc; rt_argv = argv; rt_out = stdout;", "    return rt_run(rt_program);", "}"]
         runtime = open(os.path.join(HERE, "cruntime.h")).read()

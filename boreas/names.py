@@ -272,7 +272,7 @@ def unused_variables(unit):
 
 def undeclared_names(unit, interp):
     """Every undeclared name in a linked unit, in source order, as (line, col, message, length)."""
-    bodies = [(f, interp.scopes[id(f)]) for f in procedures_in(unit)]
+    bodies = [(f, interp.scopes[id(f)]) for f in [*procedures_in(unit), *(s.func for s in interp.starters)]]
     errors = []
     for f, scope in bodies:
         walker = Walker(scope, set(scope.consts) | {name for _, name, _ in f.params} | declared_in(f.body),
