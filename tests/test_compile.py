@@ -1,9 +1,10 @@
-"""The compiler (boreas build): every program must print what the interpreter prints, and fail the way it fails
-(the same message on stderr, the same exit code). Skipped when there is no C compiler."""
+"""The compiler (boreas build): every program must print what the interpreter printed (saved in tests/expected, see saved.py), and
+fail the way it failed (the same message on stderr, the same exit code). Skipped when there is no C compiler."""
 import re, glob, os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cgen import find_compiler
 from boreas.cli import check_errors
+from saved import expected, same_output
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 HAVE_CC = find_compiler() is not None
@@ -15,7 +16,7 @@ def boreas(*args, **kw):
 
 
 def same_as_interpreter(test, source, release=False, name="p"):
-    """Compile `source`, run both, and compare stdout, stderr and the exit code."""
+    """Compile and run `source`, and compare stdout, stderr and the exit code with the interpreter's."""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, name + ".bor")
         exe = os.path.join(tmp, name)
@@ -24,8 +25,9 @@ def same_as_interpreter(test, source, release=False, name="p"):
         built = boreas("build", path, "-o", exe, *(["--release"] if release else []))
         test.assertEqual(built.returncode, 0, built.stderr)
         compiled = subprocess.run([exe], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
-        interpreted = boreas(path)
-        test.assertEqual(compiled.stdout, interpreted.stdout, "stdout")
+        interpreted = expected(test, source, lambda: boreas(path))
+        if not same_output(source, compiled.stdout, interpreted.stdout):
+            test.assertEqual(compiled.stdout, interpreted.stdout, "stdout")
         test.assertEqual(compiled.stderr, interpreted.stderr, "stderr")
         test.assertEqual(compiled.returncode, interpreted.returncode, "exit code")
         return interpreted
@@ -37,7 +39,7 @@ def rejected_alike(test, path, built):
     if not built.stderr.startswith("error: line "):
         return False
     test.assertNotIn("may be missing", built.stderr, "refused before running, so it tests nothing: use same_or_missing")
-    interpreted = boreas(path)
+    interpreted = expected(test, open(path).read(), lambda: boreas(path))
     test.assertEqual(interpreted.stdout, "", "the interpreter ran some of a program with a type error")
     test.assertEqual(built.stderr, interpreted.stderr)
     test.assertEqual(built.returncode, interpreted.returncode)
@@ -70,7 +72,7 @@ def same_or_missing(test, source, missing=None):
         path = os.path.join(tmp, "p.bor")
         with open(path, "w") as f:
             f.write(source)
-        built, interpreted = boreas("emit-c", path), boreas(path)
+        built, interpreted = boreas("emit-c", path), expected(test, source, lambda: boreas(path))
         test.assertIn("may be missing", built.stderr)
         test.assertEqual((built.stderr, built.returncode, ""), (interpreted.stderr, interpreted.returncode, interpreted.stdout))
         return interpreted
@@ -983,8 +985,11 @@ class ErrorTests(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr)
             stdin = b"one\r\ntwo\nthree\rfour"
             compiled = subprocess.run([exe], capture_output=True, input=stdin, timeout=60)
-            interpreted = subprocess.run([sys.executable, "-m", "boreas", path], cwd=ROOT, capture_output=True, input=stdin, timeout=60)
-            self.assertEqual(compiled.stdout, interpreted.stdout)
+            def run():
+                r = subprocess.run([sys.executable, "-m", "boreas", path], cwd=ROOT, capture_output=True, input=stdin, timeout=60)
+                return subprocess.CompletedProcess([], r.returncode, r.stdout.decode(), r.stderr.decode())
+            interpreted = expected(self, source, run, stdin.decode())
+            self.assertEqual(compiled.stdout.decode(), interpreted.stdout)
             self.assertEqual(compiled.returncode, interpreted.returncode)
             self.assertIn(b"three\rfour", compiled.stdout)
 
