@@ -1097,7 +1097,7 @@ def describe(v):
 
 
 # The most digits or characters one of the text built-ins may be asked for (Fortran has no set limit: it stops when
-# memory runs out, which would differ between the interpreter and a compiled program). cruntime.h has the same number.
+# memory runs out, which would differ between the compiler and the program). cruntime.h has the same number.
 MAX_COUNT = 1_000_000
 
 

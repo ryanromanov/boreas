@@ -1,5 +1,5 @@
-"""Records with fields that are matrices (`real[2, 3] :: g`), and array fields of complex numbers. Each program is run compiled and by
-the interpreter, and the two must agree."""
+"""Records with fields that are matrices (`real[2, 3] :: g`), and array fields of complex numbers. What each program prints is
+compared with its saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_as_saved

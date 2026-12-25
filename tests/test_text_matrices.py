@@ -1,5 +1,5 @@
-"""Arrays of text of two and three dimensions (`string[2, 3] :: grid`), and what arrays of text learned with them. Each program
-is run compiled and by the interpreter, and the two must agree."""
+"""Arrays of text of two and three dimensions (`string[2, 3] :: grid`), and what arrays of text learned with them. What each
+program prints is compared with its saved answer."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import boreas, same_as_saved, rejected_alike

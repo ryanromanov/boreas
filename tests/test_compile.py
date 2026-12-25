@@ -1,4 +1,4 @@
-"""The compiler (boreas build): every program must print what the interpreter printed (saved in tests/expected, see saved.py), and
+"""The compiler (boreas build): every program must print its saved answer (tests/expected, see saved.py), and
 fail the way it failed (the same message on stderr, the same exit code). Skipped when there is no C compiler."""
 import re, glob, os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -25,12 +25,12 @@ def same_as_saved(test, source, release=False, name="p"):
         built = boreas("build", path, "-o", exe, *(["--release"] if release else []))
         test.assertEqual(built.returncode, 0, built.stderr)
         compiled = subprocess.run([exe], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
-        interpreted = expected(test, source, lambda: compiled)
-        if not same_output(source, compiled.stdout, interpreted.stdout):
-            test.assertEqual(compiled.stdout, interpreted.stdout, "stdout")
-        test.assertEqual(compiled.stderr, interpreted.stderr, "stderr")
-        test.assertEqual(compiled.returncode, interpreted.returncode, "exit code")
-        return interpreted
+        saved = expected(test, source, lambda: compiled)
+        if not same_output(source, compiled.stdout, saved.stdout):
+            test.assertEqual(compiled.stdout, saved.stdout, "stdout")
+        test.assertEqual(compiled.stderr, saved.stderr, "stderr")
+        test.assertEqual(compiled.returncode, saved.returncode, "exit code")
+        return saved
 
 
 def rejected_alike(test, path, built):
@@ -39,10 +39,10 @@ def rejected_alike(test, path, built):
     if not built.stderr.startswith("error: line "):
         return False
     test.assertNotIn("may be missing", built.stderr, "refused before running, so it tests nothing: use same_or_missing")
-    interpreted = expected(test, open(path).read(), lambda: built)
-    test.assertEqual(interpreted.stdout, "", "part of a program with a type error was run")
-    test.assertEqual(built.stderr, interpreted.stderr)
-    test.assertEqual(built.returncode, interpreted.returncode)
+    saved = expected(test, open(path).read(), lambda: built)
+    test.assertEqual(saved.stdout, "", "part of a program with a type error was run")
+    test.assertEqual(built.stderr, saved.stderr)
+    test.assertEqual(built.returncode, saved.returncode)
     return True
 
 
@@ -61,7 +61,7 @@ def same_or_rejected(test, source):
 
 def same_or_missing(test, source, missing=None):
     """`same_as_saved`, but for a program that uses an optional value as a plain one without dealing with the missing
-    case: the compiler and the interpreter refuse it before running, in the same words. `missing` says whether it is
+    case: it must be refused before running, in the saved words. `missing` says whether it is
     such a program (None: either way), so that a test of something else is not refused unnoticed."""
     found = [m for _, _, m, _ in check_errors(source) if "may be missing" in m]
     if missing is not None:
@@ -73,10 +73,10 @@ def same_or_missing(test, source, missing=None):
         with open(path, "w") as f:
             f.write(source)
         built = boreas("emit-c", path)
-        interpreted = expected(test, source, lambda: built)
+        saved = expected(test, source, lambda: built)
         test.assertIn("may be missing", built.stderr)
-        test.assertEqual((built.stderr, built.returncode, ""), (interpreted.stderr, interpreted.returncode, interpreted.stdout))
-        return interpreted
+        test.assertEqual((built.stderr, built.returncode, ""), (saved.stderr, saved.returncode, saved.stdout))
+        return saved
 
 
 def prog(body, defs=""):
@@ -127,7 +127,7 @@ NULL_LITERAL_MISTAKES = {"size null", "stored null", "assigned null", "null in m
 
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
 class NullLiteralTests(unittest.TestCase):
-    def test_optional_and_null_items_of_literals_are_the_interpreters(self):
+    def test_optional_and_null_items_of_literals_match_the_saved_answers(self):
         for name, (defs, body) in NULL_LITERAL_CASES.items():
             with self.subTest(name):
                 if name in NULL_LITERAL_MISTAKES:
@@ -539,7 +539,7 @@ OPT_MISSING = {
 
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
 class ErrorTests(unittest.TestCase):
-    def test_real32_errors_and_ieee_answers_are_the_interpreters(self):
+    def test_real32_errors_and_ieee_answers_match_the_saved_answers(self):
         for name, body in REAL32_CASES.items():
             with self.subTest(name):
                 done = same_as_saved(self, prog(body))
@@ -548,7 +548,7 @@ class ErrorTests(unittest.TestCase):
             with self.subTest(name + " (use ieee)"):
                 same_as_saved(self, "use ieee\n" + prog(body))
 
-    def test_out_parameter_mistakes_are_the_interpreters(self):
+    def test_out_parameter_mistakes_match_the_saved_answers(self):
         for name, defs in OUT_DEFS.items():
             with self.subTest(name):
                 arg, decl = ("a", "  int[2] :: a = [1, 2]") if "array" in name else ("n", "  int :: n = 3")
@@ -556,7 +556,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, name)
                 self.assertIn("error: line", done.stderr)
 
-    def test_math_function_errors_and_ieee_answers_are_the_interpreters(self):
+    def test_math_function_errors_and_ieee_answers_match_the_saved_answers(self):
         for name, body in MATH_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, prog(body))
@@ -570,7 +570,7 @@ class ErrorTests(unittest.TestCase):
         self.assertIn("mod(5, 0): division by zero", done.stderr)
 
     # One method per group of record cases, so that tools/run_tests.py can run the groups side by side.
-    def records_behave_as_in_the_interpreter(self, defs, cases, missing=()):
+    def records_behave_as_saved(self, defs, cases, missing=()):
         for name, body in cases.items():
             with self.subTest(name):
                 if name in missing:
@@ -585,44 +585,44 @@ class ErrorTests(unittest.TestCase):
                 same_as_saved(self, prog(body, defs))
                 same_as_saved(self, "use ieee\n" + prog(body, defs))
 
-    def test_records_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(RECORD_DEFS, RECORD_CASES)
+    def test_records_behave_as_saved(self):
+        self.records_behave_as_saved(RECORD_DEFS, RECORD_CASES)
 
-    def test_records_2_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(RECORD_DEFS_2, RECORD_CASES_2)
+    def test_records_2_behave_as_saved(self):
+        self.records_behave_as_saved(RECORD_DEFS_2, RECORD_CASES_2)
 
-    def test_records_3_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(RECORD_DEFS_3, RECORD_CASES_3)
+    def test_records_3_behave_as_saved(self):
+        self.records_behave_as_saved(RECORD_DEFS_3, RECORD_CASES_3)
 
-    def test_records_4_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(RECORD_DEFS_4, RECORD_CASES_4)
+    def test_records_4_behave_as_saved(self):
+        self.records_behave_as_saved(RECORD_DEFS_4, RECORD_CASES_4)
 
-    def test_records_5_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(RECORD_DEFS_5, RECORD_CASES_5)
+    def test_records_5_behave_as_saved(self):
+        self.records_behave_as_saved(RECORD_DEFS_5, RECORD_CASES_5)
 
-    def test_interfaces_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(IFACE_DEFS, IFACE_CASES)
+    def test_interfaces_behave_as_saved(self):
+        self.records_behave_as_saved(IFACE_DEFS, IFACE_CASES)
 
-    def test_select_type_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(SELECT_DEFS, SELECT_CASES)
+    def test_select_type_behave_as_saved(self):
+        self.records_behave_as_saved(SELECT_DEFS, SELECT_CASES)
 
-    def test_record_case_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(CASE_DEFS, CASE_CASES)
+    def test_record_case_behave_as_saved(self):
+        self.records_behave_as_saved(CASE_DEFS, CASE_CASES)
 
-    def test_record_fields_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(FIELD_DEFS, FIELD_CASES)
+    def test_record_fields_behave_as_saved(self):
+        self.records_behave_as_saved(FIELD_DEFS, FIELD_CASES)
 
-    def test_optional_records_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(OPT_DEFS, OPT_CASES, OPT_MISSING)
+    def test_optional_records_behave_as_saved(self):
+        self.records_behave_as_saved(OPT_DEFS, OPT_CASES, OPT_MISSING)
 
-    def test_module_records_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(MODULE_DEFS, MODULE_CASES)
+    def test_module_records_behave_as_saved(self):
+        self.records_behave_as_saved(MODULE_DEFS, MODULE_CASES)
 
-    def test_record_strings_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter(STRING_DEFS, STRING_CASES)
+    def test_record_strings_behave_as_saved(self):
+        self.records_behave_as_saved(STRING_DEFS, STRING_CASES)
 
-    def test_formats_behave_as_in_the_interpreter(self):
-        self.records_behave_as_in_the_interpreter("", FORMAT_CASES)
+    def test_formats_behave_as_saved(self):
+        self.records_behave_as_saved("", FORMAT_CASES)
 
     def write(self, source):
         handle, path = tempfile.mkstemp(suffix=".bor")
@@ -631,7 +631,7 @@ class ErrorTests(unittest.TestCase):
             f.write(source)
         return path
 
-    def test_more_built_in_functions_are_compiled_and_match_the_interpreter(self):
+    def test_more_built_in_functions_are_compiled_and_match_the_saved_answers(self):
         """Bit functions, to_integer / to_real / to_logical, nan / infinity / isnan, scan / verify / replace / adjustl / iachar,
         norm2, lbound / ubound, findloc, maxloc of a matrix, pack and spread: every one of these is compiled (not refused)."""
         for name, body in FUNC_CASES.items():
@@ -649,7 +649,7 @@ class ErrorTests(unittest.TestCase):
             with self.subTest(name + " (use ieee)"):
                 same_as_saved(self, "use ieee\n" + prog(FUNC_CASES[name]))
 
-    def test_maps_and_sets_are_compiled_and_match_the_interpreter(self):
+    def test_maps_and_sets_are_compiled_and_match_the_saved_answers(self):
         """Maps and sets of whole numbers and text (locals and parameters): the order the entries were added in, copies, the
         errors, `do ... in`, literals, `==`, and the sizes that make the table grow: all compiled, none refused."""
         for name, body in MAP_CASES.items():
@@ -659,7 +659,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_maps_and_sets_as_record_fields_are_compiled_and_match_the_interpreter(self):
+    def test_maps_and_sets_as_record_fields_are_compiled_and_match_the_saved_answers(self):
         """A record can hold maps and sets: they start empty, are copied with the record, and work like variables."""
         for name, body in RFIELD_CASES.items():
             with self.subTest(name):
@@ -668,7 +668,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_maps_of_sets_and_arrays_and_map_results_are_compiled_and_match_the_interpreter(self):
+    def test_maps_of_sets_and_arrays_and_map_results_are_compiled_and_match_the_saved_answers(self):
         """Sets and arrays that live in a map (changed in place, copied in and out), maps and sets given back by functions."""
         for name, body in NEST_CASES.items():
             with self.subTest(name):
@@ -677,7 +677,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_loops_over_maps_of_sets_and_arrays_match_the_interpreter(self):
+    def test_loops_over_maps_of_sets_and_arrays_match_the_saved_answers(self):
         """`do key, value in m`: the loop keeps the values the map held when it started; a body that replaces, removes or reassigns them
         does not disturb it, and an array of another shape than the loop variable stops the program."""
         for name, body in LOOP_NEST_CASES.items():
@@ -687,12 +687,12 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_entries_of_a_map_used_inside_a_procedure_match_the_interpreter(self):
+    def test_entries_of_a_map_used_inside_a_procedure_match_the_saved_answers(self):
         for name, source in ENTRY_IN_PROC.items():
             with self.subTest(name):
                 same_as_saved(self, source)
 
-    def test_functions_with_several_results_are_compiled_and_match_the_interpreter(self):
+    def test_functions_with_several_results_are_compiled_and_match_the_saved_answers(self):
         """`(q, r) = divmod(a, b)`: results of numbers and logicals, `_`, targets of any kind, conversions, errors."""
         for name, body in MULTI_CASES.items():
             with self.subTest(name):
@@ -701,7 +701,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_functions_that_return_arrays_are_compiled_and_match_the_interpreter(self):
+    def test_functions_that_return_arrays_are_compiled_and_match_the_saved_answers(self):
         """`-> real[]`, `-> real[,]`, `-> int[]`...: the array a function gives back, its conversions and errors."""
         for name, body in ARR_CASES.items():
             with self.subTest(name):
@@ -710,7 +710,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_procedure_parameters_are_compiled_and_match_the_interpreter(self):
+    def test_procedure_parameters_are_compiled_and_match_the_saved_answers(self):
         """Callbacks: functions and subroutines passed by name, with results of numbers, arrays, several values, maps and
         records, passed on, called many times, and the errors inside them."""
         for name, body in PROC_CASES.items():
@@ -720,8 +720,8 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_bessel_functions_exists_and_the_command_line_are_compiled_and_match_the_interpreter(self):
-        """bessel_j0 ... bessel_yn (the C library's, with the interpreter's errors), exists, argument_count, argument."""
+    def test_bessel_functions_exists_and_the_command_line_are_compiled_and_match_the_saved_answers(self):
+        """bessel_j0 ... bessel_yn (the C library's, with Boreas's errors), exists, argument_count, argument."""
         for name, body in SYS_CASES.items():
             with self.subTest(name):
                 source = prog(body)
@@ -729,7 +729,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_complex_numbers_are_compiled_and_match_the_interpreter(self):
+    def test_complex_numbers_are_compiled_and_match_the_saved_answers(self):
         """complex values (scalars, arrays, fields, parameters, results) with Python's own arithmetic, abs, real, aimag, conjg, cmplx,
         sum, product, dot_product, matmul, transpose, printing, and the errors."""
         for name, body in CX_CASES.items():
@@ -739,9 +739,9 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_the_complex_functions_are_compiled_and_match_the_interpreter(self):
+    def test_the_complex_functions_are_compiled_and_match_the_saved_answers(self):
         """sqrt, exp, log, log10, the trigonometric and hyperbolic functions and their inverses of a complex number or array,
-        with their special values and the errors (which are the interpreter's with or without `use ieee`)."""
+        with their special values and the errors (which are Boreas's with or without `use ieee`)."""
         for name, body in CM_CASES.items():
             for ieee in (False, True):
                 with self.subTest(name, ieee=ieee):
@@ -750,9 +750,9 @@ class ErrorTests(unittest.TestCase):
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
                     same_as_saved(self, source)
 
-    def test_map_entries_passed_as_out_or_inout_are_compiled_and_match_the_interpreter(self):
+    def test_map_entries_passed_as_out_or_inout_are_compiled_and_match_the_saved_answers(self):
         """`call bump(@m["a"])`, `call fresh(@m["new"])`, entries of an array or record-field map, an element `@m["k"][2]`, two entries
-        of one map (equal keys are the interpreter's aliasing error), and the missing-key and never-assigned errors."""
+        of one map (equal keys are Boreas's aliasing error), and the missing-key and never-assigned errors."""
         for name, body in ENT_CASES.items():
             with self.subTest(name):
                 source = prog(body, ENT_DEFS)
@@ -760,7 +760,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_conversions_inside_where_match_the_interpreter(self):
+    def test_conversions_inside_where_match_the_saved_answers(self):
         """`real32(b)`, `int32(n)`, `real(n / 2)` in the value or the mask; one that does not fit names its own line."""
         for mask, statement, error in [("b > 2.0", "s = real32(b)", None), ("real32(b) > 2.0", "k = int32(n)", None), ("b > 2.0", "b = real(n / 2)", None),
                                        ("b > 2.0", "b = real(n) / 2", None), ("b > 2.0", "b = sqrt(real(n))", None), ("b > 2.0", "k = int32(b)", None),
@@ -774,7 +774,7 @@ class ErrorTests(unittest.TestCase):
                     self.assertIn("line 7: ", done.stderr)
                     self.assertIn(error, done.stderr)
 
-    def test_need_without_a_value_stops_as_in_the_interpreter(self):
+    def test_need_without_a_value_stops_with_its_message(self):
         """`need(x)` of an absent value: the message, the line and what was printed before."""
         rec = "record r\n  int :: a\nend record\nrecord q\n  r? :: at\nend record\n"
         for body in ("int? :: x\nprintln(1)\nprintln(need(x) + 1)", "string? :: x\nstring :: y\nprintln(1)\ny = need(x)",
@@ -804,7 +804,7 @@ class ErrorTests(unittest.TestCase):
                 done = same_as_saved(self, prog(f'  println(read_line(need(try_open("{tmp}/{name}", "read"))))'))
                 self.assertIn(shown, done.stdout + done.stderr)
 
-    def test_and_or_that_stop_on_the_right_match_the_interpreter(self):
+    def test_and_or_that_stop_on_the_right_match_the_saved_answers(self):
         """The right side runs, and may stop, only when the left does not settle the answer."""
         decls = "logical? :: no\nint[2] :: a = [1, 2]\nint :: i = 3\nint? :: k\n"
         for test, error in (("i > 2 and a[i] > 0", "out of bounds"), ("i < 2 or 1 / (i - 3) > 0", "division by zero"),
@@ -815,7 +815,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 1 if error else 0, done.stderr)
                 self.assertIn(error or "", done.stderr)
 
-    def test_where_is_compiled_and_matches_the_interpreter(self):
+    def test_where_is_compiled_and_matches_the_saved_answers(self):
         """`where mask ... elsewhere ... end where`: masks, nesting, sections, a mask that changes as the body runs, and the error
         messages and lines (an error names the line of its own statement)."""
         for name, body in WHERE_CASES.items():
@@ -826,7 +826,7 @@ class ErrorTests(unittest.TestCase):
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
                     same_as_saved(self, source)
 
-    def test_generators_in_array_literals_are_compiled_and_match_the_interpreter(self):
+    def test_generators_in_array_literals_are_compiled_and_match_the_saved_answers(self):
         """`[i * i do i = 1, 4]`, `[x, (0.0 do i = 1, n)]`, `[(k, -k do k = 1, 3)]`, nested generators, arrays spliced into a literal,
         empty ones, a loop variable that hides another, and the errors."""
         for name, body in GEN_CASES.items():
@@ -837,10 +837,10 @@ class ErrorTests(unittest.TestCase):
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
                     same_as_saved(self, source)
 
-    def test_int8_and_int16_match_the_interpreter(self):
+    def test_int8_and_int16_match_the_saved_answers(self):
         """Arithmetic (checked in the kind of the operands: a literal takes the kind of an int8 or int16 when it fits, a wider kind wins),
         what is stored, conversions, wrapping operators, arrays, sections, allocatable arrays, procedure arguments and results,
-        and every error with the interpreter's words."""
+        and every error with Boreas's words."""
         for name, body in SMALL_CASES.items():
             with self.subTest(name):
                 source = prog("  " + body, SMALL_DEFS)
@@ -848,7 +848,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_int8_and_int16_loops_select_mod_max_min_and_bits_match_the_interpreter(self):
+    def test_int8_and_int16_loops_select_mod_max_min_and_bits_match_the_saved_answers(self):
         """A do loop (its variable is checked each step and once past the end), select case, mod, modulo, max, min (each the
         kind of its operands, a literal making it an int), and the bit functions at the width of the kind."""
         for name, body in SMALL2_CASES.items():
@@ -872,7 +872,7 @@ class ErrorTests(unittest.TestCase):
                         self.assertEqual(built.returncode, 0, built.stderr[-300:])
                         same_as_saved(self, source)
 
-    def test_max_min_and_merge_of_texts_match_the_interpreter(self):
+    def test_max_min_and_merge_of_texts_match_the_saved_answers(self):
         """Single texts and arrays of them: the greatest or least in the order of the characters, or the one the mask chooses."""
         for name, body in TEXTPICK_CASES.items():
             with self.subTest(name):
@@ -881,9 +881,9 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_operators_sections_and_fills_on_arrays_of_texts_match_the_interpreter(self):
+    def test_operators_sections_and_fills_on_arrays_of_texts_match_the_saved_answers(self):
         """`+` and the comparisons with a text or an array of texts on either side, one text filling a whole array or a section,
-        sections read and written (including a section stored from the array itself, which the interpreter reads first), the
+        sections read and written (including a section stored from the array itself, which Boreas reads first), the
         shape errors, and allocatable arrays that are not allocated."""
         for name, body in TAOPS_CASES.items():
             with self.subTest(name):
@@ -892,8 +892,8 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_a_section_stored_from_the_array_itself_matches_the_interpreter(self):
-        """`x[4:1:-1] = x` reverses the array: the interpreter has the whole value before it stores any of it (for every kind)."""
+    def test_a_section_stored_from_the_array_itself_matches_the_saved_answers(self):
+        """`x[4:1:-1] = x` reverses the array: Boreas has the whole value before it stores any of it (for every kind)."""
         for kind, init in (("int", "[1, 2, 3, 4]"), ("real", "[1.0, 2.0, 3.0, 4.0]"), ("int32", "[1, 2, 3, 4]"), ("logical", "[true, true, false, false]")):
             for stmt in ("x[4:1:-1] = x", "x[::-1] = x", "x[2:4] = x[1:3]", "x[1:3] = x[2:4]"):
                 with self.subTest(f"{kind}: {stmt}"):
@@ -902,7 +902,7 @@ class ErrorTests(unittest.TestCase):
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
                     same_as_saved(self, source)
 
-    def test_an_array_of_texts_given_a_first_value_matches_the_interpreter(self):
+    def test_an_array_of_texts_given_a_first_value_matches_the_saved_answers(self):
         """Every element owns a copy of its text (these used to share the source's, and print rubbish)."""
         for name, body in TEXTINIT_CASES.items():
             with self.subTest(name):
@@ -911,7 +911,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_written_lists_of_texts_and_functions_giving_arrays_of_texts_match_the_interpreter(self):
+    def test_written_lists_of_texts_and_functions_giving_arrays_of_texts_match_the_saved_answers(self):
         """`["Ada", name]` wherever an array of texts can go, and `-> string[]`, with the errors of each."""
         for name, body in TEXTLIT_CASES.items():
             with self.subTest(name):
@@ -920,7 +920,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_an_array_of_records_filled_from_one_of_its_own_matches_the_interpreter(self):
+    def test_an_array_of_records_filled_from_one_of_its_own_matches_the_saved_answers(self):
         """The value is copied first: filling used to free the text it was still copying from."""
         for name, body in REFILL_CASES.items():
             with self.subTest(name):
@@ -937,7 +937,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_max_and_min_over_arrays_of_numbers_match_the_interpreter(self):
+    def test_max_and_min_over_arrays_of_numbers_match_the_saved_answers(self):
         """Element by element, with single values used for every element, and the message for shapes that differ."""
         for name, body in MAXMIN_CASES.items():
             with self.subTest(name):
@@ -947,18 +947,18 @@ class ErrorTests(unittest.TestCase):
                 same_as_saved(self, source)
 
     def test_a_literal_next_to_a_real32_or_int32_argument_takes_its_kind(self):
-        """In a call of a built-in function, as in the interpreter (it changes the value, the width and the messages)."""
+        """In a call of a built-in function, as in Boreas (it changes the value, the width and the messages)."""
         for name, body in LITERAL_WIDTH_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, prog(body))
 
-    def test_the_ends_of_the_integer_ranges_and_huge_digit_counts_match_the_interpreter(self):
+    def test_the_ends_of_the_integer_ranges_and_huge_digit_counts_match_the_saved_answers(self):
         """sign, dim and abs at the lowest values (the value, or the message), and counts and widths at and past the limit of 1000000."""
         for name, body in EXTREME_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, prog(body))
 
-    def test_files_are_compiled_and_match_the_interpreter(self):
+    def test_files_are_compiled_and_match_the_saved_answers(self):
         """open, write, writeln, close, read_line (of a file and of the input), files passed to procedures and kept in modules,
         and the errors (a file never opened, closed, opened for the other use, missing, a directory, a bad mode)."""
         for name, body in FILE_CASES.items():
@@ -969,7 +969,7 @@ class ErrorTests(unittest.TestCase):
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
                     same_as_saved(self, source)
 
-    def test_lines_are_read_the_way_the_interpreter_reads_them(self):
+    def test_lines_are_read_at_every_kind_of_line_end(self):
         """A file ends a line at \\n, \\r\\n or a lone \\r, the input only at \\n (the \\r before it is dropped); no last newline is fine."""
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "in.txt"), "wb") as f:
@@ -984,13 +984,13 @@ class ErrorTests(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr)
             stdin = b"one\r\ntwo\nthree\rfour"
             compiled = subprocess.run([exe], capture_output=True, input=stdin, timeout=60)
-            interpreted = expected(self, source, lambda: subprocess.CompletedProcess([], compiled.returncode, compiled.stdout.decode(),
+            saved = expected(self, source, lambda: subprocess.CompletedProcess([], compiled.returncode, compiled.stdout.decode(),
                                                                                      compiled.stderr.decode()), stdin.decode())
-            self.assertEqual(compiled.stdout.decode(), interpreted.stdout)
-            self.assertEqual(compiled.returncode, interpreted.returncode)
+            self.assertEqual(compiled.stdout.decode(), saved.stdout)
+            self.assertEqual(compiled.returncode, saved.returncode)
             self.assertIn(b"three\rfour", compiled.stdout)
 
-    def test_a_loop_over_an_array_of_texts_matches_the_interpreter(self):
+    def test_a_loop_over_an_array_of_texts_matches_the_saved_answers(self):
         """`do name in words`: the loop walks a copy, so the body may change or reallocate the array; also over split(), keys() and the like."""
         for name, body in TEXTLOOP_CASES.items():
             with self.subTest(name):
@@ -999,7 +999,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_out_records_and_text_and_records_given_to_interfaces_match_the_interpreter(self):
+    def test_out_records_and_text_and_records_given_to_interfaces_match_the_saved_answers(self):
         """An out record starts with only the defaults given and every field must be assigned (reading one early, or leaving one
         out, is an error); out text; an out or inout interface; a record passed where an interface is wanted must come back the same kind."""
         for label, defs, cases in (("out", OUTREC_DEFS, OUTREC_CASES), ("iface", OUTI_DEFS, OUTI_CASES)):
@@ -1011,9 +1011,9 @@ class ErrorTests(unittest.TestCase):
                         self.assertEqual(built.returncode, 0, built.stderr[-300:])
                         same_as_saved(self, source)
 
-    def test_two_places_of_one_variable_passed_as_inout_or_out_match_the_interpreter(self):
+    def test_two_places_of_one_variable_passed_as_inout_or_out_match_the_saved_answers(self):
         """swap(@a[1], @a[2]): elements, fields and elements of records of one variable, passed by address; when two are the same place the
-        program stops with the interpreter's message."""
+        program stops with Boreas's message."""
         for name, body in ALIAS_CASES.items():
             with self.subTest(name):
                 source = prog(body, ALIAS_DEFS)
@@ -1026,7 +1026,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_a_function_of_single_values_given_arrays_is_called_for_each_element_like_the_interpreter(self):
+    def test_a_function_of_single_values_given_arrays_is_called_for_each_element(self):
         """shrink(v, 2.0), shrink(v, w): each element in turn; arrays must share a shape; an error inside reports its own line."""
         for name, body in ELEM_CASES.items():
             with self.subTest(name):
@@ -1035,7 +1035,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_the_wrap_around_operators_match_the_interpreter(self):
+    def test_the_wrap_around_operators_match_the_saved_answers(self):
         """+% -% *% wrap around at the width of the result (int or int32), for single values and whole arrays."""
         for name, body in WRAP_CASES.items():
             with self.subTest(name):
@@ -1044,7 +1044,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
                 same_as_saved(self, source)
 
-    def test_gamma_log_gamma_hypot_field_join_achar_and_random_match_the_interpreter(self):
+    def test_gamma_log_gamma_hypot_field_join_achar_and_random_match_the_saved_answers(self):
         """gamma, log_gamma and hypot are CPython's own algorithms (so the last digit agrees), with their errors; field, join, achar, random."""
         for name, body in FUNCS_CASES.items():
             for ieee in (False, True):
@@ -1054,7 +1054,7 @@ class ErrorTests(unittest.TestCase):
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
                     same_as_saved(self, source)
 
-    def test_module_variables_of_arrays_complex_records_maps_and_sets_match_the_interpreter(self):
+    def test_module_variables_of_arrays_complex_records_maps_and_sets_match_the_saved_answers(self):
         """A module's fixed and allocatable arrays, complex numbers, records, maps and sets (each starting with the value the module gives it)."""
         for label, defs, cases in (("arrays", MODVAR_DEFS, MODVAR_CASES), ("collections", MODCOLL_DEFS, MODCOLL_CASES)):
             for name, body in cases.items():
@@ -1065,7 +1065,7 @@ class ErrorTests(unittest.TestCase):
                         self.assertEqual(built.returncode, 0, built.stderr[-300:])
                         same_as_saved(self, source)
 
-    def test_arrays_of_text_are_compiled_and_match_the_interpreter(self):
+    def test_arrays_of_text_are_compiled_and_match_the_saved_answers(self):
         """split, fields and keys give arrays of text; allocate, elements, size, printing, copying, passing to a procedure,
         and the errors (an empty separator, a text array that is not allocated, an index out of range)."""
         for name, body in TA_CASES.items():
@@ -1077,7 +1077,7 @@ class ErrorTests(unittest.TestCase):
                     same_as_saved(self, source)
 
     def test_a_procedure_nothing_calls_is_left_out_whatever_it_holds(self):
-        """The interpreter never looks inside a procedure that is not called, so the compiler does not either (this one has a
+        """Boreas never looks inside a procedure that is not called, so the compiler must not either (this one has a
         subscript of a whole number and an allocatable text); one that is called, directly or through another, is still checked."""
         defs = ("subroutine bump(inout int :: v)\n  @v[1] = 1\nend subroutine\n\n"
                 "function words() -> int\n  allocatable string[,,,] :: s\n  return 1\nend function\n\n"
@@ -1089,8 +1089,8 @@ class ErrorTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("the declaration of 's'", refused.stderr)
 
-    def test_case_constants_field_defaults_and_maxloc_options_are_compiled_and_match_the_interpreter(self):
-        """`case a` and `case lo:hi` with constants (and the interpreter's errors for values that overlap or are empty, which it only
+    def test_case_constants_field_defaults_and_maxloc_options_are_compiled_and_match_the_saved_answers(self):
+        """`case a` and `case lo:hi` with constants (and Boreas's errors for values that overlap or are empty, which it only
         finds when the select runs), a field default that is a constant expression, maxloc/minloc/findloc with `dim` and `back`."""
         for name, defs, body in MISC_CASES:
             for ieee in (False, True):
@@ -1110,7 +1110,7 @@ class ErrorTests(unittest.TestCase):
             self.assertTrue(rejected_alike(self, path, built), built.stderr)
             self.assertIn("line 5: function f must return a real", built.stderr)
 
-    def test_every_error_is_the_interpreters(self):
+    def test_every_error_matches_the_saved_answer(self):
         for name, body in FAILING.items():
             with self.subTest(name):
                 done = same_as_saved(self, prog(body))
@@ -1166,7 +1166,7 @@ class FeatureTests(unittest.TestCase):
     def test_numbers_print_like_python(self):
         same_as_saved(self, prog("  println(0.1 + 0.2, 1.0e22, 1.0e-7, 123456789012345.6, 5.0e-324, 1.7976931348623157e308, -0.0)"))
 
-    def test_endless_recursion_stops_with_the_interpreters_message(self):
+    def test_endless_recursion_stops_with_its_message(self):
         done = same_as_saved(self, "subroutine down(int :: n)\n  call down(n + 1)\nend subroutine\nprogram t\n  call down(1)\nend program\n")
         self.assertIn("nested more than 10000 calls deep", done.stderr)
         defs = "function deep(int :: n) -> int\n  if n == 0 then\n    return 0\n  end if\n  return 1 + deep(n - 1)\nend function\n"
@@ -1233,7 +1233,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  w :: x\n  call s(@x)", arr + "subroutine s(out w :: x)\n  println(x)\nend subroutine\n"), "used as a whole")
 
     def test_a_variable_used_before_its_declaration_has_run_is_refused(self):
-        """The interpreter stops there; the compiled program used to read whatever was in memory."""
+        """The program stops there; the compiled program used to read whatever was in memory."""
         for body in ["  println(v)\n  int :: v = 2", "  int :: v = v + 1", "  int[size(v)] :: v", "  v = 5\n  int :: v",
                      "  if 1 == 2 then\n    int :: v = 3\n  end if\n  println(v)",
                      "  int :: i\n  do i = 1, 2\n    if i == 2 then\n      println(v)\n    else\n      int :: v = i\n    end if\n  end do",
@@ -1253,7 +1253,7 @@ class RefusalTests(unittest.TestCase):
                             '\n  public subroutine other()\n    @mv = "new"\n  end subroutine\n') + main('@mv = "old"', "mv"))
         self.refused(module("int :: mv", "inout int :: a)\n    @mv = mv + 1\n    @a = a + 10") + main("@mv = 1", "@mv"), used)
         same_as_saved(self, module("allocatable int[] :: mv", "int[] :: a)\n    @mv = [7, 8, 9]\n    println(a)") + main("@mv = [1, 2]", "mv"))
-        # an inout or out parameter is a value of its own in the interpreter: looking at the variable inside the call tells them apart
+        # an inout or out parameter is a value of its own in Boreas: looking at the variable inside the call tells them apart
         self.refused(module("int :: mv", "inout int :: a)\n    @a = a + 10\n    println(mv)") + main("@mv = 1", "@mv"), used)
         self.refused(module("int[2] :: mv", "inout int[] :: a)\n    @a[1] = 5\n    println(mv)") + main("@mv = [1, 2]", "@mv"), used)
         self.refused(module("string :: mv", 'out string :: a)\n    @a = "x"\n    println(mv)') + main('@mv = "old"', "@mv"), used)
@@ -1348,7 +1348,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int[2] :: n = 1\n  call s(@n[1], @n)", "subroutine s(out int :: k, out int[] :: j)\n  @k = 1\n  @j = [2, 3]\nend subroutine\n"),
                      "passed as out and also as another argument")
 
-    def test_calls_that_the_interpreter_rejects_are_refused(self):
+    def test_calls_that_cannot_be_made_are_refused(self):
         defs = "subroutine s(inout real[] :: x, real[] :: y)\n  @x[1] = 9.0\nend subroutine\n"
         self.refused(prog("  real[2] :: a = 1.0\n  call s(@a, a)", defs), "is passed as inout and also as another argument")
         self.refused(prog("  int :: n = 1\n  call s(n)", "subroutine s(inout int :: k)\n  @k = 2\nend subroutine\n"), "so mark it: @n")
@@ -1356,7 +1356,7 @@ class RefusalTests(unittest.TestCase):
                      "'n' is a constant and cannot be passed as inout")
         self.refused(prog("  int[3] :: a = [1, 2, 3]\n  int[2, 2] :: m = 1\n  println(mod(a, m))"), "mod() of an array")       # (arrays of two ranks)
 
-    def test_a_program_with_a_type_error_stops_before_it_runs_as_in_the_interpreter(self):
+    def test_a_program_with_a_type_error_stops_before_it_runs(self):
         source = prog('  println("before")\n  int :: n = 2.5\n  println("after")', 'subroutine never()\n  int :: k\n  k = "x"\nend subroutine\n')
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "p.bor")
@@ -1385,8 +1385,8 @@ ARRAY_FIELD_GROUPS = [
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
 class ArrayFieldTests(unittest.TestCase):
     """A whole array field of a record (`x.w`): read as an array, assigned a value or an array, given in a constructor, passed
-    and copied with its record, all the way the interpreter does it (the section `x.w[1:2]` is still refused)."""
-    def test_array_fields_match_the_interpreter(self):
+    and copied with its record, all the way Boreas does it (the section `x.w[1:2]` is still refused)."""
+    def test_array_fields_match_the_saved_answers(self):
         for defs, cases in ARRAY_FIELD_GROUPS:
             for name, body in cases.items():
                 with self.subTest(name):
@@ -1407,13 +1407,13 @@ ENTRY_SECTION_MODULE_PROGRAM = 'program t\n  use reg: rows, put, peek\n  call pu
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
 class EntrySectionTests(unittest.TestCase):
     """A section of an array that lives in a map (`m["a"][2:3]`), read or assigned, and `m[k][i]` of a module's map, the way
-    the interpreter does it: the key is looked up first, then the section checked."""
-    def test_sections_of_map_entries_match_the_interpreter(self):
+    Boreas does it: the key is looked up first, then the section checked."""
+    def test_sections_of_map_entries_match_the_saved_answers(self):
         for name, body in ENTRY_SECTION_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, prog("  " + body, ENTRY_SECTION_DEFS))
 
-    def test_a_modules_map_of_arrays_matches_the_interpreter(self):
+    def test_a_modules_map_of_arrays_matches_the_saved_answers(self):
         same_as_saved(self, ENTRY_SECTION_MODULE + ENTRY_SECTION_MODULE_PROGRAM)
 
 
@@ -1597,10 +1597,10 @@ end program t
 
 
 class OutRecordFieldTests(unittest.TestCase):
-    """An out record starts as the interpreter's blank record: plain and optional fields with no value (each must be
+    """An out record starts as Boreas's blank record: plain and optional fields with no value (each must be
     assigned before it is read, and before the call ends), maps and sets empty, interfaces empty (they may stay so),
     and a field with a default holding it."""
-    def test_out_records_with_more_kinds_of_field_match_the_interpreter(self):
+    def test_out_records_with_more_kinds_of_field_match_the_saved_answers(self):
         for name, body in OUT_RECORD_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, OUT_RECORD_DEFS + body)
@@ -1747,14 +1747,14 @@ end program
 
 
 class TextPartTests(unittest.TestCase):
-    """Assigning to part of a text, as the interpreter does it: the target's bounds first, then the value, which must have
-    the part's length; a step (`s[1:5:2]`) is the interpreter's error when it is reached."""
-    def test_parts_of_texts_match_the_interpreter(self):
+    """Assigning to part of a text, as Boreas does it: the target's bounds first, then the value, which must have
+    the part's length; a step (`s[1:5:2]`) is Boreas's error when it is reached."""
+    def test_parts_of_texts_match_the_saved_answers(self):
         for name, body in TEXT_PART_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, TEXT_PART_DEFS + body)
 
-    def test_part_of_a_module_text_matches_the_interpreter(self):
+    def test_part_of_a_module_text_matches_the_saved_answers(self):
         same_as_saved(self, TEXT_PART_MODULE)
 
 
@@ -1842,9 +1842,9 @@ end program t
 
 
 class ReductionDimTests(unittest.TestCase):
-    """`sum(m, 1)` and the like, as the interpreter has them: the lines in the order it takes them (the first of the other
+    """`sum(m, 1)` and the like, as Boreas has them: the lines in the order it takes them (the first of the other
     dimensions varying fastest), each added, checked or compared as for a whole array; a dimension out of range is its error."""
-    def test_reductions_along_a_dimension_match_the_interpreter(self):
+    def test_reductions_along_a_dimension_match_the_saved_answers(self):
         for name, source in REDUCTION_DIM_CASES.items():
             with self.subTest(name):
                 done = same_or_rejected(self, source)
@@ -1988,9 +1988,9 @@ end program t
 
 class EachElementTests(unittest.TestCase):
     """mod, modulo, sign, dim, atan2, hypot and the bit functions of arrays (and single values beside them), element by
-    element as the interpreter works them out: the shapes checked first, a division by zero or a result too large named
+    element as Boreas works them out: the shapes checked first, a division by zero or a result too large named
     by the arrays' shapes, the other messages by the element."""
-    def test_functions_of_each_element_match_the_interpreter(self):
+    def test_functions_of_each_element_match_the_saved_answers(self):
         for name, source in ELEMENT_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, source)
@@ -2024,8 +2024,8 @@ MAP_ALIAS_CASES = {
 
 class MapEntryAliasTests(unittest.TestCase):
     """Entries of one map and elements of its array entries passed as out or inout in one call: one place only when the keys
-    (and indexes) are equal, which stops the program with the interpreter's message (an element named by its key)."""
-    def test_entries_and_elements_of_one_map_match_the_interpreter(self):
+    (and indexes) are equal, which stops the program with Boreas's message (an element named by its key)."""
+    def test_entries_and_elements_of_one_map_match_the_saved_answers(self):
         for name, source in MAP_ALIAS_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, source)
@@ -2067,8 +2067,8 @@ SELECT_TYPE_RECORD_CASES = {
 
 class SelectTypeRecordTests(unittest.TestCase):
     """select type and `is` on a record (the case is known when compiling: its own, else the first interface it fits, else the
-    default with the record itself) and on a number, text or array (the interpreter's error when the program gets there)."""
-    def test_select_type_and_is_on_records_and_other_values_match_the_interpreter(self):
+    default with the record itself) and on a number, text or array (Boreas's error when the program gets there)."""
+    def test_select_type_and_is_on_records_and_other_values_match_the_saved_answers(self):
         for name, source in SELECT_TYPE_RECORD_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, source)
@@ -2101,9 +2101,9 @@ SECTION_INOUT_CASES = {
 
 
 class SectionInoutTests(unittest.TestCase):
-    """A section passed as inout (`call swap(@a[1:9:2], @a[2:10:2])`): a copy that is written back after the call, as the
-    interpreter does; two sections of one array that share an element are its aliasing error."""
-    def test_sections_passed_as_inout_match_the_interpreter(self):
+    """A section passed as inout (`call swap(@a[1:9:2], @a[2:10:2])`): a copy that is written back after the call, as
+    Boreas does; two sections of one array that share an element are its aliasing error."""
+    def test_sections_passed_as_inout_match_the_saved_answers(self):
         for name, source in SECTION_INOUT_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, source)
@@ -2123,9 +2123,9 @@ TEXT_ARRAY_FUNCTION_CASES = {
 
 
 class TextArrayFunctionTests(unittest.TestCase):
-    """maxloc, minloc, findloc and cshift of an array of texts: texts compared in the order of their characters, as the
-    interpreter compares them, and every text shifted a copy."""
-    def test_loc_functions_and_cshift_of_texts_match_the_interpreter(self):
+    """maxloc, minloc, findloc and cshift of an array of texts: texts compared in the order of their characters, as
+    Boreas compares them, and every text shifted a copy."""
+    def test_loc_functions_and_cshift_of_texts_match_the_saved_answers(self):
         for name, source in TEXT_ARRAY_FUNCTION_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, source)
@@ -2138,7 +2138,7 @@ ARGS_ONCE_CASES = {
 
 
 class ArgsOnceTests(unittest.TestCase):
-    """A call's subscripts and keys run once, in the interpreter as in the compiled program."""
+    """A call's subscripts and keys run once."""
     def test_same_as_saved(self):
         for name, source in ARGS_ONCE_CASES.items():
             with self.subTest(name):
@@ -2219,7 +2219,7 @@ PROC_ARG_ERROR_CASES = {
 
 
 class ProcArgErrorTests(unittest.TestCase):
-    """A procedure argument the interpreter stops at (another signature, a variable, a built-in, ...): the same message there."""
+    """A procedure argument Boreas stops at (another signature, a variable, a built-in, ...): the same message there."""
     def test_same_as_saved(self):
         for name, source in PROC_ARG_ERROR_CASES.items():
             with self.subTest(name):
@@ -2240,7 +2240,7 @@ METHOD_ERROR_CASES = {
 
 
 class MethodErrorTests(unittest.TestCase):
-    """A call of a record's function that the interpreter stops at (no such function, a subroutine, the wrong count, ...)."""
+    """A call of a record's function that Boreas stops at (no such function, a subroutine, the wrong count, ...)."""
     def test_same_as_saved(self):
         for name, source in METHOD_ERROR_CASES.items():
             with self.subTest(name):
@@ -2281,7 +2281,7 @@ CHAIN_ERROR_CASES = {
 
 
 class ChainErrorTests(unittest.TestCase):
-    """A second subscript the interpreter stops at (an array, a map of single values or sets, an entry of another rank)."""
+    """A second subscript Boreas stops at (an array, a map of single values or sets, an entry of another rank)."""
     def test_same_as_saved(self):
         for name, source in CHAIN_ERROR_CASES.items():
             with self.subTest(name):
@@ -2351,7 +2351,7 @@ class CFlagsTests(unittest.TestCase):
                 self.assertIsNotNone(build(src, os.path.join(tmp, "prog")))
 
 
-# sections of a record's array field: read, assigned, passed, and the interpreter's messages
+# sections of a record's array field: read, assigned, passed, and Boreas's messages
 FIELD_SECTION_DEFS = 'record vec\n  real[4] :: v\n  int[3] :: n\n  logical[2] :: b\nend record\nrecord holder\n  vec :: inner\nend record\nsubroutine show(real[] :: a)\n  println(size(a), a)\nend subroutine\nfunction total(vec :: x) -> real\n  return sum(x.v[2:3])\nend function\nsubroutine fill(inout vec :: x)\n  @x.v[1:2] = -1.0\nend subroutine\nsubroutine zero(inout real[] :: a)\n  @a = 0.0\nend subroutine\nsubroutine put(out real[] :: a)\n  @a = [7.0, 8.0]\nend subroutine\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = 1.0\n  @b = 2.0\nend subroutine\nfunction firsts(vec :: x) -> real[]\n  return x.v[1:2] + x.v[3:4]\nend function\n'
 FIELD_SECTION_HEAD = 'program t\n  vec :: x\n  holder :: h\n  vec[2] :: xs\n  int :: k = 2\n  x.v = [1.0, 2.0, 3.0, 4.0]\n  x.n = [5, 6, 7]\n'
 FIELD_SECTION_CASES = {
@@ -2433,7 +2433,7 @@ IFACE_ARRAY_CASES = {'self swap': 'ss = [circle(1.0), circle(2.0)]\n  ss = [ss[2
 
 class FieldDefaultTests(unittest.TestCase):
     def test_defaults_of_record_interface_and_text_fields(self):
-        # Worked out once by the interpreter and written into the record's C default, field by field.
+        # Worked out once while linking and written into the record's C default, field by field.
         for name, body in FIELD_DEFAULT_CASES.items():
             with self.subTest(name):
                 same_as_saved(self, FIELD_DEFAULT_DEFS + "program p\n  use shapes: figure, circle, square, point, path, scene\n  "
@@ -2483,7 +2483,7 @@ class RecordArrayFieldTests(unittest.TestCase):
                 same_as_saved(self, WHERE_TEXT_HEAD + body + "\nend program\n")
 
 
-# an optional value where a plain one is needed: present, or the interpreter's message (each case run both ways)
+# an optional value where a plain one is needed: present, or Boreas's message (each case run both ways)
 OPTIONAL_PLACE_DEFS = 'function noisy(int :: v) -> int\n  println("noisy", v)\n  return v\nend function\nfunction pick(int[] :: a, int? :: k) -> int\n  if present(k) then\n    return a[k]\n  end if\n  return -1\nend function\n'
 OPTIONAL_PLACE_CASES = {
     'element': '  println(a[k])',
@@ -2593,7 +2593,7 @@ class OptionalPlaceTests(unittest.TestCase):
                 same_or_missing(self, OPTIONAL_COMPLEX_DEFS + OPTIONAL_COMPLEX_HEAD + body + "\nend program\n", "absent" in name)
 
     def test_an_optional_value_as_any_argument_of_a_built_in_function(self):
-        # Every argument is worked out first, then the interpreter's checks in its order (left() checks the width first).
+        # Every argument is worked out first, then Boreas's checks in its order (left() checks the width first).
         for name, sig in OPTIONAL_ARG_CALLS:
             n = len(sig)
             for nulls in [()] + [(i,) for i in range(n)] + [tuple(range(n))]:
@@ -2734,7 +2734,7 @@ FIELD_SECTIONS_PROGRAMS = {'basic': 'record inner\n  real[6] :: v\nend record\nr
 
 class FieldSectionsTests(unittest.TestCase):
     def test_two_sections_of_one_array_field_of_a_record_in_one_call(self):
-        # @x.v[1:3] and @x.v[4:6] together (nested fields, steps, texts, out); two that share an element stop as in the interpreter.
+        # @x.v[1:3] and @x.v[4:6] together (nested fields, steps, texts, out); two that share an element stop as in Boreas.
         for name, source in FIELD_SECTIONS_PROGRAMS.items():
             with self.subTest(name):
                 same_as_saved(self, source)
@@ -2847,7 +2847,7 @@ class LastGapsTests(unittest.TestCase):
                 same_as_saved(self, source)
 
     def test_files_that_may_be_absent(self):
-        # file? variables: try_open, present, == null, printed, stored in a plain file (absent: the interpreter's message), ??
+        # file? variables: try_open, present, == null, printed, stored in a plain file (absent: Boreas's message), ??
         for name, source in FILE_GAPS_PROGRAMS.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 same_as_saved(self, source.replace("DIR/", tmp + "/"))

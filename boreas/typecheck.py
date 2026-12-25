@@ -448,7 +448,7 @@ class Checker:
                 declared.setdefault(node.name, set()).add(node.const)
         for name, consts in declared.items():            # (a name declared both ways, in different blocks, is a mistake: see below)
             self.fixed[name] = "const" if consts == {True} else None
-        # what the interpreter's slot of each name says: its intent ("out", "inout", "module", "const", or None for a local)
+        # what the linker's slot of each name says: its intent ("out", "inout", "module", "const", or None for a local)
         # and whether it is an allocatable array (None: not sure)
         self.intent = {name: (slot[3] if len(slot) > 3 else None) for name, slot in scope.consts.items()}
         self.alloc = {name: len(slot) > 4 for name, slot in scope.consts.items()}
@@ -1212,7 +1212,7 @@ class Checker:
         return UNKNOWN
 
     def second_subscript(self, e, name, t, arg_nodes):
-        """`x[...][...]` of anything but an array kept in a map: the interpreter's words."""
+        """`x[...][...]` of anything but an array kept in a map: Boreas's words."""
         if not t.known or t.optional or t.kind in ("proc", "set"):
             return
         if t.kind != "map":
@@ -1235,7 +1235,7 @@ class Checker:
     PLAIN = ("int", "real", "logical", "string")
 
     def plain(self, t):
-        """A known single value (or collection) that is not optional, so that the interpreter looks at it as it is."""
+        """A known single value (or collection) that is not optional, so that Boreas looks at it as it is."""
         return t.known and t.rank == 0 and not t.optional
 
     def collection_binary(self, e, lt, rt):
@@ -1305,7 +1305,7 @@ class Checker:
         return None
 
     def check_collection_call(self, s, env):
-        """`call add(@seen, "x")` and `call remove(@age, "ann")`, in the order the interpreter looks at them."""
+        """`call add(@seen, "x")` and `call remove(@age, "ann")`, in the order Boreas looks at them."""
         from .printer import expr as show
         what = "a set" if s.name == "add" else "a map or a set"
         noun = "member" if s.name == "add" else "key"
@@ -1339,7 +1339,7 @@ class Checker:
         return f"{t.kind}[{', '.join(t.args)}]"
 
     def collection_problem(self, target, node, value):
-        """Why the value `node` (of type `value`) cannot be stored in the declared map or set `target`, in the interpreter's
+        """Why the value `node` (of type `value`) cannot be stored in the declared map or set `target`, in Boreas's
         words (after the place it names and a colon), or None."""
         if not (self.plain(target) and target.kind in ("map", "set") and target.args):
             return None
@@ -1421,7 +1421,7 @@ class Checker:
 
     def check_select(self, subject, groups, node):
         """The subject of a `select case` is a whole number, a string or a logical, and each written-out case value is
-        one of the same type; a name used as a case value must be a constant. The interpreter looks at every value
+        one of the same type; a name used as a case value must be a constant. Boreas looks at every value
         as soon as it reaches the select, whichever case matches."""
         t = self.type_of_node(subject)
         if not t.known or t.optional:
@@ -1541,12 +1541,12 @@ class Checker:
 
     def argument_problem(self, name, arg_nodes, args):
         """What is wrong with the arguments of a built-in, when their types (or, for a number written out, its value) settle it,
-        in the interpreter's words and in the order it looks at them; None when nothing is certain."""
+        in Boreas's words and in the order it looks at them; None when nothing is certain."""
         def plain(t):
             return t.known and t.rank == 0 and not t.optional
         def whole(t):
             return t.kind in T.INTEGERS
-        def shown(node):                 # how the interpreter describes a value written out, or None
+        def shown(node):                 # how Boreas describes a value written out, or None
             if isinstance(node, ArrayLit) and node.items and all(not isinstance(i, Gen) and self.type_of_node(i).known
                                                                  and self.type_of_node(i).rank == 0 for i in node.items):
                 return f"an array of shape ({len(node.items)})"
@@ -1643,7 +1643,7 @@ class Checker:
 
     def complex_problem(self, name, args):
         """What is wrong with a complex number given to a built-in that takes none, or aimag and conjg given another number:
-        a mistake by type, before running. The words are the interpreter's own, asked for with a sample value of each type."""
+        a mistake by type, before running. The words are those of values.py, asked for with a sample value of each type."""
         from .values import Array, LangError
         samples = {"complex": 1 + 1j, "int": 1, "real": 1.5, "logical": True, "string": "a"}
         kinds = [a.kind for a in args]
@@ -1682,7 +1682,7 @@ class Checker:
 
     def scalar_problem(self, name, args):
         """What is wrong with single values given to a built-in that wants others (all of them plain int, real, logical or
-        string: an array might be empty, and then the interpreter never looks at its elements)."""
+        string: an array might be empty, and then Boreas never looks at its elements)."""
         if name == "merge" and len(args) == 3 and all(t.known and t.kind in ("record", "interface") for t in args[:2]) and args[0].name != args[1].name:
             return f"merge(): both values must have the same type, got {args[0].name} and {args[1].name}"
         if not args or not all(a.known and a.rank == 0 and not a.optional and a.kind in ("int", "real", "logical", "string")
@@ -1713,7 +1713,7 @@ class Checker:
 
     def element_kind_problem(self, name, arg_nodes):
         """What is wrong with the kind of the elements of an array given to a reduction (sum of logicals, count of numbers, ...):
-        a mistake by type, before running, also when the array is empty (the interpreter would find no element to object to)."""
+        a mistake by type, before running, also when the array is empty (Boreas would find no element to object to)."""
         if not arg_nodes:
             return None
         if isinstance(arg_nodes[0], ArrayLit) and arg_nodes[0].items and not any(isinstance(i, Gen) for i in arg_nodes[0].items):
@@ -1854,7 +1854,7 @@ class Checker:
 
     def array_problem(self, typ, vt):
         """For a declared array type `typ` (`int[,]`) and a value of type `vt`: "a 2-dimensional int array, not ..." when the
-        value is a single value or an array of another rank (the interpreter's words), else None."""
+        value is a single value or an array of another rank (Boreas's words), else None."""
         if not (isinstance(typ, str) and typ.endswith("]")) or not vt.known or vt.optional:
             return None
         from .values import describe_array_type
@@ -1877,7 +1877,7 @@ class Checker:
         return f"'{pname}' of {f.name} is an array: declare it as {typ}[{',' * (vt.rank - 1)}] :: {pname}"
 
     def construct_problem(self, rdef, e):
-        """`point(1.0, 2.0)` or `point(x = 1.0)`: the interpreter's `construct`, in its order: too many values, a field that
+        """`point(1.0, 2.0)` or `point(x = 1.0)`: checked in the order the linker's `construct` does: too many values, a field that
         must be given, then each value in turn (a name it does not have, a name given twice, a value its field cannot hold)."""
         from .values import fmt_shape
         pos = [a for a in e.args if not isinstance(a, NamedArg)]
@@ -1980,7 +1980,7 @@ class Checker:
 
     def conform_problem(self, target, value):
         """A record stored where an interface is declared, when it lacks a function the interface lists (or has it with another
-        signature): the interpreter's words, or None."""
+        signature): Boreas's words, or None."""
         if not (target.known and value.known and target.kind == "interface" and value.kind == "record" and target.rank == value.rank >= 0):
             return None
         idef, rdef = self.scope.interfaces.get(target.name), self.record_def(value.name)
@@ -2065,7 +2065,7 @@ class Checker:
         return None
 
     def assign_problem(self, target, value, node=False):
-        """Why `value` cannot be stored in `target` (a message like the interpreter's), or None when it can, or when the
+        """Why `value` cannot be stored in `target` (a message like Boreas's), or None when it can, or when the
         checker is not sure (anything but numbers, text and logicals). Where a value is stored, `node` is its expression
         (None when there is none, as for a function's result): then a narrowing without a conversion is a problem too."""
         if node is not False:
@@ -2085,7 +2085,7 @@ class Checker:
             return f"cannot assign {value.kind} to {target.kind}"
         if self.plain(target) and self.plain(value) and "record" in (target.kind, value.kind) or \
                 self.plain(target) and target.kind == "interface" and self.plain(value) and value.kind in T.SCALAR_KINDS:
-            def shown(t):                                   # how the interpreter's type_of names it
+            def shown(t):                                   # how type_of (values.py) names it
                 if t.kind == "record":
                     rdef = self.record_def(t.name)
                     return rdef.name if rdef is not None else None
@@ -2142,7 +2142,7 @@ class Checker:
         return self.types.get(id(node), UNKNOWN)
 
     def write_name(self, t):
-        """How the interpreter names the place `t` writes: `c`, `p.x` (a field), or None when the checker is not sure."""
+        """How Boreas names the place `t` writes: `c`, `p.x` (a field), or None when the checker is not sure."""
         if isinstance(t, Var) or (isinstance(t, Apply) and t.bracket and t.chain is None):
             return t.name
         if isinstance(t, FieldAccess) and t.chain is None:
@@ -2151,7 +2151,7 @@ class Checker:
         return None
 
     def map_name(self, t):
-        """How a message names the map or set `t`: `m`, `b.m`, and `bs.m` for `bs[1].m`, as the interpreter does."""
+        """How a message names the map or set `t`: `m`, `b.m`, and `bs.m` for `bs[1].m`, as Boreas does."""
         if isinstance(t, FieldAccess):
             return f"{self.map_name(t.base)}.{t.field}"
         return getattr(t, "name", "...")
@@ -2182,7 +2182,7 @@ class Checker:
 
     def plain_place(self, e):
         """A variable, an element of one, or a field of one reached through plain subscripts (numbers, names, + - * /), as the
-        interpreter's `plain_path` takes it; a call's result is also a place that has an interface type."""
+        linker's `plain_path` takes it; a call's result is also a place that has an interface type."""
         if isinstance(e, Var):
             return True
         plain = lambda x: isinstance(x, (Num, Str, Bool, Var)) or (isinstance(x, Unary) and plain(x.operand)) \
@@ -2444,7 +2444,7 @@ class Checker:
             from .values import DEFAULTS, base_type
             base = base_type(s.type)
             if base not in DEFAULTS and base not in self.scope.records and base not in self.scope.interfaces:
-                self.error(f"unknown type '{base}'", s)                   # the interpreter's own words when the declaration runs
+                self.error(f"unknown type '{base}'", s)                   # Boreas's own words when the declaration runs
             elif base in self.scope.interfaces and base not in DEFAULTS:
                 if s.type != base:
                     self.error(f"an interface type ('{s.type}') cannot be optional", s)
@@ -2671,7 +2671,7 @@ def ELEMENTAL_OR_BUILTIN():
 
 
 def SCALAR_TYPES():
-    """The parameter types the interpreter's `takes_scalar` accepts: one number, string or logical."""
+    """The parameter types a `takes_scalar` built-in accepts: one number, string or logical."""
     from .values import TYPES
     return set(TYPES) - {"file"}
 
@@ -2694,7 +2694,7 @@ def type_errors(unit, linked):
 
 def stop_before_running(unit, linked):
     """Before a program runs or is compiled: the first mistake `boreas check` is sure of (an undeclared name, a misused call,
-    a type error; by line, then column) stops it as a LangError, so neither the interpreter nor the compiler runs any of a
+    a type error; by line, then column) stops it as a LangError, so nothing runs of a
     program that is certainly wrong. Returns the type checker (for the types it worked out), or None if it failed. A
     failure of either check never stops a program."""
     from .names import undeclared_names

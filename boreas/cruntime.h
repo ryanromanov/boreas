@@ -1,4 +1,4 @@
-/* The runtime of programs compiled by `boreas build`: checked arithmetic, number printing that matches the interpreter
+/* The runtime of programs compiled by `boreas build`: checked arithmetic, number printing that matches values.py
    digit for digit, and the error report. Included once at the top of every generated file. Compile with
    -O2 -std=c11 -ffp-contract=off (never -ffast-math), and -fwrapv; -DBOREAS_RELEASE drops the integer checks,
    -DBOREAS_IEEE is `use ieee` (real arithmetic never stops the program). */
@@ -97,7 +97,7 @@ static const char *rt_i128_text(rt_i128 v, char *buf) {
 }
 
 /* Python's repr of a float: the shortest digits that read back exactly, scientific form when the exponent is
-   below -4 or at least 16 (1e-05, 1e+16), a whole number keeps its .0; NaN and Infinity as the interpreter writes them */
+   below -4 or at least 16 (1e-05, 1e+16), a whole number keeps its .0; NaN and Infinity as println writes them */
 static const char *rt_real_text(double x, char *out) {
     if (x != x) { strcpy(out, "NaN"); return out; }
     if (isinf(x)) { strcpy(out, x > 0 ? "Infinity" : "-Infinity"); return out; }
@@ -149,7 +149,7 @@ static FILE *rt_out;                                  /* where the writers print
 static void rt_write_int(int64_t v) { fprintf(rt_out, "%lld", (long long)v); }
 static void rt_write_real(double v) { char b[48]; fputs(rt_real_text(v, b), rt_out); }
 /* a real32 is written as the shortest text that reads back as the same single-precision value, then as a real is
-   (100.0, 1e-05, 0.1): the digits are tried as the interpreter tries them, parsed as a double and rounded to single */
+   (100.0, 1e-05, 0.1): the digits are tried as Boreas tries them, parsed as a double and rounded to single */
 static const char *rt_real32_text(float x, char *out) {
     if (x != x || isinf(x)) return rt_real_text((double)x, out);
     char b[48];
@@ -210,7 +210,7 @@ static inline int64_t rt_div(int64_t a, int64_t b, int line) {      /* truncates
     }
     return a / b;
 }
-/* an int next to an int8, int16 or int32 goes the interpreter's general way, which words an overflow differently */
+/* an int next to an int8, int16 or int32 goes the general way, which words an overflow differently */
 #ifndef BOREAS_RELEASE
 static inline void rt_overflow_m(int line, int64_t a, char op, int64_t b) {
     rt_i128 r = op == '+' ? (rt_i128)a + b : op == '-' ? (rt_i128)a - b : op == '*' ? (rt_i128)a * b : -(rt_i128)a;
@@ -450,7 +450,7 @@ static double (*volatile rt_fp_y0)(double) = y0;
 static double (*volatile rt_fp_y1)(double) = y1;
 static double (*volatile rt_fp_jn)(int, double) = jn;
 static double (*volatile rt_fp_yn)(int, double) = yn;
-/* the C library's Bessel functions, with the interpreter's errors: NaN (and y at 0) has no real answer, any other infinity is too large */
+/* the C library's Bessel functions, with Boreas's errors: NaN (and y at 0) has no real answer, any other infinity is too large */
 static double rt_bessel(const char *name, double r, bool is_y, bool has_n, int64_t n, double x, int was_int, int line) {
     if (r == r && !isinf(r)) return r;
     bool domain = r != r || (is_y && x == 0.0);
@@ -517,7 +517,7 @@ static const char *rt_arg(const char *name, const char *more) {
 
 static inline void rt_check_step(int64_t step, int line) { if (step == 0) rt_fail(line, "do step cannot be zero"); }
 
-/* a call is one more level of nesting: the interpreter stops at 10000, so does a checked program (not a release one) */
+/* a call is one more level of nesting: a checked program stops at 10000 (not a release one) */
 static int rt_call_line = 0;       /* the line of the call being made: a function that ends without returning reports it */
 #ifndef BOREAS_RELEASE
 static int rt_depth = 0;
@@ -577,7 +577,7 @@ static inline int32_t rt_narrow32(int64_t v, int line, const char *what) {
     return (int32_t)v;
 }
 
-/* ---- 8- and 16-bit integers: the same checks as int32, worked out in 64 bits (the interpreter's words) ---------- */
+/* ---- 8- and 16-bit integers: the same checks as int32, worked out in 64 bits (Boreas's words) ---------- */
 #ifndef BOREAS_RELEASE
 #define RT_CK 1
 #else
@@ -665,7 +665,7 @@ RT_DEFINE_VEC(real32, float)
 RT_DEFINE_VEC(logical, bool)
 RT_DEFINE_VEC(complex, rt_cx)
 
-/* a subscript: in range, or the interpreter's message ("in dimension 2" only for a matrix) */
+/* a subscript: in range, or Boreas's message ("in dimension 2" only for a matrix) */
 static inline void rt_check_index(int64_t i, int64_t n, int dim, int rank, int line) {
 #ifndef BOREAS_RELEASE
     if (i < 1 || i > n) {
@@ -708,7 +708,7 @@ static void rt_same_shape(const int64_t *a, int ra, const int64_t *b, int rb, in
     rt_shape_text(x, a, ra); rt_shape_text(y, b, rb);
     rt_fail(line, "array shape mismatch: %s vs %s", x, y);
 }
-/* max and min over several arrays: the message names the two smallest of the different shapes, as the interpreter does */
+/* max and min over several arrays: the message names the two smallest of the different shapes, as Boreas does */
 static int rt_shape_order(const int64_t *a, int ra, const int64_t *b, int rb) {
     for (int d = 0; d < ra && d < rb; d++) if (a[d] != b[d]) return a[d] < b[d] ? -1 : 1;
     return ra < rb ? -1 : ra > rb;
@@ -775,7 +775,7 @@ static inline bool rt_out_has(const uint64_t *w, int leaf, int64_t at, int64_t i
     return (w[0] >> leaf & 1) || (w[at + 1 + (i >> 6)] >> (i & 63) & 1);
 }
 
-/* the array given for a field of a record in its constructor has the field's shape, or the interpreter's message */
+/* the array given for a field of a record in its constructor has the field's shape, or Boreas's message */
 static inline void rt_check_field_shape(const int64_t *want, int rw, const int64_t *got, int rg, const char *field, const char *rec, int line) {
     if (rt_shape_same(want, rw, got, rg)) return;
     char x[96], y[96];
@@ -981,7 +981,7 @@ static double rt_cx_abs(rt_cx z, int line) {
 }
 /* ---- the complex functions: CPython's cmath (Modules/cmathmodule.c: sqrt, exp, log, log10, sin, cos, tan, asin, acos, atan,
    sinh, cosh, tanh, asinh, acosh, atanh), the same code in 3.10 to 3.13. Each sets rt_cm_errno the way the C99 Annex G notes there
-   do: 0, EDOM (a "math domain error") or ERANGE (a "math range error"); the callers turn those into the interpreter's messages.
+   do: 0, EDOM (a "math domain error") or ERANGE (a "math range error"); the callers turn those into Boreas's messages.
    Every libm call goes through a volatile pointer (or is exact: sqrt, ldexp, fabs, copysign). ------------------------------- */
 static double (*volatile rt_fp_sin)(double) = sin;
 static double (*volatile rt_fp_cos)(double) = cos;
@@ -1371,7 +1371,7 @@ static rt_cx rt_cm_tan(rt_cx z) {
     return r;
 }
 #undef RT_CM_SPECIAL
-/* the function called `fn` (0..15, in the order of RT_CM_NAMES) of z; a domain or range error ends the program with the interpreter's message
+/* the function called `fn` (0..15, in the order of RT_CM_NAMES) of z; a domain or range error ends the program with Boreas's message
    (Python raises there whether or not the file says `use ieee`) */
 static const char *const rt_cm_names[16] = {"sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"};
 static rt_cx rt_cm_call(int fn, rt_cx z, int line) {
@@ -1402,7 +1402,7 @@ RT_DEFINE_WRITE(real32, float, rt_write_real32)
 RT_DEFINE_WRITE(logical, bool, rt_write_bool)
 RT_DEFINE_WRITE(complex, rt_cx, rt_write_complex)
 
-/* sum and product of whole numbers are worked out exactly and checked once at the end, as the interpreter does */
+/* sum and product of whole numbers are worked out exactly and checked once at the end, as Boreas does */
 static inline void rt_check_range(rt_i128 v, bool big, int64_t lo, int64_t hi, const char *name, int bits, int line) {
 #ifndef BOREAS_RELEASE
     if (big && bits == 1) rt_fail(line, "%s(): integer overflow (the result does not fit in 64 bits)", name);
@@ -1438,7 +1438,7 @@ static void rt_matmul_check(int64_t inner_a, int64_t inner_b, int line) {
     if (inner_a != inner_b) rt_fail(line, "matmul(): inner dimensions differ (%lld vs %lld)", (long long)inner_a, (long long)inner_b);
 }
 
-/* ---- real32: single precision, worked out as the interpreter does -------------------------------------------------- */
+/* ---- real32: single precision, worked out as Boreas does -------------------------------------------------- */
 
 /* the nearest single-precision value to a double; a finite number too large for real32 stops the program (unless
    `use ieee`), and the message shows the double as Python does */
@@ -1516,7 +1516,7 @@ static inline void rt_check_extent(int64_t n, int line) {
 }
 
 /* ---- sections: a[lo:hi:step, i, :] ---------------------------------------------------------------------------- */
-/* checked as the interpreter does, one dimension at a time: the step, the ends, then the bounds (an empty section is never out of bounds) */
+/* checked as Boreas does, one dimension at a time: the step, the ends, then the bounds (an empty section is never out of bounds) */
 static inline void rt_check_step_nonzero(int64_t step, int line) { if (step == 0) rt_fail(line, "the step of a section cannot be zero"); }
 static inline void rt_check_backwards(int64_t step, const char *name, int64_t n, int line) {
     if (step < 0) rt_fail(line, "a section with a negative step needs both ends: write %s[%lld:1:%lld] to run backwards", name, (long long)n, (long long)step);
@@ -1619,7 +1619,7 @@ static inline int64_t rt_modulo(int64_t a, int64_t b, int line) {
 }
 static inline double rt_fmodulo(double a, double b, int a_int, int b_int, int line) {
 #ifdef BOREAS_IEEE
-    (void)a_int; (void)b_int; (void)line;                 /* as the interpreter's IEEE fallback: a zero divisor or a NaN quotient
+    (void)a_int; (void)b_int; (void)line;                 /* as ieee_math in values.py: a zero divisor or a NaN quotient
                                                               gives NaN, an infinite quotient Infinity */
     if (b == 0.0) return NAN;
     double q = a / b;
@@ -1631,7 +1631,7 @@ static inline double rt_fmodulo(double a, double b, int a_int, int b_int, int li
     double q = a / b;
     if ((b == 0.0 || q - q != 0) && rt_args_shown) rt_fail(line, "%s: division by zero", rt_args_shown);
     if (b == 0.0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));
-    if (q - q != 0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));     /* (the interpreter words every failure of modulo so) */
+    if (q - q != 0) rt_fail(line, "modulo(%s, %s): division by zero", rt_shown(a, a_int, x), rt_shown(b, b_int, y));     /* (Boreas words every failure of modulo so) */
     return a - floor(q) * b;
 #endif
 }
@@ -1667,7 +1667,7 @@ static inline int64_t rt_cshift_source(int64_t p, int64_t shift, int64_t n, int6
     int64_t s = ((shift % n) + n) % n;
     return p + (((c + s) % n) - c) * stride;
 }
-/* three arrays that must share a shape (merge): the message names the two smallest different shapes, as the interpreter does */
+/* three arrays that must share a shape (merge): the message names the two smallest different shapes, as Boreas does */
 static int rt_shape_less(const int64_t *a, int ra, const int64_t *b, int rb) {
     for (int d = 0; d < ra && d < rb; d++) if (a[d] != b[d]) return a[d] < b[d];
     return ra < rb;
@@ -1910,7 +1910,7 @@ static rt_file rt_open(rt_str name, rt_str mode, bool must, int line, bool *ok) 
     *ok = true;
     return f;
 }
-static void rt_write_file(rt_file f) {                                 /* as the interpreter shows one: file(name) */
+static void rt_write_file(rt_file f) {                                 /* as Boreas shows one: file(name) */
     if (f && f->name) fprintf(rt_out, "file(%s)", f->name); else fputs("file(unopened)", rt_out);
 }
 /* the open file an expression names; want is 0 for any, 1 for reading, 2 for writing */
@@ -2056,7 +2056,7 @@ static double rt_py_lgamma(double x) {
     if (isinf(r)) rt_gm_errno = 2;
     return r;
 }
-/* gamma(x) or log_gamma(x) as Python's math.gamma / math.lgamma give it, with the interpreter's errors */
+/* gamma(x) or log_gamma(x) as Python's math.gamma / math.lgamma give it, with Boreas's errors */
 static double rt_gamma_call(bool lg, double x, int was_int, int line) {
     rt_gm_errno = 0;
     double r = lg ? rt_py_lgamma(x) : rt_py_tgamma(x);
@@ -2265,14 +2265,14 @@ static rt_str rt_achar(int64_t i, int line) {
     char c = (char)i;
     return rt_str_new(&c, 1, line);
 }
-static double rt_random(void) {                       /* any generator will do: the interpreter's is not seeded either */
+static double rt_random(void) {                       /* any generator will do: the numbers are never the same in two runs */
     static uint64_t state = 0;
     if (!state) { state = (uint64_t)time(NULL) * UINT64_C(0x9E3779B97F4A7C15) ^ (uint64_t)getpid() * UINT64_C(0xBF58476D1CE4E5B9); if (!state) state = 1; }
     state ^= state >> 12; state ^= state << 25; state ^= state >> 27;
     return (double)((state * UINT64_C(2685821657736338717)) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-/* ---- formatting text: text, tf, right, left, fixed, scientific, general (ported from the interpreter's own) ---- */
+/* ---- formatting text: text, tf, right, left, fixed, scientific, general (as values.py does it) ---- */
 static rt_str rt_str_cstr(const char *s, int line) { return rt_str_new(s, (int64_t)strlen(s), line); }
 static rt_str rt_text_int(int64_t v, int line) { char b[32]; snprintf(b, sizeof b, "%lld", (long long)v); return rt_str_cstr(b, line); }
 static rt_str rt_text_real(double v, int line) { char b[48]; return rt_str_cstr(rt_real_text(v, b), line); }
@@ -2431,7 +2431,7 @@ static char *rt_snprintf_alloc(const char *fn, int line, const char *fmt, int64_
     snprintf(p, (size_t)n + 1, fmt, (int)prec, x);
     return p;
 }
-/* NaN / Infinity as the interpreter writes them in a field of `width` (-1: no width); 0 for an ordinary number */
+/* NaN / Infinity as println writes them in a field of `width` (-1: no width); 0 for an ordinary number */
 static int rt_special(double x, int64_t width, char *out) {
     if (x != x) { if (width < 0 || width == 0 || width >= 3) strcpy(out, "NaN"); else { memset(out, '*', (size_t)width); out[width] = 0; } return 1; }
     if (isinf(x)) {

@@ -1,5 +1,5 @@
-"""Arrays of complex numbers: pack, merge, where, sums of nothing, products with other kinds, two elements passed to one call; and the
-line an error inside `where` or `else if` names. Each program is run compiled and by the interpreter, and the two must agree."""
+"""Arrays of complex numbers: pack, merge, where, sums of nothing, products with other kinds, two elements passed to one call;
+and the line an error inside `where` or `else if` names. What each program prints is compared with its saved answer."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import boreas, rejected_alike, same_as_saved

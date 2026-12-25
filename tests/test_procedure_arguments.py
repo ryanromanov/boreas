@@ -1,6 +1,6 @@
 """What a call hands over: an array of another kind of number, an optional value, or an array for a function that takes one value,
-to a procedure called by name, through a procedure parameter, or as a record's or an interface value's function. Each program is
-run compiled and by the interpreter, and the two must agree."""
+to a procedure called by name, through a procedure parameter, or as a record's or an interface value's function. What each program
+prints is compared with its saved answer."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import boreas, rejected_alike, same_as_saved

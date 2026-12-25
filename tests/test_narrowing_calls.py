@@ -1,5 +1,5 @@
-"""A value given to a narrower parameter is converted by name (`int8(n)`) however the procedure is called: by its name, as a record's
-or an interface's function, or through a procedure parameter."""
+"""A value given to a narrower parameter is converted by name (`int8(n)`) however the procedure is called: by its name, as a
+record's or an interface's function, or through a procedure parameter."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors

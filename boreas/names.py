@@ -1,9 +1,9 @@
 """Finds names that are used but never declared, for `boreas check` and `boreas lsp`, without
-running the program. It follows the interpreter's rules for what each procedure can see.
+running the program. It follows Boreas's rules for what each procedure can see.
 
 A name declared anywhere in a procedure counts as declared, even if the use comes first or the
 declaration is in a branch: only the program's path decides whether that fails, and an error
-reported here should always be a real one. The interpreter still catches those cases when it
+reported here should always be a real one. The compiler still catches those cases when it
 runs them."""
 from types import SimpleNamespace
 from .effects import mark_problem, types_in
@@ -150,7 +150,7 @@ class Walker:
 
     def arguments(self, args):
         """A bare name that is a procedure (and no variable) is how a call passes a callback."""
-        for a in args:                                  # (a built-in passed so stops when the call is reached, as the interpreter says)
+        for a in args:                                  # (a built-in passed so stops when the call is reached, as Boreas says)
             if not (isinstance(a, Var) and a.name not in self.variables
                     and (a.name in self.scope.funcs or a.name in BUILTINS or a.name in ELEMENTAL)):
                 self.expr(a)

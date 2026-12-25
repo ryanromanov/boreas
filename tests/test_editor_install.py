@@ -1,4 +1,5 @@
-"""editors/graupel: install.sh copies the scripts into Graupel's scripts folder; the Check script reports what boreas check finds."""
+"""editors/graupel: install.sh copies the scripts into Graupel's scripts folder; the Check script reports what boreas check
+finds."""
 import os
 import shlex
 import subprocess

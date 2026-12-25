@@ -4,7 +4,7 @@
 It reads the types and conversions the type checker worked out (typecheck.py) and never works them out again. A program
 that uses anything outside the subset is refused as a whole, with a message that names the construct and its line: no
 partial code is ever written. Every operation is emitted as three-address code (each part into a temporary, in source
-order), so the order of evaluation, and of any output or error, is the interpreter's.
+order), so the order of evaluation, and of any output or error, is Boreas's.
 
 The subset so far: `int`, `int32`, `int16`, `int8`, `real`, `real32` and `logical` values and arrays of them (up to three dimensions, element by
 element or whole), `if`, `do`, `do while`, `exit`, `cycle`, `stop`, `return`, `print`/`println`, and functions and
@@ -81,7 +81,7 @@ WRITERS.update(map="rt_write_collection", set="rt_write_collection", complex="rt
 
 
 CONVERTERS = ("real", "real32", "int", "int32", "int8", "int16", "int64")
-# What the interpreter says when a built-in function's first argument is an absent optional value, by function.
+# What Boreas says when a built-in function's first argument is an absent optional value, by function.
 NULL_ARG = {**{n: f"{n}() cannot be used with null" for n in (
                 "abs", "acos", "acosh", "aint", "anint", "asin", "asinh", "atan", "atanh", "ceiling", "cos", "cosh", "erf", "erfc",
                 "exp", "floor", "gamma", "log", "log10", "log_gamma", "nint", "sin", "sinh", "sqrt", "tan", "tanh", "cmplx")},
@@ -94,7 +94,7 @@ NULL_ARG = {**{n: f"{n}() cannot be used with null" for n in (
             "fixed": "fixed(): needs a real or integer number, got null",
             "achar": "achar(): needs a character code from 0 to 1114111, got null",
             "iachar": "iachar(): needs a one-character string, got null"}
-# A built-in function of several arguments, any of which may be an absent optional value: the checks the interpreter makes
+# A built-in function of several arguments, any of which may be an absent optional value: the checks Boreas makes
 # once they are all worked out, in its order, as (position, message); "types" names every argument's type, or null.
 WIDTH, NUMBER = "the width must be a whole number of 0 or more, got null", "needs a real or integer number, got null"
 NULL_CALL = {**{n: "types" for n in ("atan2", "hypot", "sign", "dim", "cmplx", "mod", "modulo")},
@@ -144,7 +144,7 @@ def f_name(name):
 def all_functions(c):
     """Every procedure of the program that can run: the plain ones, the modules' ones, then the functions of the records. A plain
     or module procedure whose name is never mentioned by anything that can run (the program, a procedure it mentions, a record's
-    function) is left out: the interpreter never looks inside it either, so what it holds cannot matter."""
+    function) is left out: it never runs, so what it holds cannot matter."""
     plain = [*c.unit.functions.values(), *[f for m in c.unit.modules.values() for f in m.functions.values()]]
     if getattr(c, "_reached", None) is None:
         by_name = {}
@@ -300,28 +300,28 @@ class Compiler:
         self.procs_here = {}            # the procedure parameters of the procedure being written
         self.gen_ok = set()             # the generators an array literal has checked
         self.case_values = {}           # the value of each case value (a literal or a constant's value)
-        self.case_errors = {}           # a select whose case values the interpreter will reject when it runs -> its message
+        self.case_errors = {}           # a select whose case values Boreas will reject when it runs -> its message
         self.where_assigns = {}         # each assignment inside a `where` -> (the plain assignment of the new array, its Pre)
         self.nested_gets = set()        # get(m, k) of a map of sets or arrays where it is handled: the left of ??, printed, compared with null
         self.entry_ins = {}             # each map entry passed as `in` next to another entry of its map -> the same
         self.entry_infos = {}           # each map entry passed as out or inout -> what entry_arg found
         self.copy_ins = set()           # `in` arguments that hold something the call may change: the procedure gets a copy
         self.alias_ins = set()          # `in` arguments `a[j]` beside an out or inout element of `a`: their address is compared too
-        self.proc_errors = {}           # an argument for a procedure parameter that the interpreter stops at -> its message
-        self.method_errors = {}         # x.f(...) that the interpreter stops at -> (whether the arguments run first, message or [(tags, message)])
-        self.chain_errors = {}          # x[...][...] that the interpreter stops at -> (what runs first: "key", "entry" or "array", message)
+        self.proc_errors = {}           # an argument for a procedure parameter that Boreas stops at -> its message
+        self.method_errors = {}         # x.f(...) that Boreas stops at -> (whether the arguments run first, message or [(tags, message)])
+        self.chain_errors = {}          # x[...][...] that Boreas stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
         self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
         self.size_known = set()                    # arguments of size() that are array fields of a variable: the record says the size
         self.shape_only = set()                    # arguments of shape(), lbound() and ubound(): no element is read
         self.iface_literals = set()      # the array literals stored item by item into an array of interface values (for every body)
-        self.filled = {}                 # id(field) -> (record, field, the interpreter's value of its default), for fill_field
+        self.filled = {}                 # id(field) -> (record, field, the linker's value of its default), for fill_field
         self.opt_lits = {}               # id of an array literal with optional items -> the kind its store names, or "print"
         self.key_names = {}              # id of a key -> how a message names the map or set it is a key of
         self.lit_has = {}                # id of such a literal, once worked out -> the C flags of its optional items
         self.lit_stored = set()          # ids of array literals printed or stored (worked out there, never as "hold")
         self.null_calls = set()          # the built-in calls given optional values, worked out by null_call (for every body)
-        self.null_msgs = {}             # node -> the interpreter's message when it is an absent optional value (for every body)
+        self.null_msgs = {}             # node -> Boreas's message when it is an absent optional value (for every body)
 
     # -- refusing what is not handled ---------------------------------------------------------------------------
     def refuse(self, what, node=None, line=None):
@@ -416,7 +416,7 @@ class Compiler:
 
     def visible(self, name, node=None):
         """A record or interface can be named here only if this procedure (or the program) defines or imported it: anything else
-        is the interpreter's run-time error 'unknown type'."""
+        is Boreas's run-time error 'unknown type'."""
         base = name[:-1] if name.endswith("?") else name
         base = base[:-2] if base.endswith("[]") else base
         if (base in self.records or base in self.ifaces) and self.scope is not None and \
@@ -541,7 +541,7 @@ class Compiler:
                 val = self.cell_for(x, t.args[1]) if t.kind == "map" else "rt_ki(0)"
                 lines.append(f"rt_map_put(&{cname}, {self.cell_for(k, t.args[0])}, {val}, 0);")
             return "\n    ".join(lines)
-        if t.rank > 0 and (isrec(t) or t.kind == "string"):         # each element written out as the interpreter has it
+        if t.rank > 0 and (isrec(t) or t.kind == "string"):         # each element written out as Boreas has it
             if v is None:
                 return f"/* {cname}: not allocated */"
             shape = list(v.shape) + [1] * (3 - len(v.shape))
@@ -648,7 +648,7 @@ class Compiler:
                     self.multi_types(f)                          # (refuses what it cannot handle)
                 elif f.ret is not None and (rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "record", "interface") or rt.optional))):
                     self.refuse(f"function '{fname}' of interface '{name}' returns {f.ret}", line=idef.line)
-        for name in self.records:                                # a record that says it fits must (the interpreter checks it too)
+        for name in self.records:                                # a record that says it fits must (Boreas checks it too)
             for iname, _ in self.records[name].implements:
                 if iname not in self.ifaces:
                     self.refuse(f"record '{name}' fits the unknown interface '{iname}'", line=self.records[name].line)
@@ -750,7 +750,7 @@ class Compiler:
         return None
 
     def folded_default(self, fd, rdef):
-        """The default of field `fd` worked out now by the interpreter itself, when it is made only of literals, constants and
+        """The default of field `fd` worked out now by the linker, when it is made only of literals, constants and
         built-in functions (so it gives the same value every time a record is made): a list of C texts (one value, or one per
         element of an array field), or None."""
         from .values import PURE_BUILTINS, coerce, Array
@@ -800,7 +800,7 @@ class Compiler:
         return out
 
     def fold_default(self, fd, rdef):
-        """The interpreter's value of the default of field `fd`, when it is made only of literals, constants, built-in functions
+        """The linker's value of the default of field `fd`, when it is made only of literals, constants, built-in functions
         and records (so it is the same every time a record is made), else None."""
         from .values import PURE_BUILTINS
         owner = self.linked.owner.get(id(rdef)) if rdef is not None else None
@@ -840,7 +840,7 @@ class Compiler:
         return out
 
     def fill(self, path, typ, x):
-        """The C statements that set `path` (not set before) of type `typ` (a field's type) to the interpreter's value `x`, or None
+        """The C statements that set `path` (not set before) of type `typ` (a field's type) to the value `x` the linker found, or None
         when it is not one the compiler writes out."""
         from .values import Record, NULL
         if typ.endswith("?"):
@@ -879,7 +879,7 @@ class Compiler:
 
     def field_default(self, fd, todo, rdef=None):
         """The C text of the default of field `fd`: a literal of the field's own kind (or a whole number for a real), or a constant
-        expression the interpreter works out here; for an array field a list of texts, one per element."""
+        expression the linker works out here; for an array field a list of texts, one per element."""
         if self.fopt(fd):                                   # `int? :: limit = 10`: there, with the default (or absent: `= null`)
             if isinstance(fd.init, Null):
                 return f"d_{self.ftype(fd)}()"
@@ -920,7 +920,7 @@ class Compiler:
                 return f"{float(v)!r}f"
         elif fd.type == "real" and v == v and abs(v) < 1e300:
             return repr(v)
-        elif fd.type == "real32" and abs(v) <= 3.4028234663852886e38:       # rounded to single precision, as the interpreter does
+        elif fd.type == "real32" and abs(v) <= 3.4028234663852886e38:       # rounded to single precision, as Boreas does
             return f"((float){v!r})"
         self.refuse(f"the default of field '{fd.name}'", line=fd.line)
 
@@ -1084,7 +1084,7 @@ class Compiler:
 
     def check_select(self, subject, groups, node):
         """`select case`: the subject is a whole number, text or logical; every case value is a literal of that kind (a range of
-        whole numbers or text, or one logical), as anything else is checked by the interpreter when the select runs."""
+        whole numbers or text, or one logical), as anything else is checked by Boreas when the select runs."""
         t = self.types.get(id(subject))
         if t is None or t.rank != 0 or t.kind not in (*WHOLE, "string", "logical"):
             self.refuse("a select case on anything but a whole number, text or logical", node)
@@ -1109,7 +1109,7 @@ class Compiler:
                     got.append(v)
                 lo, hi = (got[0], got[0]) if not isinstance(item, Slice) else (got[0], got[1])
                 entries.append((lo, hi, not isinstance(item, Slice)))
-        if dynamic:        # the interpreter checks the values each time the select runs (a constant has a value only then)
+        if dynamic:        # Boreas checks the values each time the select runs (a constant has a value only then)
             from .parser import check_overlap, show_range
             from .lexer import LangError
             try:
@@ -1138,7 +1138,7 @@ class Compiler:
     def check_type_subject(self, subject, node):
         """What a select type or `is` looks at: an interface or record value (a variable, an element, a function's result,
         ...; a computed one is freed once its case has made the copy). A record's case is known here; a value that is
-        neither (a number, a text, an array) is the interpreter's error when the program gets there."""
+        neither (a number, a text, an array) is Boreas's error when the program gets there."""
         t = self.types.get(id(subject))
         if t is not None and self.not_a_record(t):
             if isinstance(node, IsType) and node.var:
@@ -1151,7 +1151,7 @@ class Compiler:
 
     @staticmethod
     def not_a_record(t):
-        """The name the interpreter gives a value of the type `t` that select type and `is` cannot look at, or None."""
+        """The name Boreas gives a value of the type `t` that select type and `is` cannot look at, or None."""
         if t.optional:
             return None
         if t.rank > 0:
@@ -1177,7 +1177,7 @@ class Compiler:
         self.check_type_name(e.type, e)
 
     def check_declared_first(self, body, declared, pending):
-        """Refuse a body that may reach a variable before its declaration has run (the interpreter stops there; C would
+        """Refuse a body that may reach a variable before its declaration has run (Boreas stops there; C would
         read whatever is in memory). A declaration counts for the rest of its block and the blocks inside it only."""
         for s in body:
             nested = bodies(s)
@@ -1380,8 +1380,8 @@ class Compiler:
         """An `out` record starts with only the fields that have defaults given: the procedure may assign a field (`@p.x = v`), read
         one (checked when it runs) or assign the whole record (`@p = ...`), and do nothing else with it. A field that is a
         record with no default is tracked through its own fields (`@p.home.city = c`, `p.home.city`): it may be assigned
-        whole, but not read whole; going through any other field (`p.spot.x`, `s.shape.area()`) is refused, since the
-        interpreter's message for a field with no value yet differs there."""
+        whole, but not read whole; going through any other field (`p.spot.x`, `s.shape.area()`) is refused, since
+        Boreas's message for a field with no value yet differs there."""
         leaves = self.out_leaves(rn)
         nodes = {p[:k] for p, _, _ in leaves for k in range(1, len(p))}      # the fields tracked through their own
         whole = {p for p, _, _ in leaves if len(p) == 1 and self.out_whole_leaf(rn, p[0])}   # records always holding a value
@@ -1423,7 +1423,7 @@ class Compiler:
             if op is not None and op[1] in nodes and id(n) not in targets and not any(
                     isinstance(m, FieldAccess) and m.base is n for m in walk(f.body)) and (
                     bits(op[1]) & ~before.get(id(n), 0)):
-                # `p.home` read whole is allowed only once each of its leaves is surely assigned: the interpreter lets a
+                # `p.home` read whole is allowed only once each of its leaves is surely assigned: Boreas lets a
                 # copy carry the fields with no value yet along, which the compiled record cannot
                 self.refuse(f"the field '{pname}.{'.'.join(op[1])}' of the out record '{pname}' of '{f.name}' used as a whole", n)
             if isinstance(n, (Var, Apply, Call)) and getattr(n, "name", None) == pname and id(n) not in allowed:
@@ -1447,8 +1447,8 @@ class Compiler:
     def out_record_ok(self, name):
         """A record that can be passed as `out`. Each of its leaves (see `out_leaves`) has a flag for being assigned, so each
         must start either with no value (a single number, logical or text, or an optional one, or an optional record), or as
-        the interpreter's blank record has it from the start: a default given, an empty map or set, or an interface left empty.
-        A field that is a record with no default is not a leaf: its own fields are, as the interpreter tracks them."""
+        Boreas's blank record has it from the start: a default given, an empty map or set, or an interface left empty.
+        A field that is a record with no default is not a leaf: its own fields are, as Boreas tracks them."""
         leaves = self.out_leaves(name)
         return leaves is not None and 0 < len(leaves) <= 64
 
@@ -1458,7 +1458,7 @@ class Compiler:
                 and self.fbase(fd) in self.records and self.fcoll(fd) is None)
 
     def out_leaves(self, name, seen=()):
-        """The leaves of the out record `name`, depth first in field order (the order the interpreter checks them in): a list
+        """The leaves of the out record `name`, depth first in field order (the order Boreas checks them in): a list
         of (path of field names, starts assigned, may be missing); None when some field cannot be tracked."""
         r = self.records.get(name)
         if r is None or name in seen or not r.fields:
@@ -1753,7 +1753,7 @@ class Compiler:
             vt = self.types.get(id(s.value))
             if isinstance(root, Apply) or vt is None or vt.kind not in ("file", "null") or vt.rank != 0 or (vt.kind == "null" and not tt.optional):
                 self.refuse("a value that is not a file stored in a file", s)
-            if vt.optional or vt.kind == "null":               # a file that may be absent: kept as one, or present (else the interpreter's message)
+            if vt.optional or vt.kind == "null":               # a file that may be absent: kept as one, or present (else Boreas's message)
                 self.opt_ok.add(id(s.value))
         elif tt is not None and tt.kind == "string" and tt.rank >= 1 and not tt.optional:         # an array of texts
             vt = self.types.get(id(s.value))
@@ -1836,8 +1836,8 @@ class Compiler:
 
     def check_store(self, value, target, node):
         """`value` can be stored in a place of type `target` when one of them may be absent: `null` only into an optional place,
-        an optional value only where the base type is the same (an absent one stops the program at run time, as the
-        interpreter does), a plain value as it always could."""
+        an optional value only where the base type is the same (an absent one stops the program at run time, as
+        Boreas does), a plain value as it always could."""
         vt = self.types.get(id(value))
         if vt is None or vt.rank != 0 or not self.kind_ok(target):
             self.refuse("a value that does not fit an optional place", node)
@@ -1856,7 +1856,7 @@ class Compiler:
             self.fits(value, target.kind, "an optional place", node)
 
     def same_record(self, value, name, node, rank=0):
-        """`value` must be a record of the type `name` (anything else is the interpreter's runtime error: refused). Stored in an
+        """`value` must be a record of the type `name` (anything else is Boreas's runtime error: refused). Stored in an
         array of records (of that rank) it may also be a single one, which fills the array."""
         t = self.types.get(id(value))
         if name in self.ifaces and rank and (rank == 2 and isinstance(value, MatrixLit) or rank == 1 and isinstance(value, ArrayLit)
@@ -1906,7 +1906,7 @@ class Compiler:
             self.fits(value, self.param_type(typ).kind, "a result", node)
 
     def fits(self, value, kind, what, node):
-        """A single value of the kind `value` has can be stored in `what` (a field) of `kind`, as the interpreter does."""
+        """A single value of the kind `value` has can be stored in `what` (a field) of `kind`, as Boreas does."""
         t = self.types.get(id(value))
         if t is None or t.rank != 0 or t.kind not in self.FITS.get(kind, ()):
             self.refuse(f"a value that does not fit {what}", node)
@@ -1961,7 +1961,7 @@ class Compiler:
                 and (len(e.args) == len(self.field_shape(e)) or self.dotted(e) is not None))
 
     def fits_array_field(self, kind, vt, ranks=(0, 1)):
-        """Can the value of type `vt` be stored in an array field of `kind` (numbers, logicals or texts), as the interpreter does?"""
+        """Can the value of type `vt` be stored in an array field of `kind` (numbers, logicals or texts), as Boreas does?"""
         if vt is None or vt.optional or vt.rank not in ranks or not self.kind_ok(vt):
             return False
         if kind == "string" or vt.kind == "string":
@@ -1997,7 +1997,7 @@ class Compiler:
         return e.name
 
     def method_error(self, e, bt, f):
-        """For `x.f(...)` on a record or interface variable that the interpreter stops at when it gets there: (whether the
+        """For `x.f(...)` on a record or interface variable that Boreas stops at when it gets there: (whether the
         arguments are worked out first, the message, or for an interface [(tags, message)] by the record it holds); else None."""
         t = self.types.get(id(e))
         if not isinstance(e.base, Var) or e.chain or bt is None or bt.optional or bt.rank != 0 \
@@ -2043,8 +2043,8 @@ class Compiler:
 
     def check_proc_arg(self, a, want, f, pname, node):
         """What a call passes for a procedure parameter: the name of a procedure (or of a procedure parameter of its own) whose
-        signature is exactly the parameter's, as the interpreter requires. Anything else stops the program when the call gets
-        to that argument, with the interpreter's message (kept in `proc_errors`)."""
+        signature is exactly the parameter's, as Boreas requires. Anything else stops the program when the call gets
+        to that argument, with Boreas's message (kept in `proc_errors`)."""
         from .values import BUILTINS as RUN_BUILTINS, ELEMENTAL as RUN_ELEMENTAL
         where = f"argument '{pname}' of {f.name}"
         if not isinstance(a, Var):
@@ -2308,8 +2308,8 @@ class Compiler:
         return (vt, "array") if want in NESTED else None
 
     def check_entry_arg(self, a, typ, intent, s):
-        """An entry of a map passed as out or inout: it is copied in and written back afterwards (the interpreter's way), so it must
-        be what the parameter takes exactly (the interpreter stops anything else)."""
+        """An entry of a map passed as out or inout: it is copied in and written back afterwards (Boreas's way), so it must
+        be what the parameter takes exactly (Boreas stops anything else)."""
         info = self.entry_arg(a)
         if info is None:
             self.refuse(f"an entry of a map passed as {intent}", s)
@@ -2344,8 +2344,8 @@ class Compiler:
 
     def section_arg_ok(self, a, pt):
         """`@a[1:9:2]`, `@m[2, :]` for an inout or out array parameter: a section of a local array or parameter of numbers,
-        logicals or texts, of the parameter's kind and rank. It goes in as a copy and is written back after the call, as the
-        interpreter does (an out array starts as a copy too)."""
+        logicals or texts, of the parameter's kind and rank. It goes in as a copy and is written back after the call, as
+        Boreas does (an out array starts as a copy too)."""
         t = self.vtypes.get(a.name)
         params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
         if t is None or t.rank == 0 or t.optional or t.kind not in (*CKINDS, "string", "record", "interface") or a.chain is not None or not a.bracket \
@@ -2374,7 +2374,7 @@ class Compiler:
 
     def plain_element(self, a):
         """`a[j]`, `a[i, 2]`: an element of a local array of numbers, logicals or texts whose subscripts are variables or whole numbers
-        written out (looked at again to find its address, as the interpreter does, with nothing to work out twice)."""
+        written out (looked at again to find its address, as Boreas does, with nothing to work out twice)."""
         t = self.vtypes.get(a.name) if isinstance(a, Apply) else None
         return t is not None and a.bracket and a.chain is None and t.rank == len(a.args) and not t.optional and a.name not in self.allocs \
             and t.kind in (*KINDS, "string") and a.name in self.locals_of_body \
@@ -2590,8 +2590,8 @@ class Compiler:
         return None
 
     def key_ok(self, ct, node, where, who=None):
-        """The key `node` is of the kind the collection `ct` takes (anything else is a run-time error in the interpreter). An
-        optional key of that kind is unwrapped where the interpreter's message for an absent one is known: `who` is how it
+        """The key `node` is of the kind the collection `ct` takes (anything else is a run-time error in Boreas). An
+        optional key of that kind is unwrapped where Boreas's message for an absent one is known: `who` is how it
         names the collection ("the map 'm'", "a set", ...)."""
         kt = self.types.get(id(node))
         want = ct.args[0]
@@ -2637,7 +2637,7 @@ class Compiler:
             self.coll_ok_nodes.add(id(e))
             if (e.kind == "map" and target.kind == "set") or (e.kind == "set" and target.kind == "map"):
                 self.refuse(f"a {e.kind} literal where a {target.kind} is needed", where)
-            for k in e.keys:                                 # an optional key: present, or the interpreter's message
+            for k in e.keys:                                 # an optional key: present, or Boreas's message
                 kt, want = self.types.get(id(k)), target.args[0]
                 if kt is not None and kt.rank == 0 and kt.optional and (kt.kind in WHOLE if want in WHOLE else kt.kind == "string"):
                     self.opt_ok.add(id(k))                   # (checked once every key is worked out: see coll_value)
@@ -2704,7 +2704,7 @@ class Compiler:
         self.key_ok(em, e.args[0], where, self.named(em, e))
 
     def chain_error(self, e):
-        """For `x[...][...]` that the interpreter stops at: (what it works out first, the message), else None. A map whose values
+        """For `x[...][...]` that Boreas stops at: (what it works out first, the message), else None. A map whose values
         are not arrays (its key first), a map of arrays of another rank (the key, then the entry), an array (whether it is
         allocated, nothing else)."""
         from .values import describe_array_type
@@ -2741,7 +2741,7 @@ class Compiler:
         return "array", f"'{name}' is not a map, so it takes one subscript list: write {name}[i, j] for a matrix"
 
     def not_an_array(self, e):
-        """`v[1]` of a single number, logical or record: the interpreter stops when it gets there, so the program does too."""
+        """`v[1]` of a single number, logical or record: the program stops when it gets there."""
         vt = self.vtypes.get(e.name) if isinstance(e, Apply) and e.bracket and not e.chain else None
         if vt is None or vt.rank != 0 or vt.kind in (*COLLECTIONS, "string", "proc") or not vt.known:
             return False
@@ -2749,7 +2749,7 @@ class Compiler:
         return True
 
     def chain_fail(self, e):
-        """Work out what the interpreter does before it stops at `x[...][...]`, then stop with its message."""
+        """Work out what Boreas does before it stops at `x[...][...]`, then stop with its message."""
         how, msg = self.chain_errors[id(e)]
         if how == "array":
             if e.name in self.allocs:
@@ -2853,7 +2853,7 @@ class Compiler:
     def check_expr(self, e, strings):
         kind = type(e)
         if id(e) in self.skip or id(e) in self.proc_errors:   # the `:` of an allocatable array's declaration; a procedure
-            return                                            # argument the interpreter stops at (never evaluated)
+            return                                            # argument Boreas stops at (never evaluated)
         if kind in self.STATEMENTS:
             return
         t0 = self.types.get(id(e))
@@ -3075,14 +3075,14 @@ class Compiler:
                 self.refuse("an array literal of anything but single values", e)
         if kind is Apply and not e.bracket and e.name in NULL_CALL and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) > 1 and not any(isinstance(a, NamedArg) for a in e.args):
-            ts = [self.types.get(id(a)) for a in e.args]        # mod(k?, 3), left(s, k?): all worked out, then the interpreter's checks
+            ts = [self.types.get(id(a)) for a in e.args]        # mod(k?, 3), left(s, k?): all worked out, then Boreas's checks
             if all(t is not None and t.rank == 0 for t in ts):
                 self.opt_ok.update(id(a) for a, t in zip(e.args, ts) if t.optional)
                 if any(t.optional for t in ts):
                     self.null_calls.add(id(e))
         elif kind is Apply and not e.bracket and e.name in NULL_ARG and self.fn(e.name) is None and e.name not in self.vtypes \
                 and e.args and not any(isinstance(a, NamedArg) for a in e.args) and all(self.simple(a) for a in e.args[1:]):
-            self.may_be_null(e.args[0], NULL_ARG[e.name])        # sqrt(x?), len(s?): present, or the interpreter's message
+            self.may_be_null(e.args[0], NULL_ARG[e.name])        # sqrt(x?), len(s?): present, or Boreas's message
         if kind is Apply and not e.bracket and e.name in ("min", "max") and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) >= 2 and not any(isinstance(a, NamedArg) for a in e.args):
             for a in e.args:                                   # min(k?, 2): all worked out, then present, or the message
@@ -3099,7 +3099,7 @@ class Compiler:
                 if e.name in self.vtypes else self.scope is not None and e.name in self.scope.consts and self.scope.consts[e.name][2]):
             self.null_subscripts(e.args)                    # (an array of this procedure, or a module's)
         if kind is Apply and e.bracket and not e.chain and len(e.args) == 1 and self.text_name(e.name):
-            if not isinstance(e.args[0], Slice):                # w[k?]: present, or the interpreter's message
+            if not isinstance(e.args[0], Slice):                # w[k?]: present, or Boreas's message
                 self.may_be_null(e.args[0], f"the index of '{e.name}' must be an integer")
             elif e.args[0].step is None:                       # w[k?:k? + 1]: both ends worked out, then checked (string_part)
                 for x in (e.args[0].lo, e.args[0].hi):
@@ -3126,7 +3126,7 @@ class Compiler:
                     self.refuse("a set, or a map with more than one key, subscripted", e)
                 self.key_ok(vt, e.args[0], e, self.named(vt, e))
             elif e.bracket:
-                if e.name not in self.vtypes and not (self.scope is not None and e.name in self.scope.consts):    # sqrt[4.0]: the interpreter's error
+                if e.name not in self.vtypes and not (self.scope is not None and e.name in self.scope.consts):    # sqrt[4.0]: Boreas's error
                     self.refuse(f"'{e.name}' with square brackets, which is not a variable", e)
                 rt = self.types.get(id(e))
                 if isrec(rt) and not self.record_element(e) and not self.record_section(e):
@@ -3144,7 +3144,7 @@ class Compiler:
                             self.refuse("a subscript that is not a whole number", e)
                 elif rt is not None and rt.kind == "string":                  # s[i] or s[lo:hi] of a text variable
                     a = e.args[0] if len(e.args) == 1 else None
-                    if a is None or isinstance(a, NamedArg):            # (a step is the interpreter's error, made when it runs)
+                    if a is None or isinstance(a, NamedArg):            # (a step is Boreas's error, made when it runs)
                         self.refuse("a part of a text written any other way than s[i] or s[lo:hi]", e)
                     for x in ([a.lo, a.hi] if isinstance(a, Slice) else [a]):
                         xt = self.types.get(id(x)) if x is not None else None
@@ -3367,7 +3367,7 @@ class Compiler:
         items(e.items)
 
     def check_system_function(self, e):
-        """bessel_*, exists, argument and argument_count: exactly the arguments each takes (anything else is an error of the interpreter's)."""
+        """bessel_*, exists, argument and argument_count: exactly the arguments each takes (anything else is a run-time error)."""
         name, ts = e.name, [self.types[id(a)] for a in e.args]
         if any(t.rank != 0 or (t.optional and id(a) not in self.opt_ok) for a, t in zip(e.args, ts)):   # (bessel_jn(n, x?): checked)
             self.refuse(f"{name}() of an array or an optional value", e)
@@ -3412,7 +3412,7 @@ class Compiler:
             plain = lambda t: t.kind == "string" and t.rank == 0 and not t.optional
             if name == "random":
                 ok = not ts
-            elif name == "achar":                             # (an optional one: present, or the interpreter's message)
+            elif name == "achar":                             # (an optional one: present, or Boreas's message)
                 ok = len(ts) == 1 and (whole(ts[0]) or ts[0].kind in WHOLE and ts[0].rank == 0)
             elif name == "join":
                 ok = len(ts) == 2 and ts[0].kind == "string" and ts[0].rank == 1 and not ts[0].optional and plain(ts[1])
@@ -3434,7 +3434,7 @@ class Compiler:
             kinds = [self.types[id(a)] for a in e.args]
             if len(kinds) not in ((2,) if name == "split" else (1, 2)) \
                     or any(t.kind != "string" or t.rank != 0 or (t.optional and id(a) not in self.opt_ok) or isinstance(a, NamedArg)
-                           for t, a in zip(kinds, e.args)):        # (an optional text: present, or the interpreter's message)
+                           for t, a in zip(kinds, e.args)):        # (an optional text: present, or Boreas's message)
                 self.refuse(f"{name}() of anything but what it takes", e)
             return
         if name in STRFUNCS:
@@ -3550,7 +3550,7 @@ class Compiler:
 
     @staticmethod
     def literal_dim(x):
-        """A dimension written out as a whole number (one out of range is the interpreter's error when it is reached)."""
+        """A dimension written out as a whole number (one out of range is Boreas's error when it is reached)."""
         return isinstance(x, Num) and type(x.value) is int
 
     def dim_ok(self, x):
@@ -3682,7 +3682,7 @@ class Compiler:
             return f"rt_cx_mk((double){atom}, 0.0)"
         if to == "real" and kind in (*WHOLE, "real32"):
             return f"((double){atom})"
-        if to == "real32" and kind in WHOLE:         # through a double, as the interpreter does (not int64 to float)
+        if to == "real32" and kind in WHOLE:         # through a double, as Boreas does (not int64 to float)
             return f"((float)(double){atom})"
         if kind in WHOLE and to in WHOLE and WHOLE.index(to) > WHOLE.index(kind):          # a narrower whole number widens as it is
             return f"(({CSCALAR[to]}){atom})"
@@ -3697,7 +3697,7 @@ class Compiler:
     def narrow(self, atom, kind, to, line, what=""):
         """A whole number stored where an int32 is wanted is checked against its value."""
         if kind in WHOLE and to in WHOLE and WHOLE.index(to) < WHOLE.index(kind):
-            if what.startswith("line "):          # the interpreter's own message already starts with the line
+            if what.startswith("line "):          # Boreas's own message already starts with the line
                 what = ""
             return f"rt_narrow{INT_BITS[to]}((int64_t){atom}, {line}, {getattr(what, 'c', None) or c_string(what)})"
         if (kind, to) == ("real", "real32"):
@@ -3706,7 +3706,7 @@ class Compiler:
 
     # -- values ---------------------------------------------------------------------------------------------------------
     def adapt_literal_args(self, nodes, vals, line):
-        """The interpreter's rule for a built-in function: a whole-number literal next to an int32 argument is an int32 (if it
+        """Boreas's rule for a built-in function: a whole-number literal next to an int32 argument is an int32 (if it
         fits), and a real literal next to a real32 argument is a real32 (stopping if it is too large for one)."""
         kinds = {self.last_raw[id(a)].t.kind for a in nodes if id(a) in self.last_raw}
         out = []
@@ -3726,7 +3726,7 @@ class Compiler:
 
     def value(self, e, exact=False):
         """The value of `e` (after the conversion the checker recorded for it). `exact`: a whole number that the checker
-        converts to real32 stays a whole number, because the interpreter works `int op real32` out in double precision
+        converts to real32 stays a whole number, because Boreas works `int op real32` out in double precision
         and rounds once (16777217 + 0.5 is 16777218.0, not 16777216.0)."""
         v = self.raw(e)
         if v.t.optional and id(e) in self.null_msgs:       # an optional value where a plain one is needed: present, or the message
@@ -3792,7 +3792,7 @@ class Compiler:
             return self.binary(e)
         if t is Apply:
             return self.apply(e)
-        if t is FieldAccess and id(e) in self.method_errors:              # a call the interpreter stops at
+        if t is FieldAccess and id(e) in self.method_errors:              # a call Boreas stops at
             run_args, stop = self.method_errors[id(e)]
             base = self.value(e.base)
             if run_args:
@@ -3813,7 +3813,7 @@ class Compiler:
             f = self.iface_function(bt.name, e.field) if bt.kind == "interface" else self.methods[(bt.name, e.field)]
             nodes = [e.base] + list(e.args)
             return self.elementwise_call(f, nodes, self.line) if self.elementwise_ok(f, nodes) else self.call_function(f, nodes, self.line)
-        if t is FieldAccess and id(e) in self.chain_errors:                          # the interpreter stops here
+        if t is FieldAccess and id(e) in self.chain_errors:                          # Boreas stops here
             self.chain_fail(e)
             rt = self.types.get(id(e))
             return V(rt, "0") if rt is not None and rt.known and rt.rank == 0 and rt.kind in KINDS else V(Type("int"), "0")
@@ -3861,7 +3861,7 @@ class Compiler:
             return f"((int{bits}_t)((uint{bits}_t)({la}) {op[0]} (uint{bits}_t)({ra})))"
         if kind == "int":
             call = {"+": "rt_add", "-": "rt_sub", "*": "rt_mul", "/": "rt_div", "**": "rt_ipow"}[op]
-            if op != "**" and flags & 3 != 3:                  # an int next to a narrower whole number: the interpreter words an overflow another way
+            if op != "**" and flags & 3 != 3:                  # an int next to a narrower whole number: Boreas words an overflow another way
                 call += "_m"
             return f"{call}({la}, {ra}, {line})"
         if kind in ("int32", *SMALL):
@@ -4427,7 +4427,7 @@ class Compiler:
         rank = self.vars[e.name][0].rank
         if e.name in self.allocs:                      # checked before the subscripts are evaluated
             self.emit(f'rt_need_alloc({arr}.data, "{e.name}", {self.line});')
-        if len(e.args) != rank:                        # the interpreter stops here, before any subscript is evaluated
+        if len(e.args) != rank:                        # Boreas stops here, before any subscript is evaluated
             self.emit(f'rt_fail({self.line}, "\'{e.name}\' has {rank} dimension(s) but {len(e.args)} subscript(s) were given");')
             return "0"
         idx = []
@@ -4441,7 +4441,7 @@ class Compiler:
         return self.tmp("int64_t", off)
 
     def section_plan(self, e):
-        """Evaluate and check the subscripts of the section `e` (one dimension at a time, as the interpreter does) and say what
+        """Evaluate and check the subscripts of the section `e` (one dimension at a time, as Boreas does) and say what
         each dimension picks: ("i", index) for a whole number, ("s", start, step, count) for a range."""
         arr = self.vars[e.name][1]
         rank, line = self.vars[e.name][0].rank, self.line
@@ -4601,7 +4601,7 @@ class Compiler:
         for n, (a, (typ, pname, intent)) in enumerate(zip(args, f.params)):
             pt = self.param_type(typ)
             if pt.kind == "proc":                            # the function's address with its name (or the parameter passed on)
-                if id(a) in self.proc_errors:                # the interpreter stops here: what follows never runs
+                if id(a) in self.proc_errors:                # Boreas stops here: what follows never runs
                     self.emit(f'rt_fail({self.line}, "%s", {c_string(self.proc_errors[id(a)])});')
                     out.append(f"(({pt.name}){{0}})")
                     continue
@@ -4795,7 +4795,7 @@ class Compiler:
                 view = self.entry_view(a)
                 ent = self.last_entry
                 in_place.append((n, a, ent, self.section_plan(view)))
-        checks = []                                                   # (position, C statement): the interpreter looks at the arguments in order
+        checks = []                                                   # (position, C statement): Boreas looks at the arguments in order
         alias = f"is passed as %s and also as another argument to {f.name}; arguments must not alias"
         places = [(n, a, p) for n, (a, p) in enumerate(zip(args, places)) if p is not None]
         for n, a, p in places:                                        # two places of one variable passed by address are one place when their addresses are
@@ -4817,7 +4817,7 @@ class Compiler:
             mname = self.map_id(a)
             if el is None:
                 shown, extra = mname, ""
-            else:                                                     # the interpreter names the entry by its key: m["a"]
+            else:                                                     # Boreas names the entry by its key: m["a"]
                 shown, extra = f"{mname}[%s]", f", rt_key_show({KEYKINDS[(self.entry_infos.get(id(a)) or self.entry_ins[id(a)])[0].args[0]]}, {ent}->key)"
             for m_, b, ent2, el2 in in_place:
                 if m_ != n and self.map_id(a) == self.map_id(b):
@@ -4834,7 +4834,7 @@ class Compiler:
         return out
 
     def dotted(self, e):
-        """`sc.items` for the field `items` of the variable `sc`, however it is subscripted (what the interpreter calls such a
+        """`sc.items` for the field `items` of the variable `sc`, however it is subscripted (what Boreas calls such a
         field in a message); None when the chain does not start at a variable or an element of one."""
         names = []
         while isinstance(e, FieldAccess):
@@ -4863,7 +4863,7 @@ class Compiler:
     def field_offset(self, e):
         """Where the element `a.f[i, j]` lies in the array field `a.f`, each subscript checked as soon as it is worked out."""
         shape = self.field_shape(e)
-        if len(e.args) != len(shape):                                  # the interpreter stops before any subscript is worked out
+        if len(e.args) != len(shape):                                  # Boreas stops before any subscript is worked out
             self.emit(f'rt_fail({self.line}, "\'{self.dotted(e)}\' has {len(shape)} dimension(s) but {len(e.args)} subscript(s) were given");')
             return "0"
         off, stride = [], 1
@@ -4894,7 +4894,7 @@ class Compiler:
 
     def field_section_view(self, e):
         """`x.v[2:3]`: the array field as a variable of its own that the section code can work on, as `entry_view` does for a
-        map's entry. The interpreter's messages name the field (`x.v`)."""
+        map's entry. Boreas's messages name the field (`x.v`)."""
         whole = FieldAccess(e.base, e.field, None, e.line)
         t = Type(self.types[id(e)].kind, len(e.args), False, self.types[id(e)].name)
         self.types[id(whole)] = t
@@ -4928,8 +4928,8 @@ class Compiler:
         return f"{base}.m_{e.field}"
 
     def constructor(self, e):
-        """`point(1.0, 2.0)`: the defaults, then the given fields in order (positional ones first), each stored as the
-        interpreter stores it (checked when it has to be)."""
+        """`point(1.0, 2.0)`: the defaults, then the given fields in order (positional ones first), each stored as
+        Boreas stores it (checked when it has to be)."""
         r = self.records[e.name]
         self.n += 1
         res = f"t{self.n}"
@@ -5005,13 +5005,13 @@ class Compiler:
         return v.atom
 
     def named(self, ct, e):
-        """"the map 'bx.m'": the collection `ct` of `e` (`m`, `m[key]`, `bx.m[key]`) as the interpreter's messages name it (None
+        """"the map 'bx.m'": the collection `ct` of `e` (`m`, `m[key]`, `bx.m[key]`) as Boreas's messages name it (None
         when it is not made of names and fields)."""
         shown = self.shown_name(e)
         return None if shown is None else f"the {ct.kind} '{shown}'"
 
     def shown_name(self, e):
-        """`bx.m` for the map field of `bx.m[key]`, as the interpreter names it (None when it is not names and fields)."""
+        """`bx.m` for the map field of `bx.m[key]`, as Boreas names it (None when it is not names and fields)."""
         if isinstance(e, (Var, Apply)):
             return e.name
         if isinstance(e, FieldAccess) and not e.call:
@@ -5028,7 +5028,7 @@ class Compiler:
         return slot is not None and slot[0] in TEXT and not slot[2]
 
     def null_call(self, e):
-        """`mod(k?, 3)`, `left(s, k?)`: every argument worked out in order, then the interpreter's checks in its order (an
+        """`mod(k?, 3)`, `left(s, k?)`: every argument worked out in order, then Boreas's checks in its order (an
         absent value stops with its message), then the call with the values inside. A name or a literal is left to the call."""
         name, line = e.name, self.line
         keep = [self.simple(a) and not self.types[id(a)].optional for a in e.args]
@@ -5061,7 +5061,7 @@ class Compiler:
 
     def opt_literal(self, e, use):
         """`[k, 1]` with `k` optional, stored in a plain array (`use` is the target's kind: an absent item stops the store with
-        the interpreter's message, after the shape is checked) or printed (`use` "print": an absent item shows as null).
+        Boreas's message, after the shape is checked) or printed (`use` "print": an absent item shows as null).
         Anywhere else (`use` "hold") an absent item stops the literal itself, once every item is worked out."""
         if use != "hold":
             self.lit_stored.add(id(e))
@@ -5087,14 +5087,14 @@ class Compiler:
             use = "hold"                 # (a value the program has tested: the checker reports any other)
         if use != "print" and ((t.kind in WHOLE and use in WHOLE and WHOLE.index(use) < WHOLE.index(t.kind))
                                or (t.kind == "real" and use == "real32")):
-            return          # (an item that does not fit would be the interpreter's error before a later absent one)
+            return          # (an item that does not fit would be Boreas's error before a later absent one)
         self.opt_lits[id(e)] = use
         self.opt_ok.update(id(x) for x, xt in zip(items, its) if absent_ok(xt))
         self.opt_ok.update(id(g) for g in walk(e) if isinstance(g, Gen))
 
     def may_be_null(self, node, message):
-        """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with the
-        interpreter's `message` when absent."""
+        """`node` may be an optional value where a plain one is needed: it is unwrapped when worked out, and stops with
+        Boreas's `message` when absent."""
         t = self.types.get(id(node))
         if t is not None and t.optional and t.rank == 0:
             self.opt_ok.add(id(node))
@@ -5108,8 +5108,8 @@ class Compiler:
         return isinstance(e, (Var, Num, Str, Bool)) or (isinstance(e, Unary) and e.op == "-" and isinstance(e.operand, Num))
 
     def null_subscripts(self, args, message=NULL_INDEX):
-        """`a[k?]`, `a[1:k?]`: an optional subscript must be present (else the interpreter's message). Only when nothing after
-        it does anything of its own: the interpreter checks a section's bounds after working them all out, so a call there
+        """`a[k?]`, `a[1:k?]`: an optional subscript must be present (else Boreas's message). Only when nothing after
+        it does anything of its own: Boreas checks a section's bounds after working them all out, so a call there
         (`a[k:f(3)]`) would come first."""
         parts = [x for a in args for x in ((a.lo, a.hi, a.step) if isinstance(a, Slice) else (a,)) if x is not None]
         optional = [i for i, x in enumerate(parts) if self.types.get(id(x)) is not None and self.types[id(x)].optional]
@@ -5149,7 +5149,7 @@ class Compiler:
     def apply(self, e):
         line = self.line
         vt = self.vars[e.name][0] if e.name in self.vars else None
-        if id(e) in self.chain_errors:                                   # the interpreter stops here
+        if id(e) in self.chain_errors:                                   # Boreas stops here
             self.chain_fail(e)
             rt = self.types.get(id(e))
             rt = rt if rt is not None and rt.known and rt.rank == 0 and not rt.optional and rt.kind in (*KINDS, "string") else Type("int")
@@ -5197,7 +5197,7 @@ class Compiler:
 
     def text_ends(self, name, a, base):
         """The two ends of `name[lo:hi]` (the text at `base`), each one there or the whole text's. An optional end: both are
-        worked out, then the interpreter's check."""
+        worked out, then Boreas's check."""
         line = self.line
         ends = [self.value(x) if x is not None else None for x in (a.lo, a.hi)]
         absent = [v for v in ends if v is not None and v.t.optional]
@@ -5230,7 +5230,7 @@ class Compiler:
             self.st_print(SimpleNamespace(args=[pre], to=None, newline=False), f"rt_capture_start(&{out}, {line});")
             return V(Type("string"), self.tmp_str(f"rt_capture_end(&{out}, {line})"))
         v = [self.value(a) for a in e.args[:3]]               # (a fourth argument is the style, a literal)
-        if name == "text" and v[0].t.optional:                 # absent: "null", as the interpreter shows it
+        if name == "text" and v[0].t.optional:                 # absent: "null", as Boreas shows it
             plain = V(Type(v[0].t.kind), f"{v[0].atom}.v")
             k, a = plain.t.kind, plain.atom
             shown = {"int": f"rt_text_int({a}, {line})", "int32": f"rt_text_int({a}, {line})", "int8": f"rt_text_int({a}, {line})",
@@ -5397,7 +5397,7 @@ class Compiler:
             call = f"rt_{name}({r}, {line})"
             return ("real32", f"((float){call})") if kind == "real32" else ("real", call)
         if kind == "real32":                                 # single precision: sqrt is exact in double then rounded; the
-            if name == "sqrt":                               # rest are the C library's sinf, expf, ... (as the interpreter's)
+            if name == "sqrt":                               # rest are the C library's sinf, expf, ... (as in values.py)
                 return "real32", f"((float)rt_sqrt({r}, 0, {line}))"
             if name in ("log", "log10"):
                 return "real32", f'rt_logf({x}, {SINGLE_LIBM[name]}, "{name}", {line})'
@@ -5743,7 +5743,7 @@ class Compiler:
                 if name == "dim":
                     return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_dim_int({ia}, {ib}, 32, {line}))"))
                 return V(Type("int32"), self.tmp("int32_t", f"((int32_t)rt_modulo({ia}, {ib}, {line}))"))
-            mixed = kinds != ["int", "int"]       # (the interpreter then words an overflow another way)
+            mixed = kinds != ["int", "int"]       # (Boreas then words an overflow another way)
             if name == "sign":
                 return V(Type("int"), self.tmp("int64_t", f"rt_sign_int({ia}, {ib}, {'true' if mixed else 'false'}, {line})"))
             if name == "dim":
@@ -5771,7 +5771,7 @@ class Compiler:
         x = vals[-1]
         xd = self.cast(x.atom, x.t.kind, "real")
         was = 1 if x.t.kind in WHOLE else 0
-        if len(vals) == 2:                                        # jn(n, x): n as a C int, as the interpreter passes it
+        if len(vals) == 2:                                        # jn(n, x): n as a C int, as Boreas passes it
             n = self.tmp("int64_t", self.cast(vals[0].atom, vals[0].t.kind, "int"))
             call = f"rt_fp_{BESSEL[name]}((int){n}, {xd})"
             has_n = "true"
@@ -5832,7 +5832,7 @@ class Compiler:
         at = self.DIM_AT.get(name)
         if at is not None and len(e.args) > at and not self.literal_dim(e.args[at]):
             return self.by_dimension(e, at)
-        if name in CONVERTERS and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or the interpreter's error
+        if name in CONVERTERS and len(e.args) == 1 and self.types[id(e.args[0])].optional:    # present, or Boreas's error
             pre = Pre()
             pre.v = self.unwrap(self.value(e.args[0]), f"{name}() cannot be used with null")
             plain = Apply(name, [pre], e.line, e.col, False)
@@ -5858,7 +5858,7 @@ class Compiler:
         if name == "present":                                     # is there a value (a plain value always is)
             v = self.value(e.args[0])
             return V(Type("logical"), self.tmp("bool", f"{v.atom}.has" if v.t.optional else "false" if v.t.kind == "null" else "true"))
-        if name == "need":                                        # the value, or the interpreter's message when there is none
+        if name == "need":                                        # the value, or Boreas's message when there is none
             v = self.value(e.args[0])
             return self.unwrap(v, NEED_NULL) if v.t.optional else v
         if name == "size" and isinstance(e.args[0], FieldAccess) and id(e.args[0]) in self.size_known:       # the size written in the record
@@ -5940,7 +5940,7 @@ class Compiler:
             x = f"(double){self.elem(a, k)}"
             self.emit(f"rt_fsum_init(&{f});")
             self.emit(f"for (int64_t {k} = 0; {k} < {a.atom}.n; {k}++) {{ double sq{k} = {x} * {x}; rt_fsum_add(&{f}, sq{k}, {line}); }}")
-            if a.t.kind == "real32":        # the squares and their sum in double precision, as the interpreter does, then rounded
+            if a.t.kind == "real32":        # the squares and their sum in double precision, as Boreas does, then rounded
                 return V(Type("real32"), self.tmp("float", f"rt_r32(sqrt(rt_fsum_result(&{f}, {line})), {line})"))
             return V(Type("real"), self.tmp("double", f"sqrt(rt_fsum_result(&{f}, {line}))"))
         if name in FLOATTESTS:
@@ -6048,7 +6048,7 @@ class Compiler:
     def each_element(self, name, e, vals, line, one):
         """`one` (a function of single values) for each element of the arrays among `vals`, a single value beside them
         used for every element. The shapes are checked before any element is looked at; a message about the call
-        (division by zero, a result too large) names an array by its shape, as the interpreter does."""
+        (division by zero, a result too large) names an array by its shape, as Boreas does."""
         arrays = [v for v in vals if v.t.rank > 0]
         if len(arrays) > 1:
             self.n += 1
@@ -6084,7 +6084,7 @@ class Compiler:
 
     def pick_number(self, op, atoms, kinds, kind, line):
         """The greatest (`op` is >) or least of the single numbers `atoms`, the first of equal ones, as a value of `kind`."""
-        if kind == "real32" and any(k != "real32" for k in kinds):     # compared as the interpreter does: in double
+        if kind == "real32" and any(k != "real32" for k in kinds):     # compared as Boreas does: in double
             xs = [self.cast(a, k, "real") for a, k in zip(atoms, kinds)]
             best = self.tmp("double", xs[0])
             for x in xs[1:]:
@@ -6098,7 +6098,7 @@ class Compiler:
 
     def reduction(self, name, e, vals, line):
         """sum, product, maxval, minval, count, any and all of a whole array, or with a dimension (written out as a whole
-        number) one answer for each line along it, the lines in the order the interpreter takes them."""
+        number) one answer for each line along it, the lines in the order Boreas takes them."""
         a = vals[0]
         out = "int" if name == "count" else "logical" if name in ("any", "all") else a.t.kind
         if len(e.args) == 1:
@@ -6169,7 +6169,7 @@ class Compiler:
             acc = self.tmp("double", "1.0" if name == "product" else "0.0")
             self.emit(f"for (int64_t {k} = 0; {k} < {count}; {k}++) {acc} = {acc} {op} {x};")
             return acc
-        wide = self.tmp("rt_i128", "1" if name == "product" else "0")   # exact, then checked once, like the interpreter
+        wide = self.tmp("rt_i128", "1" if name == "product" else "0")   # exact, then checked once, like Boreas
         big = "false"
         if name == "product":                              # (a sum cannot pass 128 bits)
             big = self.tmp("bool", "false")
@@ -6180,12 +6180,12 @@ class Compiler:
 
     def check_range(self, wide, big, kind, name, line, mixed=False):
         """Stops when the whole number `wide` does not fit in `kind`; `mixed`: an int worked out from an int and a narrower kind,
-        which the interpreter words another way."""
+        which Boreas words another way."""
         bits = INT_BITS[kind]
         self.emit(f'rt_check_range({wide}, {big}, INT{bits}_MIN, INT{bits}_MAX, "{name}", {1 if kind == "int" and not mixed else bits}, {line});')
 
     def sum_of_products(self, name, ka, kb, count, x, y, k, line):
-        """The sum of x * y for `k` below `count`, added one at a time from the left as the interpreter does, as a C expression of
+        """The sum of x * y for `k` below `count`, added one at a time from the left as Boreas does, as a C expression of
         the wider kind of `ka` and `kb`. Whole numbers are worked out exactly and checked once; two real32 values round every
         step; a real32 next to a whole number is worked out in double and rounded at the end."""
         kind = self.widest(ka, kb)
@@ -6271,7 +6271,7 @@ class Compiler:
         """Store `value` in the array of records or interface values `dst()` (of type `t`; called once the value is worked
         out): one record fills it, an array of the same shape is copied element by element, and a literal of interface
         values is worked out item by item. `field` is (field, record) for a record's constructor, which words the errors
-        as the interpreter does there."""
+        as Boreas does there."""
         shape = (lambda n, got: f'rt_fail({line}, "array shape mismatch: (%lld) vs (%lld)", (long long){n}, (long long){got});') \
             if field is None else (lambda n, got: f'rt_fail({line}, "field \'{field[0]}\' of {field[1]} is an array of shape (%lld), '
                                                    f'got shape (%lld)", (long long){n}, (long long){got});')
@@ -6292,7 +6292,7 @@ class Compiler:
             self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
         else:
             self.emit(f'rt_check_field_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, "{field[0]}", "{field[1]}", {line});')
-        if t.kind == "interface" and field is None:       # (an element never given a value: the interpreter's error)
+        if t.kind == "interface" and field is None:       # (an element never given a value: Boreas's error)
             self.all_held(v.atom, t.name)
         elif t.kind == "interface":
             k = self.loop_var()
@@ -6340,7 +6340,7 @@ class Compiler:
 
     def coll_value(self, e, target, what="", late=None, at=None):
         """The C name of the map or set `e` stands for: a variable, or a literal built (as `target`) into a temporary (`what`: how
-        the interpreter names the place it is stored in). Whether its keys fit is checked at the end, or by the literal it is
+        Boreas names the place it is stored in). Whether its keys fit is checked at the end, or by the literal it is
         a value of (`late`, a list the checks are added to), as nothing is converted before everything is worked out. `at`: the line a key or value that does not fit is reported on."""
         if not isinstance(e, CollLit):
             return self.value(e).atom
@@ -6349,7 +6349,7 @@ class Compiler:
         self.temps.append(("map", name))
         self.emit(f"{name}.kk = {kk}; {name}.vk = {vk};")
         line = e.line or self.line
-        keys = []                                   # as the interpreter has it: every key, then the absent ones, then the
+        keys = []                                   # as Boreas has it: every key, then the absent ones, then the
         for k in e.keys:                            # repeated ones, then the values in order
             v = self.raw(k) if self.types[id(k)].optional else self.value(k)
             keys.append(V(v.t, self.tmp(cscalar(v.t), v.atom)) if not self.simple(k) or v.t.optional else v)
@@ -6421,7 +6421,7 @@ class Compiler:
         return self.types[id(e)], self.field_lvalue(e), self.dotted(e)
 
     def map_read(self, e):
-        """`age["ann"]`: the value, or the interpreter's error for a key that is not there."""
+        """`age["ann"]`: the value, or Boreas's error for a key that is not there."""
         vt, m, mname = self.map_of(e)
         key = self.key_of(e.args[0], vt)
         ent = self.tmp("rt_entry *", f'rt_map_at(&{m}, {key}, "{mname}", {self.line})')
@@ -6436,7 +6436,7 @@ class Compiler:
 
     def entry_view(self, e):
         """`m["a"][2:3]`: the array stored under the key, as a variable of its own that the section code can work on (the key is
-        looked up first). The interpreter's messages name the map, as `e.name` does."""
+        looked up first). Boreas's messages name the map, as `e.name` does."""
         arr = self.map_read(e)
         self.n += 1
         name = f"$entry{self.n}"
@@ -6708,7 +6708,7 @@ class Compiler:
     def st_assign(self, s):
         line = self.line
         target = s.target
-        if isinstance(target, (Apply, FieldAccess)) and id(target) in self.chain_errors:      # the interpreter stops at the target
+        if isinstance(target, (Apply, FieldAccess)) and id(target) in self.chain_errors:      # Boreas stops at the target
             self.chain_fail(target)
             return
         if isinstance(target, Apply) and target.bracket and not target.chain and target.name in self.vars \
@@ -6730,7 +6730,7 @@ class Compiler:
             return
         if isinstance(target, FieldAccess) and self.map_sub_type(target) is not None:      # r.m[key] = value
             t, m, mname = self.map_of(target)
-            key = self.key_of(target.args[0], t)          # (the key first, as the interpreter works it out)
+            key = self.key_of(target.args[0], t)          # (the key first, as Boreas works it out)
             val = self.store_cell(s.value, t, f"a value of '{mname}'")
             self.emit(f"rt_map_put(&{m}, {key}, {val}, {line});")
             return
@@ -6786,7 +6786,7 @@ class Compiler:
         if t.kind in COLLECTIONS:
             m = self.vars[target.name][1]
             if isinstance(target, Apply):                                   # age["ann"] = 31
-                key = self.key_of(target.args[0], t)          # (the key first, as the interpreter works it out)
+                key = self.key_of(target.args[0], t)          # (the key first, as Boreas works it out)
                 val = self.store_cell(s.value, t, f"a value of '{target.name}'")
                 self.emit(f"rt_map_put(&{m}, {key}, {val}, {line});")
             else:                                                           # b = a, or b = {...}
@@ -6895,7 +6895,7 @@ class Compiler:
             return plan
         in_place = isinstance(s.value, FieldAccess) or isinstance(s.value, Apply) and s.value.name in self.vars \
             and self.vars[s.value.name][0].kind in COLLECTIONS                # (b.v, m["a"]: read where they are)
-        if v.t.rank > 0 and (v.atom == arr or in_place):                # maybe the array itself: the interpreter has all of it before it stores any
+        if v.t.rank > 0 and (v.atom == arr or in_place):                # maybe the array itself: Boreas has all of it before it stores any
             old = v
             v = V(old.t, self.tmp_array(old.t.kind, old.t.rank))
             self.emit(f"rt_like_{old.t.kind}(&{v.atom}, {old.atom}.shape, {old.atom}.rank, {line});")
@@ -7222,7 +7222,7 @@ class Compiler:
                 raise NotCompiled("a do loop with bounds that are not whole numbers", line)
         parts = [self.value(p) if p is not None else None for p in (s.lo, s.hi, s.step)]
         absent = [f"!{v.atom}.has" for v in parts if v is not None and v.t.optional]
-        if absent:                                       # all three worked out, then checked, as the interpreter does
+        if absent:                                       # all three worked out, then checked, as Boreas does
             self.emit(f"if ({' || '.join(absent)}) rt_fail({line}, {c_string(NULL_LOOP)});")
         atoms = []
         for v in parts:
@@ -7303,7 +7303,7 @@ class Compiler:
         return self.record_array(e, rt) if rt.kind == "interface" and rt.rank != 0 else self.value(e)
 
     def give_back(self, dst, rt, v):
-        """Store the value `v` as a result of type `rt` in `dst`, converted as the interpreter does (a result that does not fit
+        """Store the value `v` as a result of type `rt` in `dst`, converted as Boreas does (a result that does not fit
         is the caller's error): an array is a copy as the header's type, its shape from the value."""
         saved, self.line = self.line, "call_line"
         if rt.rank != 0 and isrec(rt):                             # an array of records: each element a copy
@@ -7754,7 +7754,7 @@ class Compiler:
 
     def unassigned_code(self, name):
         """For a type that can hold an interface value: `un_<name>` gives the dotted path of the first one that has no value
-        yet (as the interpreter finds it when asked to print), and `chk_<name>` stops with its message about printing."""
+        yet (as Boreas finds it when asked to print), and `chk_<name>` stops with its message about printing."""
         out = []
         reach = lambda t: t in self.ifaces or self.has_iface.get(t)
         if any(self.fopt(fd) and reach(self.fbase(fd)) for fd in self.records.get(name, type("", (), {"fields": []})).fields):
@@ -7980,7 +7980,7 @@ def absent_ok(t):
 
 def c_flags(cc=None):
     """The flags the C of a program is compiled with (the results depend on them)."""
-    # -fno-builtin-sinf ...: the single-precision library functions must run at run time, as the interpreter's do. A compiler
+    # -fno-builtin-sinf ...: the single-precision library functions must run at run time. A compiler
     # that knows sinf may work a constant argument out itself, correctly rounded, where the C library is a bit off now and then.
     # Warnings are off, but what GCC refuses even with -w is an error on clang too, or a mistake in the generated C would pass
     # on a Mac and fail elsewhere: a pointer or function pointer of the wrong type, an int made from a pointer, a call to an

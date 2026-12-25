@@ -1,5 +1,5 @@
-"""Functions that give back arrays of an interface, array literals of records with generators and arrays in them, and literals whose
-items have different types."""
+"""Functions that give back arrays of an interface, array literals of records with generators and arrays in them, and literals
+whose items have different types."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_as_saved

@@ -40,7 +40,7 @@ REAL32_EPSILON = 2.0 ** -23
 _F32 = struct.Struct("f")
 
 INF = float("inf")
-IEEE = False        # set by the interpreter: True for a program that says `use ieee`
+IEEE = False        # set by the linker: True for a program that says `use ieee`
 
 
 def set_ieee(on):

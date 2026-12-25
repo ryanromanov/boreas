@@ -1,5 +1,5 @@
-"""Maps whose values are arrays of any kind of number, logicals or text: each program is run compiled and by the interpreter,
-and the two must agree."""
+"""Maps whose values are arrays of any kind of number, logicals or text: what each program prints is compared with its saved
+answer."""
 import os, re, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors

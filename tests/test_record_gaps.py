@@ -1,5 +1,5 @@
 """Records: matrices of records and sections of arrays of them, `out` records with array fields, `where` on a field, fields of an
-optional record, and the stack a program runs on. Each program is run compiled and by the interpreter, and the two must agree."""
+optional record, and the stack a program runs on. What each program prints is compared with its saved answer."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_as_saved
