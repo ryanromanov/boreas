@@ -8,7 +8,7 @@ import re
 
 from .completion import (CHAIN_RE, FUNCTION, MODULE, STRING_RE, STRUCT, VARIABLE, code_part, declarations,
                          enclosing_scope, fields, in_string)
-from .interp import BUILTINS, ELEMENTAL
+from .values import BUILTINS, ELEMENTAL
 
 WORD_RE = re.compile(r"[A-Za-z_]\w*")
 

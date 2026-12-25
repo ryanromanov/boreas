@@ -2,7 +2,7 @@
 so that adding one to the language without adding it to the editor syntax fails here."""
 import json, os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from boreas.interp import BUILTINS, ELEMENTAL
+from boreas.values import BUILTINS, ELEMENTAL
 from boreas.parser import KEYWORDS, TYPES
 
 HIGHLIGHTS = os.path.join(os.path.dirname(__file__), "..", "editors", "graupel", "Boreas.cotsyntax",

@@ -2,7 +2,7 @@
 optional record, and the stack a program runs on. Each program is run compiled and by the interpreter, and the two must agree."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 
 VALUES = {"int": ["1", "2", "3", "4", "5", "6"],
           "string": ['"ab"', '"c"', '""', '"d"', '"a much longer piece of text than the others"', '"z"'],
@@ -298,7 +298,7 @@ def filled(source, kind):
 class Records(unittest.TestCase):
     def agree(self, name, source):
         with self.subTest(name):
-            return same_as_interpreter(self, source)
+            return same_as_saved(self, source)
 
     def test_matrices_of_records(self):
         for kind in ("int", "string"):
@@ -356,7 +356,7 @@ program t
 class Fields(unittest.TestCase):
     def run_(self, body, message=None):
         with self.subTest(body):
-            r = same_as_interpreter(self, FIELD_DEFS + lines(body) + "\nend program\n")
+            r = same_as_saved(self, FIELD_DEFS + lines(body) + "\nend program\n")
             self.assertEqual(r.returncode, 0 if message is None else 1, r.stderr)
             self.assertIn(message or "", r.stderr)
             return r.stdout
@@ -384,7 +384,7 @@ class Fields(unittest.TestCase):
 
 class Stack(unittest.TestCase):
     def test_a_large_field(self):
-        r = same_as_interpreter(self, "record big\n  logical[2000, 6000] :: g\nend record\nprogram t\n  big :: a\n  a.g[2000, 6000] = true\n  println(count(a.g))\nend program\n")
+        r = same_as_saved(self, "record big\n  logical[2000, 6000] :: g\nend record\nprogram t\n  big :: a\n  a.g[2000, 6000] = true\n  println(count(a.g))\nend program\n")
         self.assertEqual(r.stdout, "1\n")
 
     def test_out_of_room(self):

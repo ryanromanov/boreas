@@ -2,7 +2,7 @@
 Each program is run compiled and by the interpreter, and the two must agree."""
 import os, re, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, rejected_alike, same_as_interpreter
+from test_compile import boreas, rejected_alike, same_as_saved
 
 VALUES = {"int": ("5", "7", "9"), "int8": ("5", "7", "9"), "real32": ("1.5", "2.5", "3.5"), "complex": ("cmplx(1.0, 2.0)", "cmplx(3.0, 4.0)", "cmplx(5.0, 6.0)"),
           "logical": ("true", "false", "true"), "string": ('"ab"', '"cd"', '"a longer text that is stored elsewhere"'),
@@ -223,7 +223,7 @@ class OptionalModuleVariables(unittest.TestCase):
                 for n, v in enumerate(values, 1):
                     text = text.replace(f"V{n}", v)
                 text = re.sub(r"\bT(?=\??(\[2\])?( ::|\n))", kind, text)
-                done = same_as_interpreter(self, text)
+                done = same_as_saved(self, text)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_start_values_and_assignments(self):
@@ -242,12 +242,12 @@ print(g, gor(V3))|call setg(h)|call setg(g)|print(g)|call both(h)|call both(g)|@
         for row, message in (("print(need(g))", "need(): there is no value (null)"), ("@h = 1 / (i - 2)", "integer division by zero")):
             with self.subTest(row):
                 text = re.sub(r"\bT(?=\??(\[2\])?( ::|\n))", "int", OPTIONAL + lines(row) + "\nend program\n").replace("V1", "5").replace("V2", "7").replace("V3", "9")
-                done = same_as_interpreter(self, text)
+                done = same_as_saved(self, text)
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(message, done.stderr)
 
     def test_an_optional_file(self):
-        done = same_as_interpreter(self, """module store
+        done = same_as_saved(self, """module store
   public file? :: log
   public subroutine openit(string :: name)
     @log = try_open(name, "read")
@@ -280,13 +280,13 @@ class AnInParameterKeepsItsValue(unittest.TestCase):
         for change in (WHOLE, IN_PLACE):
             for call in CALLS:
                 with self.subTest(call, whole=change is WHOLE):
-                    same_as_interpreter(self, CHANGED.replace("CHANGE\n", change) + lines(call) + "\nend program\n")
+                    same_as_saved(self, CHANGED.replace("CHANGE\n", change) + lines(call) + "\nend program\n")
 
     def test_the_value_printed_is_the_old_one(self):
         for call, shown in (("call pia(ia)", "[1, 2, 3] 6"), ("call pm(m)", "{a: 1}"), ("call pio(io)", "4"), ("call pse(se)", "{1, 2}")):
             for change in (WHOLE, IN_PLACE):
                 with self.subTest(call):
-                    self.assertIn(shown, same_as_interpreter(self, CHANGED.replace("CHANGE\n", change) + lines(call) + "\nend program\n").stdout)
+                    self.assertIn(shown, same_as_saved(self, CHANGED.replace("CHANGE\n", change) + lines(call) + "\nend program\n").stdout)
 
 
 CALLS = [

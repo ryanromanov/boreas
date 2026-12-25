@@ -1,14 +1,13 @@
-"""Check the compiler against the interpreter on every combination of a kind of value and a place it can be used.
+"""Check the compiler on every combination of a kind of value and a place it can be used.
 
     python3 tools/compile_grid.py                  run them all (about 13,000 programs; several minutes)
     python3 tools/compile_grid.py recarr. .modvar. run only the cases whose names contain one of these
     python3 tools/compile_grid.py --show NAME      print one case's program
 
 A case is named kind.place.source[.loop]. Each program the compiler accepts is built with the address and undefined-behaviour
-sanitizers and run beside the interpreter. Bugs (exit code 1): DIFF (output, error text or exit code differ), BROKEN (the
-compiler crashed, or wrote C that does not compile), SAN (a sanitizer complained). Not bugs: same, refused (the interpreter
-runs it, the compiler does not yet), refused_err (both reject it), invalid (the generator wrote a program the interpreter's
-parser or checker rejects). compile_oracle.py covers the programs the tests run; this covers places they do not."""
+sanitizers and run beside its ordinary build. Bugs (exit code 1): DIFF (output, error text or exit code differ), BROKEN (the
+compiler crashed, or wrote C that does not compile), SAN (a sanitizer complained). Not bugs: same, refused (the compiler
+does not take it yet), invalid (the generator wrote a program the parser or checker rejects). compile_oracle.py covers the programs the tests run; this covers places they do not."""
 import collections, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -204,8 +203,7 @@ def run(item):
         if e.returncode:
             if "Traceback" in e.stderr: return name, "BROKEN", e.stderr.strip()[-400:]
             if "not supported by the compiler" in e.stderr:
-                i = go([sys.executable, "-m", "boreas", p], env=env)
-                return name, ("refused" if i.returncode == 0 else "refused_err"), e.stderr.strip().split("yet: ")[-1][:120]
+                return name, "refused", e.stderr.strip().split("yet: ")[-1][:120]
             return name, "invalid", e.stderr.strip()[-200:]
         c = os.path.join(t, "p.c"); open(c, "w").write(e.stdout)
         b = go(["cc", *c_flags("cc"), "-g", "-O0", "-fsanitize=address,undefined", "-ftrivial-auto-var-init=pattern",
@@ -214,9 +212,9 @@ def run(item):
         r = go(["./prog"], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
         if "AddressSanitizer" in r.stderr or "runtime error:" in r.stderr: return name, "SAN", r.stderr[:500]
         i = go([sys.executable, "-m", "boreas", p], env=env)
-        if "Traceback" in i.stderr: return name, "interp_crash", i.stderr.strip()[-300:]
+        if "Traceback" in i.stderr: return name, "BROKEN", i.stderr.strip()[-300:]
         if (r.stdout, r.stderr, r.returncode) != (i.stdout, i.stderr, i.returncode):
-            return name, "DIFF", f"compiled {r.returncode} {r.stdout[-200:]!r} {r.stderr[-200:]!r}\n    interp   {i.returncode} {i.stdout[-200:]!r} {i.stderr[-200:]!r}"
+            return name, "DIFF", f"sanitized {r.returncode} {r.stdout[-200:]!r} {r.stderr[-200:]!r}\n    ordinary  {i.returncode} {i.stdout[-200:]!r} {i.stderr[-200:]!r}"
         return name, "same", ""
 
 def cases():
@@ -242,7 +240,7 @@ def main(args):
     print(dict(collections.Counter(bucket for _, bucket, _ in results)))
     bugs = collections.defaultdict(list)
     for name, bucket, why in results:
-        if bucket in ("DIFF", "BROKEN", "SAN", "interp_crash"):
+        if bucket in ("DIFF", "BROKEN", "SAN"):
             bugs[bucket, ".".join(name.split(".")[:2])].append((name, why))
     for (bucket, group), found in sorted(bugs.items()):
         print(f"{bucket} {group}: {len(found)} case(s), for example {found[0][0]}\n    {found[0][1][:600]}")

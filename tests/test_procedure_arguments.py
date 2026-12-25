@@ -3,7 +3,7 @@ to a procedure called by name, through a procedure parameter, or as a record's o
 run compiled and by the interpreter, and the two must agree."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import boreas, rejected_alike, same_as_interpreter
+from test_compile import boreas, rejected_alike, same_as_saved
 
 LIB = """interface figure
   function area(self) -> real
@@ -169,8 +169,8 @@ def through(name, body):
 class ProcedureArgumentTests(unittest.TestCase):
     def both_ways(self, name, body):
         """`body` calls `h`: the procedure `name` itself, then a procedure parameter given it."""
-        a = same_as_interpreter(self, program(body.replace("h(", name + "(")))
-        b = same_as_interpreter(self, through(name, body))
+        a = same_as_saved(self, program(body.replace("h(", name + "(")))
+        b = same_as_saved(self, through(name, body))
         return a, b
 
     def test_an_array_takes_the_kind_of_the_parameter(self):
@@ -184,7 +184,7 @@ class ProcedureArgumentTests(unittest.TestCase):
             with self.subTest(name):
                 for done in self.both_ways(name, body):
                     self.assertEqual(done.stdout, shown)
-        done = same_as_interpreter(self, program("println(s.mean(v), f.mean([1, 2]), g.mean(v), g.mean(v8))"))
+        done = same_as_saved(self, program("println(s.mean(v), f.mean([1, 2]), g.mean(v), g.mean(v8))"))
         self.assertEqual(done.stdout, "2.0 1.5 0.5 0.5\n")
 
     def test_a_message_names_the_parameter_of_the_procedure_that_was_given(self):
@@ -200,7 +200,7 @@ class ProcedureArgumentTests(unittest.TestCase):
         for body, text in (("println(f.scaled(300))", "argument 'by'"), ("println(g.scaled(300))", "argument 'factor'"), ("call g.grow(300, @n)", "argument 'amount'"),
                            ("call f.give(@n)", "out parameter 'k'"), ("call g.give(@n)", "out parameter 'result'")):
             with self.subTest(body):
-                self.assertIn(text, same_as_interpreter(self, program(body)).stderr)
+                self.assertIn(text, same_as_saved(self, program(body)).stderr)
 
     def test_a_function_of_one_value_runs_once_for_each_element(self):
         for name, body, shown in (
@@ -214,19 +214,19 @@ class ProcedureArgumentTests(unittest.TestCase):
                     self.assertEqual(done.stderr, "")
                     if shown is not None:
                         self.assertEqual(done.stdout, shown)
-        done = same_as_interpreter(self, program('println(f.scaled(v8), g.scaled([1, 2]), s.scaled(v8), g.tag(v), g.tag(v, "x"))'))
+        done = same_as_saved(self, program('println(f.scaled(v8), g.scaled([1, 2]), s.scaled(v8), g.tag(v), g.tag(v, "x"))'))
         self.assertEqual(done.stdout, "[3.0, 6.0, 9.0] [1.5, 3.0] [2.0, 4.0, 6.0] [2no one, 4no one, 6no one] [2x, 4x, 6x]\n")
 
     def test_optional_arguments_of_a_records_function(self):
-        done = same_as_interpreter(self, program('println(f.tag(1), g.tag(1), s.tag(1)); println(f.tag(1, "a"), g.tag(1, null), s.tag(1, who)); '
+        done = same_as_saved(self, program('println(f.tag(1), g.tag(1), s.tag(1)); println(f.tag(1, "a"), g.tag(1, null), s.tag(1, who)); '
                                                  "println(f.tag(n, me), g.tag(q, me), fs[1].tag(2), squares[2].tag(3, me))"))
         self.assertTrue(done.stdout.startswith("1nobody 2no one 1nobody\n1a 2no one 1nobody\n10somebody"), done.stdout)
         for body in ("println(f.tag())", 'println(s.tag(1, "a", 2))'):
             with self.subTest(body):
-                self.assertIn("tag expects 2 to 3 arguments, got", same_as_interpreter(self, program(body)).stderr)
+                self.assertIn("tag expects 2 to 3 arguments, got", same_as_saved(self, program(body)).stderr)
 
     def test_arrays_of_records_and_of_interface_values(self):
-        done = same_as_interpreter(self, program(
+        done = same_as_saved(self, program(
             "call areas(squares); call areas([s, s]); call areas([s, g]); call areas(fs[2:2]); call areas([]); figure[2] :: two = [s, s]; figure[2] :: more = squares; "
             "call areas(two); call areas(more); fs = squares; call areas(fs); fs[1:1] = [s]; fs[2:2] = g; call areas(fs); fs = fs[2:1:-1]; call areas(fs)"))
         self.assertEqual(done.stdout.split(), "1.0 25.0 4.0 4.0 4.0 9.0 15.0 4.0 4.0 1.0 25.0 1.0 25.0 4.0 9.0 9.0 4.0".split())
@@ -237,7 +237,7 @@ class ProcedureArgumentTests(unittest.TestCase):
                     self.assertEqual(done.stderr, "")
         for body in ("figure[2] :: two; call figures(@two)", "figure[2] :: two; fs = two", "figure[2] :: two; fs[1:1] = two[2:2]"):
             with self.subTest(body):
-                self.assertIn("cannot assign ? to figure", same_as_interpreter(self, program(body)).stderr)
+                self.assertIn("cannot assign ? to figure", same_as_saved(self, program(body)).stderr)
 
     def test_a_wrong_argument_is_reported_before_the_program_runs(self):
         """Also in a call through a procedure parameter, where the parameter is named by its place."""

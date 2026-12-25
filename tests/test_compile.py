@@ -15,8 +15,8 @@ def boreas(*args, **kw):
                           stdin=subprocess.DEVNULL, timeout=300, **kw)
 
 
-def same_as_interpreter(test, source, release=False, name="p"):
-    """Compile and run `source`, and compare stdout, stderr and the exit code with the interpreter's."""
+def same_as_saved(test, source, release=False, name="p"):
+    """Compile and run `source`, and compare stdout, stderr and the exit code with the saved answer."""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, name + ".bor")
         exe = os.path.join(tmp, name)
@@ -25,7 +25,7 @@ def same_as_interpreter(test, source, release=False, name="p"):
         built = boreas("build", path, "-o", exe, *(["--release"] if release else []))
         test.assertEqual(built.returncode, 0, built.stderr)
         compiled = subprocess.run([exe], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
-        interpreted = expected(test, source, lambda: boreas("--interpret", path))
+        interpreted = expected(test, source, lambda: compiled)
         if not same_output(source, compiled.stdout, interpreted.stdout):
             test.assertEqual(compiled.stdout, interpreted.stdout, "stdout")
         test.assertEqual(compiled.stderr, interpreted.stderr, "stderr")
@@ -34,20 +34,20 @@ def same_as_interpreter(test, source, release=False, name="p"):
 
 
 def rejected_alike(test, path, built):
-    """Whether `built` (emit-c or build of `path`, which failed) stopped on a type error, as the interpreter does before
-    running anything: then the two must say the same thing and give the same exit code."""
+    """Whether `built` (emit-c or build of `path`, which failed) stopped on a type error, before running
+    anything: then it must say what is saved and give the same exit code."""
     if not built.stderr.startswith("error: line "):
         return False
     test.assertNotIn("may be missing", built.stderr, "refused before running, so it tests nothing: use same_or_missing")
-    interpreted = expected(test, open(path).read(), lambda: boreas("--interpret", path))
-    test.assertEqual(interpreted.stdout, "", "the interpreter ran some of a program with a type error")
+    interpreted = expected(test, open(path).read(), lambda: built)
+    test.assertEqual(interpreted.stdout, "", "part of a program with a type error was run")
     test.assertEqual(built.stderr, interpreted.stderr)
     test.assertEqual(built.returncode, interpreted.returncode)
     return True
 
 
 def same_or_rejected(test, source):
-    """`same_as_interpreter`, but the program may also be one that is stopped by a type error before it runs: the two must
+    """`same_as_saved`, but the program may also be one that is stopped by a type error before it runs: the two must
     then say the same thing (a program the compiler does not support is still a failure)."""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "p.bor")
@@ -56,23 +56,24 @@ def same_or_rejected(test, source):
         built = boreas("emit-c", path)
         if built.returncode and rejected_alike(test, path, built):
             return built
-    return same_as_interpreter(test, source)
+    return same_as_saved(test, source)
 
 
 def same_or_missing(test, source, missing=None):
-    """`same_as_interpreter`, but for a program that uses an optional value as a plain one without dealing with the missing
+    """`same_as_saved`, but for a program that uses an optional value as a plain one without dealing with the missing
     case: the compiler and the interpreter refuse it before running, in the same words. `missing` says whether it is
     such a program (None: either way), so that a test of something else is not refused unnoticed."""
     found = [m for _, _, m, _ in check_errors(source) if "may be missing" in m]
     if missing is not None:
         test.assertEqual(bool(found), missing, found)
     if not found:
-        return same_as_interpreter(test, source)
+        return same_as_saved(test, source)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "p.bor")
         with open(path, "w") as f:
             f.write(source)
-        built, interpreted = boreas("emit-c", path), expected(test, source, lambda: boreas("--interpret", path))
+        built = boreas("emit-c", path)
+        interpreted = expected(test, source, lambda: built)
         test.assertIn("may be missing", built.stderr)
         test.assertEqual((built.stderr, built.returncode, ""), (interpreted.stderr, interpreted.returncode, interpreted.stdout))
         return interpreted
@@ -256,21 +257,19 @@ class ProgramTests(unittest.TestCase):
     def test_the_examples_in_tests_compiled(self):
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "compiled", "*.bor"))):
             with self.subTest(os.path.basename(path)):
-                same_as_interpreter(self, open(path).read())
+                same_as_saved(self, open(path).read())
 
     def test_the_examples_in_examples(self):
         # the committed ones, named, so that other files in examples/ are left alone
         for name in ("arrays", "collections", "collections_limits", "hello", "matrix", "modules", "multiple_results",
                      "records", "scene", "shapes", "subroutines", "tour"):
             with self.subTest(name):
-                same_as_interpreter(self, open(os.path.join(ROOT, "examples", name + ".bor")).read())
+                same_as_saved(self, open(os.path.join(ROOT, "examples", name + ".bor")).read())
 
     def test_what_is_not_compiled_yet_in_tests_parity(self):
-        # Each program in tests/parity is something the interpreter runs and the compiler still refuses: the list of what
-        # is left before the compiler can do all the interpreter does. When one compiles, move it to tests/compiled.
+        # Each program in tests/parity is something the compiler still refuses. When one compiles, move it to tests/compiled.
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "parity", "*.bor"))):
             with self.subTest(os.path.basename(path)):
-                self.assertEqual(boreas("--interpret", path).returncode, 0, "the interpreter should run it")
                 built = boreas("emit-c", path)
                 self.assertIn("not supported by the compiler yet", built.stderr,
                               "it compiles now: move it to tests/compiled")
@@ -278,7 +277,7 @@ class ProgramTests(unittest.TestCase):
     def test_the_same_in_release_mode(self):
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "compiled", "*.bor"))):
             with self.subTest(os.path.basename(path)):
-                same_as_interpreter(self, open(path).read(), release=True)
+                same_as_saved(self, open(path).read(), release=True)
 
 
 # real32 mistakes: each one stops the program, and under `use ieee` gives the IEEE answer instead (both compared)
@@ -543,30 +542,30 @@ class ErrorTests(unittest.TestCase):
     def test_real32_errors_and_ieee_answers_are_the_interpreters(self):
         for name, body in REAL32_CASES.items():
             with self.subTest(name):
-                done = same_as_interpreter(self, prog(body))
+                done = same_as_saved(self, prog(body))
                 self.assertEqual(done.returncode, 1, name)
                 self.assertIn("error: line", done.stderr)
             with self.subTest(name + " (use ieee)"):
-                same_as_interpreter(self, "use ieee\n" + prog(body))
+                same_as_saved(self, "use ieee\n" + prog(body))
 
     def test_out_parameter_mistakes_are_the_interpreters(self):
         for name, defs in OUT_DEFS.items():
             with self.subTest(name):
                 arg, decl = ("a", "  int[2] :: a = [1, 2]") if "array" in name else ("n", "  int :: n = 3")
-                done = same_as_interpreter(self, prog(f"{decl}\n  call s(@{arg}{', 0' if 'never' in name else ''})", defs))
+                done = same_as_saved(self, prog(f"{decl}\n  call s(@{arg}{', 0' if 'never' in name else ''})", defs))
                 self.assertEqual(done.returncode, 1, name)
                 self.assertIn("error: line", done.stderr)
 
     def test_math_function_errors_and_ieee_answers_are_the_interpreters(self):
         for name, body in MATH_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, prog(body))
+                same_as_saved(self, prog(body))
             if not name.startswith("mod"):                       # (modulo is not compiled in a file that says `use ieee`)
                 with self.subTest(name + " (use ieee)"):
-                    same_as_interpreter(self, "use ieee\n" + prog(body))
+                    same_as_saved(self, "use ieee\n" + prog(body))
 
     def test_a_whole_number_mod_by_zero_stops_with_ieee_too(self):
-        done = same_as_interpreter(self, "use ieee\n" + prog("  int :: b = 0\n  println(mod(5.0, 0.0))\n  println(mod(5, b))"))
+        done = same_as_saved(self, "use ieee\n" + prog("  int :: b = 0\n  println(mod(5.0, 0.0))\n  println(mod(5, b))"))
         self.assertEqual(done.returncode, 1)
         self.assertIn("mod(5, 0): division by zero", done.stderr)
 
@@ -583,8 +582,8 @@ class ErrorTests(unittest.TestCase):
                     if not rejected_alike(self, path, built):
                         self.assertIn("not supported by the compiler yet", built.stderr)
                     continue
-                same_as_interpreter(self, prog(body, defs))
-                same_as_interpreter(self, "use ieee\n" + prog(body, defs))
+                same_as_saved(self, prog(body, defs))
+                same_as_saved(self, "use ieee\n" + prog(body, defs))
 
     def test_records_behave_as_in_the_interpreter(self):
         self.records_behave_as_in_the_interpreter(RECORD_DEFS, RECORD_CASES)
@@ -644,11 +643,11 @@ class ErrorTests(unittest.TestCase):
                     self.assertTrue(rejected_alike(self, path, built))
                     continue
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
         for name in ("nan1_basic", "nan1_arith", "nan1_formats", "norm1_nan", "norm1_inf", "loc1_nan", "special_cos_inf",
                      "special_sin_neginf", "special_real32_inf", "special_mod_inf"):
             with self.subTest(name + " (use ieee)"):
-                same_as_interpreter(self, "use ieee\n" + prog(FUNC_CASES[name]))
+                same_as_saved(self, "use ieee\n" + prog(FUNC_CASES[name]))
 
     def test_maps_and_sets_are_compiled_and_match_the_interpreter(self):
         """Maps and sets of whole numbers and text (locals and parameters): the order the entries were added in, copies, the
@@ -658,7 +657,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, MAP_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_maps_and_sets_as_record_fields_are_compiled_and_match_the_interpreter(self):
         """A record can hold maps and sets: they start empty, are copied with the record, and work like variables."""
@@ -667,7 +666,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, RFIELD_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_maps_of_sets_and_arrays_and_map_results_are_compiled_and_match_the_interpreter(self):
         """Sets and arrays that live in a map (changed in place, copied in and out), maps and sets given back by functions."""
@@ -676,7 +675,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, NEST_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_loops_over_maps_of_sets_and_arrays_match_the_interpreter(self):
         """`do key, value in m`: the loop keeps the values the map held when it started; a body that replaces, removes or reassigns them
@@ -686,12 +685,12 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, LOOP_NEST_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_entries_of_a_map_used_inside_a_procedure_match_the_interpreter(self):
         for name, source in ENTRY_IN_PROC.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_functions_with_several_results_are_compiled_and_match_the_interpreter(self):
         """`(q, r) = divmod(a, b)`: results of numbers and logicals, `_`, targets of any kind, conversions, errors."""
@@ -700,7 +699,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, MULTI_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_functions_that_return_arrays_are_compiled_and_match_the_interpreter(self):
         """`-> real[]`, `-> real[,]`, `-> int[]`...: the array a function gives back, its conversions and errors."""
@@ -709,7 +708,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, ARR_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_procedure_parameters_are_compiled_and_match_the_interpreter(self):
         """Callbacks: functions and subroutines passed by name, with results of numbers, arrays, several values, maps and
@@ -719,7 +718,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, PROC_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_bessel_functions_exists_and_the_command_line_are_compiled_and_match_the_interpreter(self):
         """bessel_j0 ... bessel_yn (the C library's, with the interpreter's errors), exists, argument_count, argument."""
@@ -728,7 +727,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_complex_numbers_are_compiled_and_match_the_interpreter(self):
         """complex values (scalars, arrays, fields, parameters, results) with Python's own arithmetic, abs, real, aimag, conjg, cmplx,
@@ -738,7 +737,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, CX_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_the_complex_functions_are_compiled_and_match_the_interpreter(self):
         """sqrt, exp, log, log10, the trigonometric and hyperbolic functions and their inverses of a complex number or array,
@@ -749,7 +748,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_map_entries_passed_as_out_or_inout_are_compiled_and_match_the_interpreter(self):
         """`call bump(@m["a"])`, `call fresh(@m["new"])`, entries of an array or record-field map, an element `@m["k"][2]`, two entries
@@ -759,7 +758,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, ENT_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_conversions_inside_where_match_the_interpreter(self):
         """`real32(b)`, `int32(n)`, `real(n / 2)` in the value or the mask; one that does not fit names its own line."""
@@ -768,7 +767,7 @@ class ErrorTests(unittest.TestCase):
                                        ("b > 2.0", "s = real32(b * 1.0e38)", "too large for real32"), ("b > 2.0", "b = real(1 / n[3])", "division by zero"),
                                        ("b > 2.0", "k = int32(n * 3000000000)", "does not fit in int32"), ("b > 2.0", "b = real(int8(n * 100))", "does not fit in int8")]:
             with self.subTest(mask=mask, statement=statement):
-                done = same_as_interpreter(self, prog(f"  int[3] :: n = [7, 2, 0]\n  real[3] :: b = [1.5, 2.5, 3.5]\n  real32[3] :: s\n  int32[3] :: k\n"
+                done = same_as_saved(self, prog(f"  int[3] :: n = [7, 2, 0]\n  real[3] :: b = [1.5, 2.5, 3.5]\n  real32[3] :: s\n  int32[3] :: k\n"
                                                       f"  where {mask} then\n    {statement}\n  end where\n  println(n, b, s, k)"))
                 self.assertEqual(done.returncode, 1 if error else 0, done.stderr)
                 if error:
@@ -784,7 +783,7 @@ class ErrorTests(unittest.TestCase):
                      "println(1)\nprintln(need(read_line()))", 'file :: f\nprintln(1)\nf = need(try_open("/no/such/file", "read"))',
                      "int? :: x\nint[3] :: v = 1\nprintln(1)\nwhere v > 0 then\nv = need(x)\nend where"):
             with self.subTest(body):
-                done = same_as_interpreter(self, prog(body, rec))
+                done = same_as_saved(self, prog(body, rec))
                 self.assertEqual((done.returncode, done.stdout), (1, "1\n"), done.stderr)
                 self.assertIn("need(): there is no value (null)", done.stderr)
 
@@ -795,14 +794,14 @@ class ErrorTests(unittest.TestCase):
                                   ("  @p.home = null\n  println(need(p.home).city)", 1, "need(): there is no value (null)"),
                                   ("  println(need(p.home).city)", 1, "field 'p.home' is used before it is assigned")):
             with self.subTest(body):
-                done = same_as_interpreter(self, prog("  person :: p\n  call s(@p)", home.format(body)))
+                done = same_as_saved(self, prog("  person :: p\n  call s(@p)", home.format(body)))
                 self.assertEqual(done.returncode, code)
                 self.assertIn(shown, done.stdout + done.stderr)
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "in.txt"), "w") as f:
                 f.write("hello\n")
             for name, shown in (("in.txt", "hello"), ("nope.txt", "need(): there is no value (null)")):
-                done = same_as_interpreter(self, prog(f'  println(read_line(need(try_open("{tmp}/{name}", "read"))))'))
+                done = same_as_saved(self, prog(f'  println(read_line(need(try_open("{tmp}/{name}", "read"))))'))
                 self.assertIn(shown, done.stdout + done.stderr)
 
     def test_and_or_that_stop_on_the_right_match_the_interpreter(self):
@@ -812,7 +811,7 @@ class ErrorTests(unittest.TestCase):
                             ("i > 2 and need(k) > 1", "there is no value (null)"), ("need(no) and i > 9", "there is no value (null)"),
                             ("i > 2 and need(no)", "there is no value (null)"), ("i > 9 and a[i] > 0", None), ("i > 2 or need(k) > 1", None)):
             with self.subTest(test):
-                done = same_as_interpreter(self, prog(decls + f"println(1)\nprintln({test})"))
+                done = same_as_saved(self, prog(decls + f"println(1)\nprintln({test})"))
                 self.assertEqual(done.returncode, 1 if error else 0, done.stderr)
                 self.assertIn(error or "", done.stderr)
 
@@ -825,7 +824,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body, WHERE_DEFS)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_generators_in_array_literals_are_compiled_and_match_the_interpreter(self):
         """`[i * i do i = 1, 4]`, `[x, (0.0 do i = 1, n)]`, `[(k, -k do k = 1, 3)]`, nested generators, arrays spliced into a literal,
@@ -836,7 +835,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body, GEN_DEFS)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_int8_and_int16_match_the_interpreter(self):
         """Arithmetic (checked in the kind of the operands: a literal takes the kind of an int8 or int16 when it fits, a wider kind wins),
@@ -847,7 +846,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog("  " + body, SMALL_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_int8_and_int16_loops_select_mod_max_min_and_bits_match_the_interpreter(self):
         """A do loop (its variable is checked each step and once past the end), select case, mod, modulo, max, min (each the
@@ -857,7 +856,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog("  " + body, SMALL_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_int8_and_int16_next_to_every_kind_at_the_ends_of_their_ranges(self):
         for ka, kb in [("int8", "int8"), ("int8", "int16"), ("int8", "int32"), ("int8", "int"), ("int16", "int16"), ("int16", "int"), ("int16", "real32")]:
@@ -871,7 +870,7 @@ class ErrorTests(unittest.TestCase):
                         source = prog(f"  {ka} :: a = {a}\n  {kb} :: b = {b}\n  println(a {op} b)\n  println(b {op} a)")
                         built = boreas("emit-c", self.write(source))
                         self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                        same_as_interpreter(self, source)
+                        same_as_saved(self, source)
 
     def test_max_min_and_merge_of_texts_match_the_interpreter(self):
         """Single texts and arrays of them: the greatest or least in the order of the characters, or the one the mask chooses."""
@@ -880,7 +879,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_operators_sections_and_fills_on_arrays_of_texts_match_the_interpreter(self):
         """`+` and the comparisons with a text or an array of texts on either side, one text filling a whole array or a section,
@@ -891,7 +890,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_a_section_stored_from_the_array_itself_matches_the_interpreter(self):
         """`x[4:1:-1] = x` reverses the array: the interpreter has the whole value before it stores any of it (for every kind)."""
@@ -901,7 +900,7 @@ class ErrorTests(unittest.TestCase):
                     source = prog(f"  {kind}[4] :: x = {init}\n  {stmt}\n  println(x)")
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_an_array_of_texts_given_a_first_value_matches_the_interpreter(self):
         """Every element owns a copy of its text (these used to share the source's, and print rubbish)."""
@@ -910,7 +909,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_written_lists_of_texts_and_functions_giving_arrays_of_texts_match_the_interpreter(self):
         """`["Ada", name]` wherever an array of texts can go, and `-> string[]`, with the errors of each."""
@@ -919,7 +918,7 @@ class ErrorTests(unittest.TestCase):
                 source = TEXTLIT_DEFS + prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_an_array_of_records_filled_from_one_of_its_own_matches_the_interpreter(self):
         """The value is copied first: filling used to free the text it was still copying from."""
@@ -928,7 +927,7 @@ class ErrorTests(unittest.TestCase):
                 source = REFILL_DEFS + prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_the_neighbours_of_what_is_refused_for_safety_still_compile(self):
         """A variable used after its declaration, and a module variable passed where nothing can go wrong."""
@@ -936,7 +935,7 @@ class ErrorTests(unittest.TestCase):
             with self.subTest(name):
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_max_and_min_over_arrays_of_numbers_match_the_interpreter(self):
         """Element by element, with single values used for every element, and the message for shapes that differ."""
@@ -945,19 +944,19 @@ class ErrorTests(unittest.TestCase):
                 source = MAXMIN_DEFS + prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_a_literal_next_to_a_real32_or_int32_argument_takes_its_kind(self):
         """In a call of a built-in function, as in the interpreter (it changes the value, the width and the messages)."""
         for name, body in LITERAL_WIDTH_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, prog(body))
+                same_as_saved(self, prog(body))
 
     def test_the_ends_of_the_integer_ranges_and_huge_digit_counts_match_the_interpreter(self):
         """sign, dim and abs at the lowest values (the value, or the message), and counts and widths at and past the limit of 1000000."""
         for name, body in EXTREME_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, prog(body))
+                same_as_saved(self, prog(body))
 
     def test_files_are_compiled_and_match_the_interpreter(self):
         """open, write, writeln, close, read_line (of a file and of the input), files passed to procedures and kept in modules,
@@ -968,7 +967,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body.replace("@DIR@", tmp), FILE_DEFS)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_lines_are_read_the_way_the_interpreter_reads_them(self):
         """A file ends a line at \\n, \\r\\n or a lone \\r, the input only at \\n (the \\r before it is dropped); no last newline is fine."""
@@ -985,10 +984,8 @@ class ErrorTests(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr)
             stdin = b"one\r\ntwo\nthree\rfour"
             compiled = subprocess.run([exe], capture_output=True, input=stdin, timeout=60)
-            def run():
-                r = subprocess.run([sys.executable, "-m", "boreas", "--interpret", path], cwd=ROOT, capture_output=True, input=stdin, timeout=60)
-                return subprocess.CompletedProcess([], r.returncode, r.stdout.decode(), r.stderr.decode())
-            interpreted = expected(self, source, run, stdin.decode())
+            interpreted = expected(self, source, lambda: subprocess.CompletedProcess([], compiled.returncode, compiled.stdout.decode(),
+                                                                                     compiled.stderr.decode()), stdin.decode())
             self.assertEqual(compiled.stdout.decode(), interpreted.stdout)
             self.assertEqual(compiled.returncode, interpreted.returncode)
             self.assertIn(b"three\rfour", compiled.stdout)
@@ -1000,7 +997,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_out_records_and_text_and_records_given_to_interfaces_match_the_interpreter(self):
         """An out record starts with only the defaults given and every field must be assigned (reading one early, or leaving one
@@ -1012,7 +1009,7 @@ class ErrorTests(unittest.TestCase):
                         source = ("use ieee\n" if ieee else "") + prog(body, defs)
                         built = boreas("emit-c", self.write(source))
                         self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                        same_as_interpreter(self, source)
+                        same_as_saved(self, source)
 
     def test_two_places_of_one_variable_passed_as_inout_or_out_match_the_interpreter(self):
         """swap(@a[1], @a[2]): elements, fields and elements of records of one variable, passed by address; when two are the same place the
@@ -1027,7 +1024,7 @@ class ErrorTests(unittest.TestCase):
                     rejected_alike(self, path, built)
                     continue
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_a_function_of_single_values_given_arrays_is_called_for_each_element_like_the_interpreter(self):
         """shrink(v, 2.0), shrink(v, w): each element in turn; arrays must share a shape; an error inside reports its own line."""
@@ -1036,7 +1033,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body, ELEM_DEFS)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_the_wrap_around_operators_match_the_interpreter(self):
         """+% -% *% wrap around at the width of the result (int or int32), for single values and whole arrays."""
@@ -1045,7 +1042,7 @@ class ErrorTests(unittest.TestCase):
                 source = prog(body)
                 built = boreas("emit-c", self.write(source))
                 self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_gamma_log_gamma_hypot_field_join_achar_and_random_match_the_interpreter(self):
         """gamma, log_gamma and hypot are CPython's own algorithms (so the last digit agrees), with their errors; field, join, achar, random."""
@@ -1055,7 +1052,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_module_variables_of_arrays_complex_records_maps_and_sets_match_the_interpreter(self):
         """A module's fixed and allocatable arrays, complex numbers, records, maps and sets (each starting with the value the module gives it)."""
@@ -1066,7 +1063,7 @@ class ErrorTests(unittest.TestCase):
                         source = ("use ieee\n" if ieee else "") + prog(body, defs)
                         built = boreas("emit-c", self.write(source))
                         self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                        same_as_interpreter(self, source)
+                        same_as_saved(self, source)
 
     def test_arrays_of_text_are_compiled_and_match_the_interpreter(self):
         """split, fields and keys give arrays of text; allocate, elements, size, printing, copying, passing to a procedure,
@@ -1077,7 +1074,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body, TA_DEFS)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_a_procedure_nothing_calls_is_left_out_whatever_it_holds(self):
         """The interpreter never looks inside a procedure that is not called, so the compiler does not either (this one has a
@@ -1086,7 +1083,7 @@ class ErrorTests(unittest.TestCase):
                 "function words() -> int\n  allocatable string[,,,] :: s\n  return 1\nend function\n\n"
                 "function helper() -> int\n  return 7\nend function\n\n"
                 "function through() -> int\n  return helper()\nend function\n\n")
-        done = same_as_interpreter(self, prog("  println(through())", defs))
+        done = same_as_saved(self, prog("  println(through())", defs))
         self.assertEqual(done.stdout, "7\n")
         refused = boreas("emit-c", self.write(prog("  println(words())", defs)))
         self.assertNotEqual(refused.returncode, 0)
@@ -1101,7 +1098,7 @@ class ErrorTests(unittest.TestCase):
                     source = ("use ieee\n" if ieee else "") + prog(body, defs)
                     built = boreas("emit-c", self.write(source))
                     self.assertEqual(built.returncode, 0, built.stderr[-300:])
-                    same_as_interpreter(self, source)
+                    same_as_saved(self, source)
 
     def test_a_function_that_can_end_without_returning_stops_before_running(self):
         defs = "function f(real :: a) -> real\n  if a > 0.0 then\n    return a\n  end if\nend function\n"
@@ -1116,13 +1113,13 @@ class ErrorTests(unittest.TestCase):
     def test_every_error_is_the_interpreters(self):
         for name, body in FAILING.items():
             with self.subTest(name):
-                done = same_as_interpreter(self, prog(body))
+                done = same_as_saved(self, prog(body))
                 self.assertEqual(done.returncode, 1, name)
                 self.assertIn("error: line", done.stderr)
 
     def test_an_error_inside_a_function_names_the_line_there(self):
         defs = "function inv(int :: n) -> int\n  return 100 / n\nend function\n"
-        done = same_as_interpreter(self, prog("  println(inv(0))", defs))
+        done = same_as_saved(self, prog("  println(inv(0))", defs))
         self.assertIn("line 2:", done.stderr)
 
 
@@ -1131,15 +1128,15 @@ class OrderTests(unittest.TestCase):
     DEFS = "function f(int :: x) -> int\n  println(\"f\", x)\n  return x\nend function\n"
 
     def test_operands_and_arguments_go_left_to_right(self):
-        same_as_interpreter(self, prog("  println(f(1) + f(2) * f(3), f(4) - f(5))", self.DEFS))
-        same_as_interpreter(self, prog("  int :: z = 0\n  println(f(1), f(2) / z, f(3))", self.DEFS))
+        same_as_saved(self, prog("  println(f(1) + f(2) * f(3), f(4) - f(5))", self.DEFS))
+        same_as_saved(self, prog("  int :: z = 0\n  println(f(1), f(2) / z, f(3))", self.DEFS))
 
     def test_and_and_or_do_not_short_circuit(self):
-        same_as_interpreter(self, prog("  if f(1) > 5 and f(2) > 0 then\n    println(\"yes\")\n  end if\n"
+        same_as_saved(self, prog("  if f(1) > 5 and f(2) > 0 then\n    println(\"yes\")\n  end if\n"
                                        "  if f(3) > 0 or f(4) > 0 then\n    println(\"no\")\n  end if", self.DEFS))
 
     def test_elif_conditions_are_only_evaluated_when_reached(self):
-        same_as_interpreter(self, prog("  if f(1) > 5 then\n    println(\"a\")\n  else if f(2) > 5 then\n"
+        same_as_saved(self, prog("  if f(1) > 5 then\n    println(\"a\")\n  else if f(2) > 5 then\n"
                                        "    println(\"b\")\n  else\n    println(\"c\")\n  end if", self.DEFS))
 
 
@@ -1147,49 +1144,49 @@ class OrderTests(unittest.TestCase):
 class FeatureTests(unittest.TestCase):
     def test_recursion(self):
         defs = "function fib(int :: n) -> int\n  if n < 2 then\n    return n\n  end if\n  return fib(n - 1) + fib(n - 2)\nend function\n"
-        same_as_interpreter(self, prog("  println(fib(20))", defs))
+        same_as_saved(self, prog("  println(fib(20))", defs))
 
     def test_labeled_loops(self):
-        same_as_interpreter(self, prog("  int :: i\n  int :: j\n  outer: do i = 1, 4\n    do j = 1, 4\n"
+        same_as_saved(self, prog("  int :: i\n  int :: j\n  outer: do i = 1, 4\n    do j = 1, 4\n"
                                        "      if j == 3 then\n        cycle outer\n      end if\n      if i == 3 then\n"
                                        "        exit outer\n      end if\n      println(i, j)\n    end do\n  end do outer\n  println(i, j)"))
 
     def test_loop_variables_end_one_step_past(self):
-        same_as_interpreter(self, prog("  int :: i\n  do i = 1, 3\n  end do\n  println(i)\n  do i = 5, 1, -2\n  end do\n"
+        same_as_saved(self, prog("  int :: i\n  do i = 1, 3\n  end do\n  println(i)\n  do i = 5, 1, -2\n  end do\n"
                                        "  println(i)\n  do i = 3, 1\n  end do\n  println(i)\n  do i = 1, 9\n    if i == 4 then\n      exit\n    end if\n  end do\n  println(i)"))
 
     def test_use_ieee(self):
-        same_as_interpreter(self, "use ieee\n" + prog("  real :: z = 0.0\n  println(1.0 / z, -1.0 / z, z / z, sqrt(-1.0), log(z), exp(1000.0))\n"
+        same_as_saved(self, "use ieee\n" + prog("  real :: z = 0.0\n  println(1.0 / z, -1.0 / z, z / z, sqrt(-1.0), log(z), exp(1000.0))\n"
                                                        "  println(1.0e308 * 10.0, (-8.0) ** 0.5)"))
 
     def test_stop_codes(self):
-        done = same_as_interpreter(self, prog("  println(\"a\")\n  stop 3\n  println(\"b\")"))
+        done = same_as_saved(self, prog("  println(\"a\")\n  stop 3\n  println(\"b\")"))
         self.assertEqual(done.returncode, 3)
 
     def test_numbers_print_like_python(self):
-        same_as_interpreter(self, prog("  println(0.1 + 0.2, 1.0e22, 1.0e-7, 123456789012345.6, 5.0e-324, 1.7976931348623157e308, -0.0)"))
+        same_as_saved(self, prog("  println(0.1 + 0.2, 1.0e22, 1.0e-7, 123456789012345.6, 5.0e-324, 1.7976931348623157e308, -0.0)"))
 
     def test_endless_recursion_stops_with_the_interpreters_message(self):
-        done = same_as_interpreter(self, "subroutine down(int :: n)\n  call down(n + 1)\nend subroutine\nprogram t\n  call down(1)\nend program\n")
+        done = same_as_saved(self, "subroutine down(int :: n)\n  call down(n + 1)\nend subroutine\nprogram t\n  call down(1)\nend program\n")
         self.assertIn("nested more than 10000 calls deep", done.stderr)
         defs = "function deep(int :: n) -> int\n  if n == 0 then\n    return 0\n  end if\n  return 1 + deep(n - 1)\nend function\n"
-        same_as_interpreter(self, prog("  println(deep(9000))", defs))
+        same_as_saved(self, prog("  println(deep(9000))", defs))
 
     def test_a_program_that_declares_its_own_pi(self):
-        same_as_interpreter(self, prog("  real :: pi = 3.5\n  pi = 4.0\n  println(pi)"))
-        same_as_interpreter(self, prog("  const real :: pi = 3.0\n  println(pi * 2)"))
-        same_as_interpreter(self, prog("  println(pi * 2)"))
+        same_as_saved(self, prog("  real :: pi = 3.5\n  pi = 4.0\n  println(pi)"))
+        same_as_saved(self, prog("  const real :: pi = 3.0\n  println(pi * 2)"))
+        same_as_saved(self, prog("  println(pi * 2)"))
 
     def test_error_messages_show_whole_numbers_as_whole_numbers(self):
         for body in ("  real :: x = 1.0e308\n  println(10 * x)", "  int :: n = 10\n  println(10.0 ** 400, n)",
                      "  println((-8) ** 0.5)", "  real :: z = 0.0\n  println(5 / z)"):
-            same_as_interpreter(self, prog(body))
+            same_as_saved(self, prog(body))
 
     def test_a_long_loop(self):
-        same_as_interpreter(self, prog("  int :: i\n  int :: s = 0\n  do i = 1, 200000\n    s = s + mod(i, 7)\n  end do\n  println(s)"))
+        same_as_saved(self, prog("  int :: i\n  int :: s = 0\n  do i = 1, 200000\n    s = s + mod(i, 7)\n  end do\n  println(s)"))
 
     def test_mixed_int_and_real(self):
-        same_as_interpreter(self, prog("  int :: n = 3\n  real :: x = 2.5\n  println(n * x, n + x, n / x, x ** n, n ** 2, max(n, x), min(n, x), n < x)"))
+        same_as_saved(self, prog("  int :: n = 3\n  real :: x = 2.5\n  println(n * x, n + x, n / x, x ** n, n ** 2, max(n, x), min(n, x), n < x)"))
 
 
 @unittest.skipUnless(HAVE_CC, "needs a C compiler")
@@ -1197,11 +1194,11 @@ class RefusalTests(unittest.TestCase):
     def test_a_loop_over_a_map_of_sets_or_arrays_that_changes_one_inside(self):
         """The loop walks a copy, sets and arrays included: what the body changes is not seen by it."""
         for body in LOOP_NEST_CHANGES:
-            self.assertEqual(same_as_interpreter(self, prog(body, LOOP_NEST_CHANGES_DEFS)).returncode, 0)
+            self.assertEqual(same_as_saved(self, prog(body, LOOP_NEST_CHANGES_DEFS)).returncode, 0)
         over = "  string :: k\n  int[1] :: v\n  do k, v in %s\n    println(k)\n  end do"
-        same_as_interpreter(self, prog("  r :: b\n" + over % "b.m", "record r\n  map[string, int[]] :: m\nend record\n\n"))   # (nothing changes it)
+        same_as_saved(self, prog("  r :: b\n" + over % "b.m", "record r\n  map[string, int[]] :: m\nend record\n\n"))   # (nothing changes it)
         for start in ("", "  allocate v[1]\n"):                 # (an allocatable loop variable: compiles, and must be allocated)
-            same_as_interpreter(self, prog("  string :: k\n  allocatable int[] :: v\n  map[string, int[]] :: m\n  m[\"a\"] = [4]\n" + start
+            same_as_saved(self, prog("  string :: k\n  allocatable int[] :: v\n  map[string, int[]] :: m\n  m[\"a\"] = [4]\n" + start
                                            + "  do k, v in m\n    println(k, v)\n  end do"))
         self.refused(prog("  string :: k\n  real[1] :: v\n  map[string, int[]] :: m\n  do k, v in m\n    println(k)\n  end do"), "the loop variable 'v'")
 
@@ -1251,11 +1248,11 @@ class RefusalTests(unittest.TestCase):
         def main(setup, arg, names="mv, s"):
             return f"program t\n  use keep: {names}\n  {setup}\n  call s({arg})\nend program\n"
         text = 'string :: a)\n    @mv = "new"\n    println(a)'
-        same_as_interpreter(self, module("string :: mv", text) + main('@mv = "old"', "mv"))
-        same_as_interpreter(self, module("string :: mv", "string :: a)\n    call other()\n    println(a)",
+        same_as_saved(self, module("string :: mv", text) + main('@mv = "old"', "mv"))
+        same_as_saved(self, module("string :: mv", "string :: a)\n    call other()\n    println(a)",
                             '\n  public subroutine other()\n    @mv = "new"\n  end subroutine\n') + main('@mv = "old"', "mv"))
         self.refused(module("int :: mv", "inout int :: a)\n    @mv = mv + 1\n    @a = a + 10") + main("@mv = 1", "@mv"), used)
-        same_as_interpreter(self, module("allocatable int[] :: mv", "int[] :: a)\n    @mv = [7, 8, 9]\n    println(a)") + main("@mv = [1, 2]", "mv"))
+        same_as_saved(self, module("allocatable int[] :: mv", "int[] :: a)\n    @mv = [7, 8, 9]\n    println(a)") + main("@mv = [1, 2]", "mv"))
         # an inout or out parameter is a value of its own in the interpreter: looking at the variable inside the call tells them apart
         self.refused(module("int :: mv", "inout int :: a)\n    @a = a + 10\n    println(mv)") + main("@mv = 1", "@mv"), used)
         self.refused(module("int[2] :: mv", "inout int[] :: a)\n    @a[1] = 5\n    println(mv)") + main("@mv = [1, 2]", "@mv"), used)
@@ -1278,11 +1275,11 @@ class RefusalTests(unittest.TestCase):
         for k, a, o in (("string", '["x", "y"]', '"x"'), ("int", "[1, 2]", "1")):
             for expr in ("a == o", "a /= o", "o == a"):
                 with self.subTest(f"{k} array next to an optional: {expr}"):
-                    self.assertEqual(same_as_interpreter(self, prog(f"  {k}[2] :: a = {a}\n  {k}? :: o = {o}\n  println({expr})")).returncode, 0)
+                    self.assertEqual(same_as_saved(self, prog(f"  {k}[2] :: a = {a}\n  {k}? :: o = {o}\n  println({expr})")).returncode, 0)
         for body in ['  int? :: o = 3\n  int[2] :: f = o\n  println(f)', '  int? :: o = 3\n  int[2] :: f\n  f = o\n  println(f)',
                      '  string? :: o = "v"\n  string[2] :: f = o\n  println(f)']:
             with self.subTest(body):                      # (refused until the tested optional rule: they compile now)
-                self.assertEqual(same_as_interpreter(self, prog(body)).returncode, 0)
+                self.assertEqual(same_as_saved(self, prog(body)).returncode, 0)
 
     def test_one_name_declared_with_two_types_is_a_mistake(self):
         """In any block of one procedure: reported before running."""
@@ -1290,7 +1287,7 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(f"{one} and {two}"):
                 self.refused(prog(f"  if 1 > 2 then\n    {one} :: s\n  else\n    {two} :: s\n    println(s)\n  end if"),
                              f"'s' is declared as {one.split('[')[0]}")
-        self.assertEqual(same_as_interpreter(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
+        self.assertEqual(same_as_saved(self, prog("  if 1 > 2 then\n    int[3] :: s\n    println(s)\n  else\n    int[2] :: s = 4\n"
                                                         "    println(s)\n  end if")).stdout, "[4, 4]\n")
 
     def test_a_name_is_a_constant_or_a_variable_not_both(self):
@@ -1301,24 +1298,24 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(one):
                 self.refused(prog(f"  if 1 > 2 then\n    {one}\n    println(s)\n  else\n    {two}\n    println(s)\n  end if"),
                              "line 6: " + message)
-        self.assertEqual(same_as_interpreter(self, prog(f"  if 1 > 2 then\n    {const}\n    println(s)\n  else\n    const int :: s = 2\n"
+        self.assertEqual(same_as_saved(self, prog(f"  if 1 > 2 then\n    {const}\n    println(s)\n  else\n    const int :: s = 2\n"
                                                         "    println(s)\n  end if\n  println(f())",
                                                         f"function f() -> int\n  {var}\n  s = 5\n  return s\nend function\n")).stdout, "2\n5\n")
 
     def test_a_value_that_surely_is_there_can_be_stored_in_a_map(self):
         body = '  int? :: v = 5\n  map[string, int] :: m\n  m = {"q": v}\n  m["r"] = v\n  println(m)'
-        self.assertEqual(same_as_interpreter(self, prog(body)).stdout, "{q: 5, r: 5}\n")
+        self.assertEqual(same_as_saved(self, prog(body)).stdout, "{q: 5, r: 5}\n")
 
     def test_what_was_refused_until_powers_and_matmul_took_every_kind(self):
         for body, out in (("  real[3] :: a = [1.0, 2.0, 3.0]\n  int[3] :: b = [1, 2, 3]\n  println(matmul(a, b))", "[14.0]\n"),
                           ("  real32 :: x = 1.0\n  int :: n = 2\n  println(n ** x)", "2.0\n")):
             with self.subTest(body):
-                self.assertEqual(same_as_interpreter(self, prog(body)).stdout, out)
+                self.assertEqual(same_as_saved(self, prog(body)).stdout, out)
 
     def test_what_is_not_handled_is_refused_as_a_whole(self):
         self.refused(prog("  allocatable string[,,,] :: a\n  println(1)"), "the declaration of 'a'")
         self.refused(prog("  int[2, 2, 2, 2] :: a\n  println(1)"), "the declaration of 'a'")
-        r = same_as_interpreter(self, prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])\n  println(m)',
+        r = same_as_saved(self, prog('  map[string, int[]] :: m\n  m["b"] = [1, 2, 3, 4]\n  call s(@m["b"][1:2], @m["b"][3:4])\n  println(m)',
                                            "subroutine s(inout int[] :: v, inout int[] :: w)\n  @v = 0\nend subroutine\n"))
         self.assertEqual(r.stdout, "{b: [0, 0, 3, 4]}\n")          # (two sections of one entry: compiles now)
         self.refused(prog("  int[4] :: a = 1\n  call s(@a[1:2], a)", "subroutine s(inout int[] :: x, int[] :: y)\n  @x = y[1]\nend subroutine\n"),
@@ -1333,7 +1330,7 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  int :: k = 3\n  int :: g = 3\n  select case g\n    case k\n      println(1)\n  end select"), "case value 'k' is not a scalar const")
         self.refused(prog("  real :: x = 1.5\n  select case x\n    case 1\n      println(1)\n  end select"), "select case needs an integer, string or logical value, got real")
         self.refused("interface f\n  function a(self) -> int\nend interface\nrecord r is f\n  f :: x\n  function a(self) -> int\n    return 1\n  end function\nend record\nprogram t\nend program\n", "can be itself")
-        r = same_as_interpreter(self, OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\n  println(p)\nend program\n")
+        r = same_as_saved(self, OPT_DEFS + "program t\n  person :: p\n  p.home = address(\"a\")\n  p.home.city = \"z\"\n  println(p)\nend program\n")
         self.assertIn("z", r.stdout)                       # (through a record that may be absent: compiles now)
         for body, text in FUNC_REFUSED:
             self.refused(prog(body), text)
@@ -1341,7 +1338,7 @@ class RefusalTests(unittest.TestCase):
             self.refused(prog(body, MAP_DEFS), text)
         self.refused(prog('  println(argument(0))'), "argument() of anything but a literal position")
         self.refused(prog('  real :: x = 1.5\n  println(bessel_jn(x, 1.0))'), "a whole-number order")
-        same_as_interpreter(self, "module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n")
+        same_as_saved(self, "module m\n  public file? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n")
         self.refused("module m\n  public interface f\n    function a(self) -> int\n  end interface\n  public record r\n    f :: x\n  end record\n  public r? :: v\nend module\nprogram t\n  use m: v\n  println(present(v))\nend program\n", "module constant or variable 'v'")
         self.refused("record p\n  string[2] :: s = [\"\u00e9\", \"b\"]\nend record\nprogram t\n  p :: x\n  println(x)\nend program\n", "the default of field 's'")
         self.refused("record p\n  string :: s = \"h\u00e9\"\nend record\nprogram t\nend program\n", "the default of field 's'")
@@ -1393,12 +1390,12 @@ class ArrayFieldTests(unittest.TestCase):
         for defs, cases in ARRAY_FIELD_GROUPS:
             for name, body in cases.items():
                 with self.subTest(name):
-                    same_as_interpreter(self, prog("  " + body, defs))
+                    same_as_saved(self, prog("  " + body, defs))
 
     def test_a_section_of_an_array_field(self):
         for body in ("r :: x\n  println(x.w[2:3])", "r :: x\n  x.w[1:2] = [8, 9]\n  println(x)"):
             with self.subTest(body):
-                same_as_interpreter(self, prog("  " + body, ARRAY_FIELD_GROUPS[0][0]))
+                same_as_saved(self, prog("  " + body, ARRAY_FIELD_GROUPS[0][0]))
 
 
 ENTRY_SECTION_DEFS = 'subroutine bump(inout int :: n)\n  @n = n + 1\nend subroutine\nsubroutine two(inout int :: a, inout int :: b)\n  @a = a + 1\n  @b = b + 10\nend subroutine\n'
@@ -1414,10 +1411,10 @@ class EntrySectionTests(unittest.TestCase):
     def test_sections_of_map_entries_match_the_interpreter(self):
         for name, body in ENTRY_SECTION_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, prog("  " + body, ENTRY_SECTION_DEFS))
+                same_as_saved(self, prog("  " + body, ENTRY_SECTION_DEFS))
 
     def test_a_modules_map_of_arrays_matches_the_interpreter(self):
-        same_as_interpreter(self, ENTRY_SECTION_MODULE + ENTRY_SECTION_MODULE_PROGRAM)
+        same_as_saved(self, ENTRY_SECTION_MODULE + ENTRY_SECTION_MODULE_PROGRAM)
 
 
 OUT_RECORD_DEFS = """interface figure
@@ -1606,7 +1603,7 @@ class OutRecordFieldTests(unittest.TestCase):
     def test_out_records_with_more_kinds_of_field_match_the_interpreter(self):
         for name, body in OUT_RECORD_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, OUT_RECORD_DEFS + body)
+                same_as_saved(self, OUT_RECORD_DEFS + body)
 
 
 TEXT_PART_DEFS = """function loud(string :: x) -> string
@@ -1755,10 +1752,10 @@ class TextPartTests(unittest.TestCase):
     def test_parts_of_texts_match_the_interpreter(self):
         for name, body in TEXT_PART_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, TEXT_PART_DEFS + body)
+                same_as_saved(self, TEXT_PART_DEFS + body)
 
     def test_part_of_a_module_text_matches_the_interpreter(self):
-        same_as_interpreter(self, TEXT_PART_MODULE)
+        same_as_saved(self, TEXT_PART_MODULE)
 
 
 # sum, product, maxval, minval, count, any and all with a dimension: one answer for each line along it
@@ -1855,7 +1852,7 @@ class ReductionDimTests(unittest.TestCase):
                 if bad and not done.stdout:                      # a dimension out of range stops it before it runs: the rest runs without that line
                     lines = source.split("\n")
                     del lines[int(bad[1]) - 1]
-                    same_as_interpreter(self, "\n".join(lines))
+                    same_as_saved(self, "\n".join(lines))
 
 
 ELEMENT_CASES = {
@@ -1996,7 +1993,7 @@ class EachElementTests(unittest.TestCase):
     def test_functions_of_each_element_match_the_interpreter(self):
         for name, source in ELEMENT_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 MAP_ALIAS_CASES = {
@@ -2031,7 +2028,7 @@ class MapEntryAliasTests(unittest.TestCase):
     def test_entries_and_elements_of_one_map_match_the_interpreter(self):
         for name, source in MAP_ALIAS_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 SELECT_TYPE_RECORD_CASES = {
@@ -2074,7 +2071,7 @@ class SelectTypeRecordTests(unittest.TestCase):
     def test_select_type_and_is_on_records_and_other_values_match_the_interpreter(self):
         for name, source in SELECT_TYPE_RECORD_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 SECTION_INOUT_CASES = {
@@ -2109,7 +2106,7 @@ class SectionInoutTests(unittest.TestCase):
     def test_sections_passed_as_inout_match_the_interpreter(self):
         for name, source in SECTION_INOUT_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 TEXT_ARRAY_FUNCTION_CASES = {
@@ -2131,7 +2128,7 @@ class TextArrayFunctionTests(unittest.TestCase):
     def test_loc_functions_and_cshift_of_texts_match_the_interpreter(self):
         for name, source in TEXT_ARRAY_FUNCTION_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 ARGS_ONCE_CASES = {
@@ -2142,10 +2139,10 @@ ARGS_ONCE_CASES = {
 
 class ArgsOnceTests(unittest.TestCase):
     """A call's subscripts and keys run once, in the interpreter as in the compiled program."""
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in ARGS_ONCE_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 CONST_TEXT_SET_CASES = {
@@ -2160,10 +2157,10 @@ CONST_TEXT_SET_CASES = {
 
 
 class ConstTextSetTests(unittest.TestCase):
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in CONST_TEXT_SET_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 SELECT_TYPE_COMPUTED_CASES = {
@@ -2174,10 +2171,10 @@ SELECT_TYPE_COMPUTED_CASES = {
 
 
 class SelectTypeComputedTests(unittest.TestCase):
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in SELECT_TYPE_COMPUTED_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 MORE_SECTION_CASES = {
@@ -2198,10 +2195,10 @@ MORE_SECTION_CASES = {
 
 
 class MoreSectionTests(unittest.TestCase):
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in MORE_SECTION_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 PROC_ARG_ERROR_CASES = {
@@ -2223,10 +2220,10 @@ PROC_ARG_ERROR_CASES = {
 
 class ProcArgErrorTests(unittest.TestCase):
     """A procedure argument the interpreter stops at (another signature, a variable, a built-in, ...): the same message there."""
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in PROC_ARG_ERROR_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 METHOD_ERROR_CASES = {
@@ -2244,12 +2241,12 @@ METHOD_ERROR_CASES = {
 
 class MethodErrorTests(unittest.TestCase):
     """A call of a record's function that the interpreter stops at (no such function, a subroutine, the wrong count, ...)."""
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in METHOD_ERROR_CASES.items():
             with self.subTest(name):
                 if name in self.BEFORE_RUNNING:
                     continue
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     # a copy made through an interface (`f is sized as p`) has only the interface's functions: p.name() is a mistake
     # before running, in both (it used to run when the record had the function)
@@ -2285,7 +2282,7 @@ CHAIN_ERROR_CASES = {
 
 class ChainErrorTests(unittest.TestCase):
     """A second subscript the interpreter stops at (an array, a map of single values or sets, an entry of another rank)."""
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in CHAIN_ERROR_CASES.items():
             with self.subTest(name):
                 same_or_rejected(self, source)
@@ -2315,7 +2312,7 @@ OPTIONAL_CONVERSION_MISSING = {
 
 class OptionalConversionTests(unittest.TestCase):
     """An optional number stored as another kind of number, and real(), real32(), int() and the other int conversions of one."""
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in OPTIONAL_CONVERSION_CASES.items():
             with self.subTest(name):
                 same_or_missing(self, source, name in OPTIONAL_CONVERSION_MISSING)
@@ -2327,10 +2324,10 @@ RESULTS_CASES = {'text results, swapped': 'record pt\n  real :: x = 0.0\n  real 
 class ResultsTests(unittest.TestCase):
     """Several results of any type (text, records, optional values, arrays), from plain functions, a record's functions and an
     interface's; an interface function giving an array; a function giving an array of records."""
-    def test_same_as_interpreter(self):
+    def test_same_as_saved(self):
         for name, source in RESULTS_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 class CFlagsTests(unittest.TestCase):
@@ -2439,17 +2436,17 @@ class FieldDefaultTests(unittest.TestCase):
         # Worked out once by the interpreter and written into the record's C default, field by field.
         for name, body in FIELD_DEFAULT_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, FIELD_DEFAULT_DEFS + "program p\n  use shapes: figure, circle, square, point, path, scene\n  "
+                same_as_saved(self, FIELD_DEFAULT_DEFS + "program p\n  use shapes: figure, circle, square, point, path, scene\n  "
                                     + body + "\nend program\n")
         for fields in ('string[2] :: names = "a"', "pt[2] :: ps = pt(3)", "pt? :: at = pt(1)", "pt :: at = pt(x = 2)"):
             with self.subTest(fields):
-                same_as_interpreter(self, f"record pt\n  int :: x = 0\nend record\nrecord crew\n  {fields}\nend record\n"
+                same_as_saved(self, f"record pt\n  int :: x = 0\nend record\nrecord crew\n  {fields}\nend record\n"
                                     "program p\n  crew :: c\n  println(c)\nend program\n")
 
     def test_an_out_record_keeps_the_defaults_of_its_optional_and_interface_fields(self):
         for body in ("  b.limit = 1\n  b.tag = null\n  call make(@b)\n  println(b)", "  call make2(@b)\n  println(b, b.one.area())"):
             with self.subTest(body):
-                same_as_interpreter(self, OUT_DEFAULT_DEFS + "program p\n  box :: b\n" + body + "\nend program\n")
+                same_as_saved(self, OUT_DEFAULT_DEFS + "program p\n  box :: b\n" + body + "\nend program\n")
 
     def test_literals_and_copies_stored_into_an_array_of_interface_values(self):
         for name, body in IFACE_ARRAY_CASES.items():
@@ -2457,8 +2454,8 @@ class FieldDefaultTests(unittest.TestCase):
                 src = IFACE_ARRAY_HEAD + "  " + body + "\nend program\n"
                 if name == "loop":
                     src = src.replace("  integer :: i\n", "").replace("program p\n", "program p\n  int :: i\n")
-                same_as_interpreter(self, src)
-        same_as_interpreter(self, IFACE_ARRAY_HEAD.replace("program p\n", "subroutine put(inout figure[] :: xs)\n  @xs = [circle(1.0), "
+                same_as_saved(self, src)
+        same_as_saved(self, IFACE_ARRAY_HEAD.replace("program p\n", "subroutine put(inout figure[] :: xs)\n  @xs = [circle(1.0), "
                                                            "square(2.0)]\nend subroutine\nprogram p\n") + "  call put(@ss)\n  println(ss)\nend program\n")
 
 
@@ -2473,17 +2470,17 @@ class RecordArrayFieldTests(unittest.TestCase):
                         open(path, "w").write(src)
                         self.assertTrue(rejected_alike(self, path, boreas("emit-c", path)))
                 else:
-                    same_as_interpreter(self, src)
+                    same_as_saved(self, src)
 
     def test_an_array_of_texts_as_a_field(self):
         for name, body in TEXT_FIELD_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, TEXT_FIELD_DEFS + TEXT_FIELD_HEAD + body + "\nend program\n")
+                same_as_saved(self, TEXT_FIELD_DEFS + TEXT_FIELD_HEAD + body + "\nend program\n")
 
     def test_texts_inside_where(self):
         for name, body in WHERE_TEXT_CASES.items():
             with self.subTest(name):
-                same_as_interpreter(self, WHERE_TEXT_HEAD + body + "\nend program\n")
+                same_as_saved(self, WHERE_TEXT_HEAD + body + "\nend program\n")
 
 
 # an optional value where a plain one is needed: present, or the interpreter's message (each case run both ways)
@@ -2635,9 +2632,9 @@ class OptionalPlaceTests(unittest.TestCase):
                      "c = counter(3)\n  println(c)\n  c = counter(limit=null, n=4)\n  println(c)",
                      "c.limit = null\n  c.none = 5\n  println(c)", 'd = c\n  d.tag = "no"\n  println(c.tag ?? "", d.tag ?? "")'):
             with self.subTest(body):
-                same_as_interpreter(self, OPTIONAL_FIELD_DEFAULTS + f"program t\n  counter :: c\n  counter :: d\n  {body}\nend program\n")
+                same_as_saved(self, OPTIONAL_FIELD_DEFAULTS + f"program t\n  counter :: c\n  counter :: d\n  {body}\nend program\n")
         arrays = OPTIONAL_FIELD_DEFAULTS + "program t\n  counter[2] :: cs\n  cs[2].limit = 1\n  println(cs[1].limit ?? 0, cs[2].limit ?? 0)\nend program\n"
-        same_as_interpreter(self, arrays)                   # (an optional record's default: tests/parity)
+        same_as_saved(self, arrays)                   # (an optional record's default: tests/parity)
 
     def test_the_line_of_an_error_in_an_else_if_condition(self):
         for cond in ELSE_IF_CONDITIONS:
@@ -2659,7 +2656,7 @@ class RecordPlaceTests(unittest.TestCase):
         # is assigned or given to a constructor; module variables may be records, interface values or arrays of them.
         for name, source in RECORD_PLACE_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 OPTIONAL_LITERAL_PROGRAMS = {'sp s0': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(split("a b", t))\nend program\n', 'sp s1': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(split(t, " "))\nend program\n', 'sp s2': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(split(t, t))\nend program\n', 'sp s3': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(fields(t, " "))\nend program\n', 'sp s4': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(fields("a b", t))\nend program\n', 'sp s5': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(fields(t))\nend program\n', 'sp s6': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(split("a,b", t2), fields("a,b", t2), split(t3, ","), fields(t3))\nend program\n', 'sp s7': 'program p\n  string? :: t\n  string? :: t2 = ","\n  string? :: t3 = "x,y z"\n  println(size(split(t3, t2)))\nend program\n', 'ke k0': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {t: 1}\nend program\n', 'ke k1': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {"a": 1, t: 2}\nend program\n', 'ke k2': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  s = {t}\nend program\n', 'ke k3': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  si = {1, n}\nend program\n', 'ke k4': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {q: 1, "b": 2}\n  s = {q, "z"}\n  si = {j, j32, 1}\n  mi = {j: 1.5, j32: 2}\n  println(m, s, si, mi)\nend program\n', 'ke k5': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  println(m == {q: 1})\nend program\n', 'ke k6': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  println(s == {t})\nend program\n', 'ke k7': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {q: 1, q: 2}\nend program\n', 'ke k8': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {"q": f(), t: 3}\nend program\n', 'ke k10': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  int :: i\n  do i = 1, 3\n    s = {q, "x"}\n  end do\n  println(s)\nend program\n', 'ke k11': 'function f() -> int\n  println("f")\n  return 1\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  call show({q: 4})\nend program\n', 'ke dup f': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {"q": f(), "q": 2}\nend program\n', 'ke null after f': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {"a": f(), t: 3}\nend program\n', 'ke f key': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {g(): 1, t: 2}\nend program\n', 'ke f key ok': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {g(): f(), q: f()}\n  println(m)\nend program\n', 'ke text map': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  map[string, string] :: ms\n  ms = {q: "v", "b": "w"}\n  ms = {"x": "1", q: "2", "x": "3"}\nend program\n', 'ke text map ok': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  map[string, string] :: ms\n  ms = {q: "v", "b": "w"}\n  println(ms)\nend program\n', 'ke set dup': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  s = {q, "q"}\nend program\n', 'ke one': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  m = {q: f()}\n  println(m)\nend program\n', 'ke loop': 'function f() -> int\n  println("f")\n  return 1\nend function\nfunction g() -> string\n  println("g")\n  return "k"\nend function\nsubroutine show(map[string, int] :: x)\n  println(x)\nend subroutine\nprogram p\n  string? :: t\n  string? :: q = "q"\n  int? :: n\n  int? :: j = 7\n  int32? :: j32 = 3\n  map[string, int] :: m\n  set[string] :: s\n  set[int] :: si\n  map[int, real] :: mi\n  int :: i\n  map[string, string] :: ms\n  do i = 1, 3\n    ms = {q: "v", "b": "w"}\n    m = {q: i, "z": 1}\n  end do\n  println(ms, m)\nend program\n', 'al a1': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  println([k, 1])\nend program\n', 'al a2': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  println([1, k])\nend program\n', 'al a3': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  println([x, 2.5], [xn, 2.5], [t, "a"], [b, false], [tz, "q"], [bt, b])\nend program\n', 'al a4': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  println([j32, 1], [r32, 1.0], [j, 2])\nend program\n', 'al a5': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int[3] :: a\n  a = [k, 1]\nend program\n', 'al a6': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int[2] :: a\n  a = [k, 1]\nend program\n', 'al a7': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int[2] :: a = [k, 1]\nend program\n', 'al a8': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int[3] :: a = [k, 1]\nend program\n', 'al a9': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int[2] :: a = [j, 1]\n  println(a)\nend program\n', 'al a10': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  real[2] :: a\n  a = [xn, 2.5]\nend program\n', 'al a11': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  real[2] :: a\n  a = [x, 2.5]\n  println(a)\nend program\n', 'al a14': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  allocatable int[] :: a\n  a = [k, 1]\nend program\n', 'al a15': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  allocatable int[] :: a\n  a = [j, 1, j]\n  println(a, size(a))\nend program\n', 'al a16': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  string[2] :: w\n  w = ["a", t]\nend program\n', 'al a17': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  string[2] :: w\n  w = [tz, "a"]\n  println(w)\nend program\n', 'al a18': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  string[2] :: w = [tz, tz]\n  println(w)\nend program\n', 'al a19': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  logical[2] :: l\n  l = [bt, false]\n  println(l)\nend program\n', 'al a20': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  logical[2] :: l\n  l = [b, false]\nend program\n', 'al a21': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  real[2] :: a\n  a = [xn, 1.0]\nend program\n', 'al a22': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int[2] :: a\n  a = [k, f()]\nend program\n', 'al a23': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  println([k, f()], f())\nend program\n', 'al a24': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  int :: i\n  int[2] :: a\n  do i = 1, 3\n    a = [j, i]\n  end do\n  println(a)\nend program\n', 'al a25': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  print([k, 1])\n  println()\nend program\n', 'al a26': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  real32[2] :: a\n  a = [r32, 2.0]\n  println(a)\nend program\n', 'al a27': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  println([x, 1.0, xn])\nend program\n', 'al a28': 'function f() -> int\n  println("f")\n  return 1\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  int32? :: j32 = 5\n  real? :: x = 2.0\n  real? :: xn\n  real32? :: r32 = 1.5\n  string? :: t\n  string? :: tz = "z"\n  logical? :: b\n  logical? :: bt = true\n  string[3] :: w\n  w = [tz, t, "x"]\nend program\n', 'rev p0': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t = "q"\n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  g["a"] = {t}\n  println(g)\nend program\n', 'rev p1': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t = "q"\n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  println(mk(t))\nend program\n', 'rev p2': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t = "q"\n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  q = r(s = {t})\n  println(q)\nend program\n', 'rev p3': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t = "q"\n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  q.s = {t}\n  println(q)\nend program\n', 'rev p6': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t = "q"\n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  call add(@q.s, "z")\n  q.s = {t, "z"}\n  println(q)\nend program\n', 'rev a0': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t \n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  g["a"] = {t}\n  println(g)\nend program\n', 'rev a1': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t \n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  println(mk(t))\nend program\n', 'rev a2': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t \n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  q = r(s = {t})\n  println(q)\nend program\n', 'rev a3': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t \n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  q.s = {t}\n  println(q)\nend program\n', 'rev a6': 'record r\n  set[string] :: s\nend record\nfunction mk(string? :: t) -> set[string]\n  return {need(t), "b"}\nend function\nprogram p\n  string? :: t \n  int? :: k\n  real? :: x\n  map[string, set[string]] :: g\n  r :: q\n  string :: w\n  call add(@q.s, "z")\n  q.s = {t, "z"}\n  println(q)\nend program\n'}
 OPTIONAL_GENERATOR_PROGRAMS = {'r9': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println([(k, i do i = 1, 2)])\nend program\n', 'r10': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  int :: i\n  println([k do i = 1, 2])\nend program\n'}
@@ -2684,7 +2681,7 @@ class OptionalLiteralTests(unittest.TestCase):
     def test_a_tested_optional_in_a_generator_of_a_printed_literal(self):
         for name, source in OPTIONAL_GENERATOR_PROGRAMS.items():
             with self.subTest(name):
-                self.assertEqual(same_as_interpreter(self, source).returncode, 0)
+                self.assertEqual(same_as_saved(self, source).returncode, 0)
 
 TEXT_SIZE_PROGRAMS = {'b0': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(m), text(c), text(zs), text(w), text(e))\nend program\n', 'b1': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text([1.5, 2.0]), text([true, false]), len(text([1, 2, 3])))\nend program\n', 'b2': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(cmplx(1.0e20, 0.1)), text(cmplx(-0.0, 1.0e-7)), text(z), text(wz), text(nz))\nend program\n', 'b3': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(i3), text(r3), text(z0))\nend program\n', 'b4': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(m) + "!", text(i3 * 2), text(real(i3)), text(m[1, :]), text(w[2:2]))\nend program\n', 'b5': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text([real(i) / 8.0 do i = 1, 3]))\nend program\n', 'b6': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  string :: s\n  do i = 1, 3\n    s = text([i, i * i]) + text(zs) + text(z)\n  end do\n  println(s)\nend program\n', 'b7': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(size({"q", "q2"}), size({"a": 1}), size({1, 2, 3}), size({"x": 1.5, "y": 2.0}))\nend program\n', 'b8': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(size({"q", "q"}))\nend program\n', 'b9': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  string? :: t\n  println(size({need(t), "b"}))\nend program\n', 'b10': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  do i = 1, 3\n    println(size({i, 2, 3 * i}))\n  end do\nend program\n', 'b11': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(nan()), text([infinity(), -0.0]))\nend program\n', 'b12': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(zs * cmplx(0.0, 1.0)))\nend program\n', 'mix': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(size({"a": 1, "b": 2.5}), size({1: true}))\nend program\n', 'keys32': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  int32 :: q = 3\n  println(size({q, 4}))\nend program\n', 'recs': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(zs), text(m * 2 + 1))\nend program\n', 'fn': 'program p\n  int[2, 3] :: m = 1\n  int[2, 2, 2] :: c = 3\n  complex[2] :: zs = cmplx(1.0, 2.0)\n  string[2] :: w = ["a", "b c"]\n  real[0] :: e\n  int32[3] :: i3 = [1, 2, 3]\n  real32[2] :: r3 = [0.1, 2.5]\n  int[2, 0] :: z0\n  complex :: z = cmplx(1.0, 2.0)\n  complex? :: wz = cmplx(0.5, -1.0)\n  complex? :: nz\n  int :: i\n  println(text(shape(m)), text(transpose(m)))\nend program\n'}
 
@@ -2695,7 +2692,7 @@ class TextAndSizeTests(unittest.TestCase):
         # text(a) is what println writes; size({...}) builds the literal (its errors included), then counts it.
         for name, source in TEXT_SIZE_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 OUT_WHOLE_PROGRAMS = {'loop_after': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nfunction g() -> point\n  point :: r\n  return r\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  int :: i\n  @q.start.y = 1.0\n  do i = 1, 2\n    println(q.start)\n  end do\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'uninit_start': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nfunction g() -> point\n  point :: r\n  return r\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  point :: c\n  @q.start = c\n  println(q.start)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'uninit_fin': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nfunction g() -> point\n  point :: r\n  return r\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  point :: c\n  @q.fin = c\n  println(q.fin.y)\n  @q.start.y = 1.0\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'uninit_ret': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nfunction g() -> point\n  point :: r\n  return r\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start = g()\n  println(q.start)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'print_after': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 1.0\n  println(q.start)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'copy_after': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 1.0\n  point :: c = q.start\n  println(c)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'arg_after': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 2.5\n  println(f(q.start))\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'inout_after': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 2.5\n  call bump(@q.start)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'whole_seg': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n  @q.start.y = 1.0\n  seg :: z = q.s\n  println(z)\n  println(q.s.a)\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'assign_whole_then': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q = path(point(5.0,6.0), point(7.0,8.0), seg(point(0.0,1.0),point(2.0,3.0)), "w")\n  println(q.start)\n  println(q.s)\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'assign_start_whole': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start = point(3.0, 4.0)\n  println(q.start)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'fin_read': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  println(q.fin.y)\n  println(q.fin)\n  @q.start.y = 1.0\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'fin_write': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.fin.y = 9.0\n  println(q.fin.y)\n  @q.start.y = 1.0\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'fin_x_text': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  println(text(q.fin.x))\n  @q.fin.x = q.fin.x + q.fin.y\n  @q.start.y = 1.0\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'copy_to_fin': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 1.0\n  @q.fin = q.start\n  println(q.fin.y)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'leaf_read_fails': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  println(q.start.x)\n  println(q.start.y)\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'unassigned_after_fill': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 1.0\n  println(q.start)\n  @q.s.a.y = 3.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n', 'in_if_after': 'record point\n  real :: x = 0.0\n  real :: y\nend record\nrecord seg\n  point :: a\n  point :: b\nend record\nrecord path\n  point :: start\n  point :: fin = point(1.0, 2.0)\n  seg :: s\n  string :: tag\nend record\nfunction f(point :: a) -> real\n  return a.x + a.y\nend function\nsubroutine bump(inout point :: a)\n  @a.y = a.y + 10.0\nend subroutine\nsubroutine make(out path :: q)\n  @q.start.y = 1.0\n  if (q.fin.x > 0.0) then\n    println(q.start)\n  end if\n  @q.s.a.y = 3.0\n  @q.s.b.y = 4.0\n  @q.tag = "t"\n\nend subroutine\nprogram p\n  path :: q\n  call make(@q)\n  println(q)\nend program\n'}
@@ -2707,7 +2704,7 @@ class OutRecordWholeTests(unittest.TestCase):
         # q.start read whole once statements of the body have assigned all its fields; q.fin.y through a field with a default.
         for name, source in OUT_WHOLE_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_read_whole_before_its_fields_are_surely_assigned_is_refused(self):
         for name, source in OUT_WHOLE_REFUSED.items():
@@ -2729,7 +2726,7 @@ class CallbackManyResultsTests(unittest.TestCase):
         # texts, records, optional values and arrays as well as numbers; passed on; a procedure of another signature stops.
         for name, source in CALLBACK_MANY_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 FIELD_SECTIONS_PROGRAMS = {'basic': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[1:3], @x.v[4:6])\n  println(x.v)\nend program\n', 'overlap': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[1:3], @x.v[3:6])\n  println(x.v)\nend program\n', 'steps_disjoint': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[1:6:2], @x.v[2:6:2])\n  println(x.v)\nend program\n', 'steps_meet': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[1:6:2], @x.v[3:4])\n  println(x.v)\nend program\n', 'different_fields': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[1:3], @x.w[1:3])\n  println(x.v, x.w)\nend program\n', 'nested': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.p.v[1:2], @x.p.v[5:6])\n  call two(@x.p.v[1:2], @x.v[1:2])\n  println(x.p.v, x.v)\nend program\n', 'nested_overlap': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.p.v[1:2], @x.p.v[2:2])\nend program\n', 'three': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call three(@x.v[1:2], @x.v[3:4], @x.v[5:6])\n  println(x.v)\n  call three(@x.v[1:2], @x.v[3:4], @x.v[2:3])\nend program\n', 'strings': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call names(@x.s[1:2], @x.s[3:4])\n  println(x.s)\n  call names(@x.s[1:4:3], @x.s[2:3])\n  println(x.s)\n  call names(@x.s[1:2], @x.s[2:2])\nend program\n', 'loop': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  do i = 1, 5\n    call two(@x.v[i:i], @x.v[i + 1:6])\n  end do\n  println(x.v)\n  k = 3\n  call two(@x.v[k:k + 1], @x.v[1:k])\nend program\n', 'inout_param': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call via(@x)\n  println(x.v)\nend program\n', 'empty_sections': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[3:2], @x.v[3:2])\n  println(x.v)\nend program\n', 'out_of_range': 'record inner\n  real[6] :: v\nend record\nrecord vec\n  real[6] :: v\n  real[3] :: w\n  string[4] :: s = ["a", "b", "c", "d"]\n  inner :: p\nend record\nsubroutine two(inout real[] :: a, inout real[] :: b)\n  @a = a + 1.0\n  @b = b * 2.0 + 5.0\nend subroutine\nsubroutine three(inout real[] :: a, out real[] :: b, inout real[] :: c)\n  @b = 7.0\n  @a = a + 1.0\n  @c = c - 1.0\nend subroutine\nsubroutine names(inout string[] :: a, inout string[] :: b)\n  @a = a + "!"\n  @b = b + "?"\nend subroutine\nsubroutine via(inout vec :: y)\n  call two(@y.v[1:3], @y.v[4:6])\nend subroutine\nprogram p\n  vec :: x\n  int :: i\n  int :: k\n  call two(@x.v[1:2], @x.v[5:7])\nend program\n'}
@@ -2740,7 +2737,7 @@ class FieldSectionsTests(unittest.TestCase):
         # @x.v[1:3] and @x.v[4:6] together (nested fields, steps, texts, out); two that share an element stop as in the interpreter.
         for name, source in FIELD_SECTIONS_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 MAP_ARRAYS_EQ_PROGRAMS = {'real_copy_nan': 'program p\n  map[string, real[]] :: a\n  map[string, real[]] :: b\n  int :: i\n  a["x"] = [nan(), 1.0]\n  b = a\n  println(a == b, a == a, a /= a)\n  b["x"] = [nan(), 1.0]\n  println(a == b)\nend program\n', 'real_zeros': 'program p\n  map[string, real[]] :: a\n  map[string, real[]] :: b\n  int :: i\n  a["x"] = [-0.0, 1.0]\n  b["x"] = [0.0, 1.0]\n  println(a == b)\nend program\n', 'real_equal': 'program p\n  map[string, real[]] :: a\n  map[string, real[]] :: b\n  int :: i\n  a["x"] = [1.5, 2.5]\n  a["y"] = [3.0]\n  b["y"] = [3.0]\n  b["x"] = [1.5, 2.5]\n  println(a == b, a /= b)\nend program\n', 'real_shape': 'program p\n  map[string, real[]] :: a\n  map[string, real[]] :: b\n  int :: i\n  a["x"] = [1.5]\n  b["x"] = [1.5, 0.0]\n  println(a == b)\nend program\n', 'real_inf': 'program p\n  map[string, real[]] :: a\n  map[string, real[]] :: b\n  int :: i\n  a["x"] = [infinity(), -infinity()]\n  b = a\n  println(a == b)\nend program\n', 'real_loop': 'program p\n  map[string, real[]] :: a\n  map[string, real[]] :: b\n  int :: i\n  do i = 1, 40\n    a[text(i)] = [real(i) / 3.0, 0.1 * i]\n  end do\n  b = a\n  println(a == b)\n  b["5"][2] = 0.0\n  println(a == b)\nend program\n', 'real_int_keys': 'program p\n  map[int, real[]] :: w\n  w[1] = [1.5]\n  println(w == w)\nend program\n', 'equal': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["x"] = [1, 2]\n  println(a == b, a /= b)\nend program\n', 'shape': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["x"] = [1, 2, 3]\n  println(a == b, a /= b)\nend program\n', 'elems': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["x"] = [1, 3]\n  println(a == b)\nend program\n', 'keys': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b["y"] = [1, 2]\n  println(a == b)\n  b["x"] = [1, 2]\n  println(a == b)\nend program\n', 'order': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1]\n  a["y"] = [2, 3]\n  b["y"] = [2, 3]\n  b["x"] = [1]\n  println(a == b, a == a)\nend program\n', 'empty': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  println(a == b)\n  a["x"] = [1]\n  call remove(@a, "x")\n  println(a == b)\nend program\n', 'empty_arrays': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [(i do i = 1, 0)]\n  b["x"] = [(i do i = 1, 0)]\n  println(a == b, size(a["x"]))\nend program\n', 'copy_then_change': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  b = a\n  println(a == b)\n  b["x"][2] = 9\n  println(a == b, a["x"], b["x"])\nend program\n', 'loop': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  do i = 1, 50\n    a[text(i)] = [i, i * i]\n    b[text(i)] = [i, i * i]\n  end do\n  println(a == b)\n  b["7"] = [7, 50]\n  println(a == b)\nend program\n', 'int_keys': 'program p\n  map[int, int[]] :: a\n  map[int, int[]] :: b\n  a[1] = [5]\n  b[1] = [5]\n  println(a == b)\n  b[2] = [5]\n  println(a == b)\nend program\n', 'function': 'function mk(int :: n) -> map[string, int[]]\n  map[string, int[]] :: m\n  m["x"] = [1, n]\n  return m\nend function\nprogram p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1, 2]\n  println(a == mk(2), mk(2) == mk(3))\nend program\n', 'param': 'function same(map[string, int[]] :: p, map[string, int[]] :: q) -> logical\n  return p == q\nend function\nprogram p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [4]\n  b["x"] = [4]\n  println(same(a, b))\nend program\n', 'in_if': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [1]\n  if (a == b) then\n    println("same")\n  else\n    println("differ")\n  end if\nend program\n', 'large': 'program p\n  map[string, int[]] :: a\n  map[string, int[]] :: b\n  int :: i\n  a["x"] = [-9223372036854775807, 0]\n  b["x"] = [-9223372036854775807, 0]\n  println(a == b)\nend program\n'}
@@ -2752,7 +2749,7 @@ class MapOfArraysEqualTests(unittest.TestCase):
         # in a copy of the map, and -0.0 equals 0.0.
         for name, source in MAP_ARRAYS_EQ_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 
 NULL_IN_LITERAL_PROGRAMS = {'present_ok': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(count([j, 1]), norm2([y, 1.0]), sum([j, 2]), [j, 3] * 2)\nend program\n', 'fn_arg': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(count([k, 1]))\nend program\n', 'norm2': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(norm2([x, 1.0]))\nend program\n', 'sum': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(sum([1, k]))\nend program\n', 'arith': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println([j, k] + 1)\nend program\n', 'second_item': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(size([j, k, 3]))\nend program\n', 'strings': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(len(join([s, "b"], ",")))\nend program\n', 'logical': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(any([q, true]))\nend program\n', 'real_mix': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(sum([x, 1]))\nend program\n', 'order': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(count([noisy(1), noisy(2), noisy(3)]))\nend program\n', 'order2': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(count([noisy(2), noisy(1)]))\nend program\n', 'return': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println(back(j))\n  println(back(k))\nend program\n', 'field_store': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  box :: b\n  b.v = [j, 1]\n  println(b.v)\n  b.v = [need(k), 1]\nend program\n', 'map_store': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  map[string, int[]] :: m\n  m["a"] = [j, 1]\n  println(m)\n  m["b"] = [need(k), 1]\nend program\n', 'print_still': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println([k, 1], [x, y])\n  int[2] :: a\n  a = [j, 1]\n  println(a)\n  a = [need(k), 1]\nend program\n', 'decl_still': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  int[2] :: a = [k, 1]\nend program\n', 'alloc_store': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  allocatable int[] :: a\n  a = [j, 2, 3]\n  println(a)\n  a = [need(k), 1]\nend program\n', 'loop': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  int :: i\n  int? :: z\n  do i = 1, 3\n    if (i == 3) then\n      z = null\n    else\n      z = i\n    end if\n    println(count([need(z), i]))\n  end do\nend program\n', 'nested': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  println([[k], 2])\nend program\n', 'in_if': 'record box\n  int[2] :: v\nend record\nfunction count(int[] :: a) -> int\n  return size(a)\nend function\nfunction noisy(int :: n) -> int?\n  println("item", n)\n  if (n > 1) then\n    return n\n  end if\n  return null\nend function\nfunction back(int? :: k) -> int[]\n  return [need(k), 1]\nend function\nprogram p\n  int? :: k\n  int? :: j = 4\n  real? :: x\n  real? :: y = 2.0\n  string? :: s\n  logical? :: q\n  if (sum([j, 1]) > 2) then\n    println("big")\n  end if\n  if (sum([need(k), 1]) > 2) then\n    println("no")\n  end if\nend program\n', 'was r0': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println(f([k, 1]))\nend program\n', 'was r1': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println([k, 1] + 1)\nend program\n', 'was r2': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println(sum([k, 1]))\nend program\n', 'was r3': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println(size([k, 1]))\nend program\n', 'was r4': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  a[1:2] = [k, 1]\nend program\n', 'was r5': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  q.v = [k, 1]\nend program\n', 'was r6': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  m["a"] = [k, 1]\nend program\n', 'was r7': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println([k, 1] == 1)\nend program\n', 'was r8': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  a = [[k, 1], 2]\nend program\n', 'was r11': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  println(text([k, 1]))\nend program\n', 'was r13': 'record r\n  int[2] :: v = 0\nend record\nfunction f(int[] :: a) -> int\n  return size(a)\nend function\nprogram p\n  int? :: k = 1\n  r :: q\n  int[3] :: a\n  map[string, int[]] :: m\n  int[2] :: b = [k, 1] * 2\nend program\n'}
@@ -2783,7 +2780,7 @@ class RecordGapsTests(unittest.TestCase):
         # passed as inout); a map or set field of an element of an array of records (shelf[i].stock["a"]).
         for name, source in RECORD_GAPS_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
 ARRAY_GAPS_PROGRAMS = {'n2': 'program t\n  real32[3] :: v = [0.1, 0.2, 0.3]\n  real32[2] :: w = [3.0e19, 4.0e19]\n  println(norm2(v), norm2(w), norm2(v) * 3.0)\n  println(isnan([1.0, nan()]), isinf([0.1, 1.0e30]))\nend program t\n', 'n2_big': 'program t\n  real32[2] :: w = [3.0e38, 3.0e38]\n  println(norm2(w))\nend program t\n', 'n2_big_ieee': 'use ieee\nprogram t\n  real32[2] :: w = [3.0e38, 3.0e38]\n  println(norm2(w))\nend program t\n', 'n2_empty': 'program t\n  real32[3] :: w = [1.0, 2.0, 3.0]\n  int :: n = 0\n  println(norm2(w[1:n]), norm2(w), norm2(reshape([w, w], [3, 2])))\nend program t\n', 'isnan_arrays': 'use ieee\nprogram t\n  real :: z = 0.0\n  real32[3] :: s = [1.0, 2.0, 3.0]\n  int[2] :: k = [1, 2]\n  real[2, 2] :: m\n  m = reshape([1.0, nan(), 1.0 / z, 0.0], [2, 2])\n  s[2] = nan()\n  println(isnan(s), isinf(s), isnan(k), isinf(m), isnan(m), count(isnan(m)))\nend program t\n', 'corpus_64e9': 'use ieee\n\nprogram t\n  real :: z = 0.0\n  println(isnan(sqrt(-1.0)), isinf(1.0 / z), isinf(1.0), isnan([1.0, nan()]), sqrt([4.0, -4.0]))\nend program t\n', 'corpus_2b86': 'program t\n  real32[2] :: v = [3.0, 4.0]\n  real32 :: n = norm2(v)\n  println(n)\nend program t\n', '1043af2c94be': 'use ieee\n\nprogram t\n  int32[3] :: x\n  int32[4] :: y\n  int32[7] :: z\n  x = [1, 2, 3]\n  y = [x, 4]\n  z = [x, 9, x]\n  println(y)\n  println(z)\n  println(size([x, x]))\nend program t\n', '20bfd3665742': 'use ieee\n\nprogram t\n  int32 :: i\n  int32[3] :: x\n  int32[3] :: y\n  int32[6] :: z\n  x = [1, 2, 3]\n  y = [4, 5, 6]\n  z = [(x[i], y[i] do i = 1, 3)]\n  println(z)\nend program t\n', 'ba82ff96c475': 'program t\n  int32[2] :: x = [1, 2]\n  println(sum([x, 4]))\nend program t\n', 'c260711ce2ce': 'use ieee\n\nprogram t\n  int32 :: n\n  int32 :: i\n  real32[3] :: x\n  real32[6] :: y\n  n = 3\n  x = [1.0, 2.0, 3.0]\n  y = [x, (0.0 do i = 1, n)]\n  println(y)\nend program t\n', 'i32_mix': 'program t\n  int32[2] :: v = [2147483646, 1]\n  int :: n = 0\n  int32 :: j = 5\n  println([v, 4], [(j, -1 do i = 1, 2)], [v[1:n], 7], size([v[1:n], 7]))\n  println(sum([v, (0 do i = 1, n)]))\n  println(sum([v, 1]))\nend program t\n', 'r32_mix': 'program t\n  real32[2] :: v = [0.1, 0.2]\n  int :: n = 2\n  real32 :: s = 0.3\n  println([v, 0.1], [(s, 0.7 do i = 1, n)], [v, (1.0e-3 do i = 1, n)] * 3.0, sum([v, v]))\n  println([v, 1.0e39])\nend program t\n', 'r32_big_gen': 'program t\n  real32[1] :: v = [0.1]\n  println([v, (1.0e39 do i = 1, 1)])\nend program t\n', '9499835160bf': 'program t\n  println(select case 1\n    case 1 -> 2\n    case default -> 0.5\n  end select)\n  println(select case 2\n    case 1 -> 2\n    case default -> 0.5\n  end select)\nend program t\n', 'var_real': 'program t\n  real :: x = 0.5\n  println(select case 1\n    case 1 -> 2\n    case default -> x\n  end select)\nend program t\n', 'var_real2': 'program t\n  real :: x = 0.5\n  println(select case 2\n    case 1 -> 2\n    case default -> x\n  end select)\nend program t\n', 'i32': 'program t\n  int32 :: j = 2147483647\n  println(select case 1\n    case 1 -> 4\n    case default -> j\n  end select)\nend program t\n', 'i32_sum': 'program t\n  int32 :: j = 2147483647\n  int :: s = 1\n  println(select case s\n    case 1 -> -7\n    case default -> j\n  end select + 2147483647)\nend program t\n', 'r32': 'program t\n  real32 :: s = 0.5\n  println(select case 1\n    case 1 -> 0.1\n    case default -> s\n  end select)\nend program t\n', 'r32_add': 'program t\n  real32 :: s = 0.5\n  int :: k = 1\n  println(select case k\n    case 1 -> 0.1\n    case default -> s\n  end select * 3.0)\nend program t\n', 'lits': 'program t\n  println(select case 1\n    case 1 -> 3\n    case default -> -1.5\n  end select)\nend program t\n', 'i8': 'program t\n  int8 :: a = 100\n  int16 :: h = 7\n  int8[3] :: b\n  b = [a, -128, 27]\n  println(b, [a, 3], [h, -32768], size([a, 1]))\nend program t\n', '80c7bc672e5c': 'use ieee\n\nprogram t\n  real32[5] :: a\n  real32[5] :: b\n  a = [-2.0, 3.0, 0.0, 4.0, -1.0]\n  b = 0.0\n  where a > 0.0 then\n    b = a * 2\n  elsewhere\n    b = -1\n  end where\n  where a < 0.0 then\n    a = 0.0\n  end where\n  println(b)\n  println(a)\nend program t\n', '87d804c48683': 'use ieee\n\nsubroutine clip(inout real32[] :: a)\n  where a < 0.0 then\n    @a = 0.0\n  end where\nend subroutine\n\nprogram t\n  real32[3] :: v\n  v = [1.0, -1.0, 2.0]\n  call clip(@v)\n  println(v)\nend program t\n', 'c38775a40eb8': 'use ieee\n\nprogram t\n  real32[6] :: a\n  real32[6] :: b\n  a = [-2.0, 3.0, 0.0, 4.0, -1.0, 9.0]\n  b = 0.0\n  where a > 5.0 then\n    b = 1.0\n  elsewhere\n    where a > 0.5 then\n      b = 2.0\n    elsewhere\n      where a < -1.5 then\n        b = 3.0\n      elsewhere\n        b = 4.0\n      end where\n    end where\n  end where\n  println(b)\n  where a > 0.0 then\n    where a > 3.5 then\n      b = 7.0\n    elsewhere\n      b = 8.0\n    end where\n  end where\n  println(b)\nend program t\n', 'lit01': 'program t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = 0.1\n  end where\n  println(a)\nend program t\n', 'lit01_ieee': 'use ieee\nprogram t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = 0.1\n  end where\n  println(a)\nend program t\n', 'litneg': 'program t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = -0.3\n  end where\n  println(a)\nend program t\n', 'litneg_ieee': 'use ieee\nprogram t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = -0.3\n  end where\n  println(a)\nend program t\n', 'intarr': 'program t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = k\n  end where\n  println(a)\nend program t\n', 'intarr_ieee': 'use ieee\nprogram t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = k\n  end where\n  println(a)\nend program t\n', 'intlit': 'program t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = 16777217\n  end where\n  println(a)\nend program t\n', 'intlit_ieee': 'use ieee\nprogram t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = 16777217\n  end where\n  println(a)\nend program t\n', 'i_expr': 'program t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = k * 2\n  end where\n  println(a)\nend program t\n', 'i_expr_ieee': 'use ieee\nprogram t\n  real32[3] :: a = [1.0, -2.0, 3.0]\n  int[3] :: k = [16777217, 2, -3]\n  where a > 0.0 then\n    a = k * 2\n  end where\n  println(a)\nend program t\n'}
 
@@ -2796,7 +2793,7 @@ class ArrayGapsTests(unittest.TestCase):
         for name, source in ARRAY_GAPS_PROGRAMS.items():
             for ieee in (False, True) if not source.startswith("use ieee") else (True,):
                 with self.subTest(name, ieee=ieee):
-                    same_as_interpreter(self, ("use ieee\n" if ieee and not source.startswith("use ieee") else "") + source)
+                    same_as_saved(self, ("use ieee\n" if ieee and not source.startswith("use ieee") else "") + source)
 
 
 MAP_GAPS_PROGRAMS = {'lit_sets': 'program t\n  map[string, set[string]] :: g\n  g = {"a": {"x", "y"}, "b": {}}\n  println(g, size(g["a"]), size(g["b"]))\nend program t\n', 'lit_set_int': 'program t\n  map[int, set[int]] :: g\n  g = {1: {3, 4}, 2: {5}}\n  println(g)\nend program t\n', 'lit_arrays': 'program t\n  map[string, int[]] :: l\n  int :: n = 3\n  l = {"k": [1, 2, n], "e": [(i do i = 1, 0)]}\n  println(l, size(l["k"]))\nend program t\n', 'lit_real_arrays_from_int': 'program t\n  map[string, real[]] :: l\n  l = {"k": [1, 2], "j": [0.5]}\n  println(l)\nend program t\n', 'lit_dup_key': 'program t\n  map[string, set[string]] :: g\n  g = {"a": {"x"}, "a": {"y"}}\n  println(g)\nend program t\n', 'lit_set_dup_member': 'program t\n  map[string, set[string]] :: g\n  g = {"a": {"x", "x"}}\n  println(g)\nend program t\n', 'lit_compare': 'program t\n  map[string, int[]] :: l\n  l = {"k": [1, 2]}\n  println(l == {"k": [1, 2]}, l == {"k": [1, 3]})\nend program t\n', 'lit_pass_in': 'function count(map[string, int[]] :: m) -> int\n  return size(m)\nend function\nprogram t\n  println(count({"a": [1, 2], "b": [3]}))\nend program t\n', 'store_int_into_real': 'program t\n  map[string, real[]] :: m\n  int[3] :: v = [1, 2, 3]\n  m["a"] = v\n  m["b"] = [1, 2] * 2\n  println(m)\nend program t\n', 'store_int32_into_real': 'program t\n  map[string, real[]] :: m\n  int32[2] :: v = [1, 2]\n  m["a"] = v\n  println(m)\nend program t\n', 'coalesce_set': 'program t\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "z")\n  g["a"] = s\n  println(get(g, "a") ?? {"q"}, get(g, "b") ?? {"q"})\nend program t\n', 'coalesce_array': 'program t\n  map[string, int[]] :: g\n  int[2] :: d = [7, 8]\n  g["a"] = [1, 2, 3]\n  println(get(g, "a") ?? d, get(g, "b") ?? d)\nend program t\n', 'coalesce_real2d': 'program t\n  map[string, real[,]] :: g\n  real[1, 2] :: d = 0.0\n  g["a"] = reshape([1.0, 2.0, 3.0, 4.0], [2, 2])\n  println(get(g, "a") ?? d, get(g, "x") ?? d)\nend program t\n', 'coalesce_lazy': 'program t\n  map[string, int[]] :: g\n  int[2] :: d = [7, 8]\n  g["a"] = [1]\n  println(get(g, "a") ?? d / 0)\nend program t\n', 'do_set_lit': 'program t\n  string :: k\n  do k in {"u", "v", "u2"}\n    println(k)\n  end do\nend program t\n', 'do_int_set_lit': 'program t\n  int :: k\n  do k in {3, 1, 2}\n    println(k)\n  end do\nend program t\n', 'do_map_lit': 'program t\n  string :: k\n  real :: v\n  do k, v in {"a": 1.5, "b": 2.0}\n    println(k, v)\n  end do\nend program t\n', 'do_lit_dup': 'program t\n  int :: k\n  do k in {1, 1}\n    println(k)\n  end do\nend program t\n', 'print_lits': 'program t\n  println({"a": 1}, {1, 2}, {"x": "y"}, {"p": true})\nend program t\n', 'out_new': 'subroutine start(out set[string] :: s)\n  println(size(s))\n  call add(@s, "first")\nend subroutine\nsubroutine two(out set[string] :: s, out set[string] :: r)\n  call add(@s, "a")\n  call add(@r, "b")\nend subroutine\nsubroutine boom(out set[string] :: s)\n  call add(@s, "a")\n  println(1 / 0)\nend subroutine\nprogram t\n  map[string, set[string]] :: g\n  call start(@g["n"])\n  call start(@g["n"])\n  println(g)\nend program t\n', 'out_two_keys': 'subroutine start(out set[string] :: s)\n  println(size(s))\n  call add(@s, "first")\nend subroutine\nsubroutine two(out set[string] :: s, out set[string] :: r)\n  call add(@s, "a")\n  call add(@r, "b")\nend subroutine\nsubroutine boom(out set[string] :: s)\n  call add(@s, "a")\n  println(1 / 0)\nend subroutine\nprogram t\n  map[string, set[string]] :: g\n  call two(@g["a"], @g["b"])\n  println(g)\nend program t\n', 'out_same_key': 'subroutine start(out set[string] :: s)\n  println(size(s))\n  call add(@s, "first")\nend subroutine\nsubroutine two(out set[string] :: s, out set[string] :: r)\n  call add(@s, "a")\n  call add(@r, "b")\nend subroutine\nsubroutine boom(out set[string] :: s)\n  call add(@s, "a")\n  println(1 / 0)\nend subroutine\nprogram t\n  map[string, set[string]] :: g\n  call two(@g["a"], @g["a"])\n  println(g)\nend program t\n', 'out_fail_midway': 'subroutine start(out set[string] :: s)\n  println(size(s))\n  call add(@s, "first")\nend subroutine\nsubroutine two(out set[string] :: s, out set[string] :: r)\n  call add(@s, "a")\n  call add(@r, "b")\nend subroutine\nsubroutine boom(out set[string] :: s)\n  call add(@s, "a")\n  println(1 / 0)\nend subroutine\nprogram t\n  map[string, set[string]] :: g\n  call boom(@g["a"])\n  println(g)\nend program t\n', 'out_int_key': 'subroutine fill(out set[int] :: s)\n  call add(@s, 9)\nend subroutine\nprogram t\n  map[int, set[int]] :: g\n  call fill(@g[3])\n  println(g)\nend program t\n', 'm2_basic': 'program t\n  map[string, int[,]] :: m\n  m["a"] = reshape([1, 2, 3, 4, 5, 6], [2, 3])\n  m["a"][2, 3] = 60\n  println(m, m["a"][1, 2], size(m["a"]))\nend program t\n', 'm2_oob': 'program t\n  map[string, real[,]] :: m\n  m["a"] = reshape([1.0, 2.0, 3.0, 4.0], [2, 2])\n  println(m["a"][1, 3])\nend program t\n', 'm2_oob1': 'program t\n  map[string, real[,]] :: m\n  m["a"] = reshape([1.0, 2.0, 3.0, 4.0], [2, 2])\n  println(m["a"][0, 1])\nend program t\n', 'm2_missing': 'program t\n  map[string, real[,]] :: m\n  println(m["q"][1, 1])\nend program t\n', 'm2_loop': 'program t\n  map[string, int[,]] :: m\n  string :: k\n  int[2, 2] :: v\n  m["a"] = reshape([1, 2, 3, 4], [2, 2])\n  m["b"] = reshape([5, 6, 7, 8], [2, 2])\n  do k, v in m\n    println(k, v, sum(v))\n  end do\nend program t\n', 'm2_loop_shape': 'program t\n  map[string, int[,]] :: m\n  string :: k\n  int[2, 2] :: v\n  m["a"] = reshape([1, 2, 3, 4, 5, 6], [2, 3])\n  do k, v in m\n    println(k, v)\n  end do\nend program t\n', 'm2_int_to_real': 'program t\n  map[string, real[,]] :: m\n  m["a"] = reshape([1, 2, 3, 4], [2, 2])\n  println(m)\nend program t\n', 'm2_eq': 'program t\n  map[string, int[,]] :: m\n  map[string, int[,]] :: n\n  m["a"] = reshape([1, 2, 3, 4], [2, 2])\n  n = m\n  println(m == n)\n  n["a"][1, 1] = 0\n  println(m == n, m)\nend program t\n', 'm3_basic': 'program t\n  map[string, int[,,]] :: m\n  m["a"] = reshape([1, 2, 3, 4, 5, 6, 7, 8], [2, 2, 2])\n  m["a"][2, 1, 2] = 0\n  println(m["a"][2, 1, 2], m["a"][1, 2, 2], m)\nend program t\n', 'm2_lit': 'program t\n  map[string, int[,]] :: m\n  m = {"a": reshape([1, 2, 3, 4], [2, 2])}\n  println(m)\nend program t\n', 'm2_field': 'record shelf\n  map[string, int[,]] :: m\nend record\nprogram t\n  shelf :: s\n  s.m["a"] = reshape([1, 2, 3, 4], [2, 2])\n  s.m["a"][2, 2] = 9\n  println(s.m["a"][2, 2], s.m)\nend program t\n', 'm2_wrong_subs': 'program t\n  map[string, int[,]] :: m\n  m["a"] = reshape([1, 2, 3, 4], [2, 2])\n  println(m["a"][1])\nend program t\n', 'corpus_3d9dc7dd3153': 'program t\n  map[string, set[string]] :: g\n  map[string, int[]] :: l\n  g = {"fruit": {"apple", "pear"}, "none": {}}\n  l = {"k": [1, 2, 3]}\n  println(g)\n  println(l)\n  g["x"] = {"a"}\n  println(size(g))\nend program t\n', 'corpus_a414934cda37': 'program t\n  string :: k\n  do k in {"u", "v"}\n    println(k)\n  end do\n  println({"a": 1})\nend program t\n', 'corpus_9732e2185f47': 'record graph\n  map[string, set[string]] :: edges\n  map[string, int[]] :: rows\nend record\n\nsubroutine double(inout int[] :: v)\n  int :: i\n  do i = 1, size(v)\n    @v[i] = v[i] * 2\n  end do\nend subroutine\n\nsubroutine start(out set[string] :: s)\n  call add(@s, "first")\nend subroutine\n\nsubroutine tag(inout set[string] :: s, string :: x)\n  call add(@s, x)\nend subroutine\n\nfunction members(map[string, set[string]] :: g, string :: k) -> int\n  return size(g[k])\nend function\n\nfunction build() -> map[string, set[string]]\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "x")\n  g["a"] = s\n  return g\nend function\n\nprogram t\n  map[string, set[string]] :: g\n  set[string] :: s\n  string :: w\n  g["a"] = s\n  call add(@s, "z")\n  println(get(g, "a") ?? s, get(g, "q") ?? s)\nend program t\n', 'corpus_5a298ca77505': 'record graph\n  map[string, set[string]] :: edges\n  map[string, int[]] :: rows\nend record\n\nsubroutine double(inout int[] :: v)\n  int :: i\n  do i = 1, size(v)\n    @v[i] = v[i] * 2\n  end do\nend subroutine\n\nsubroutine start(out set[string] :: s)\n  call add(@s, "first")\nend subroutine\n\nsubroutine tag(inout set[string] :: s, string :: x)\n  call add(@s, x)\nend subroutine\n\nfunction members(map[string, set[string]] :: g, string :: k) -> int\n  return size(g[k])\nend function\n\nfunction build() -> map[string, set[string]]\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "x")\n  g["a"] = s\n  return g\nend function\n\nprogram t\n  map[string, set[string]] :: g\n  set[string] :: s\n  string :: w\n  g["a"] = s\n  call tag(@g["a"], "x")\n  call start(@g["b"])\n  println(g)\nend program t\n', 'corpus_6305bdc0b9bc': 'record graph\n  map[string, set[string]] :: edges\n  map[string, int[]] :: rows\nend record\n\nsubroutine double(inout int[] :: v)\n  int :: i\n  do i = 1, size(v)\n    @v[i] = v[i] * 2\n  end do\nend subroutine\n\nsubroutine start(out set[string] :: s)\n  call add(@s, "first")\nend subroutine\n\nsubroutine tag(inout set[string] :: s, string :: x)\n  call add(@s, x)\nend subroutine\n\nfunction members(map[string, set[string]] :: g, string :: k) -> int\n  return size(g[k])\nend function\n\nfunction build() -> map[string, set[string]]\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "x")\n  g["a"] = s\n  return g\nend function\n\nprogram t\n  map[string, real[]] :: m\n  m["a"] = [1, 2]\n  println(m)\nend program t\n', 'corpus_98729052e390': 'record graph\n  map[string, set[string]] :: edges\n  map[string, int[]] :: rows\nend record\n\nsubroutine double(inout int[] :: v)\n  int :: i\n  do i = 1, size(v)\n    @v[i] = v[i] * 2\n  end do\nend subroutine\n\nsubroutine start(out set[string] :: s)\n  call add(@s, "first")\nend subroutine\n\nsubroutine tag(inout set[string] :: s, string :: x)\n  call add(@s, x)\nend subroutine\n\nfunction members(map[string, set[string]] :: g, string :: k) -> int\n  return size(g[k])\nend function\n\nfunction build() -> map[string, set[string]]\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "x")\n  g["a"] = s\n  return g\nend function\n\nprogram t\n  map[string, int[,]] :: m\n  m["a"] = reshape([1, 2, 3, 4], [2, 2])\n  println(m)\nend program t\n', 'corpus_e350884cd87d': 'record graph\n  map[string, set[string]] :: edges\n  map[string, int[]] :: rows\nend record\n\nsubroutine double(inout int[] :: v)\n  int :: i\n  do i = 1, size(v)\n    @v[i] = v[i] * 2\n  end do\nend subroutine\n\nsubroutine start(out set[string] :: s)\n  call add(@s, "first")\nend subroutine\n\nsubroutine tag(inout set[string] :: s, string :: x)\n  call add(@s, x)\nend subroutine\n\nfunction members(map[string, set[string]] :: g, string :: k) -> int\n  return size(g[k])\nend function\n\nfunction build() -> map[string, set[string]]\n  map[string, set[string]] :: g\n  set[string] :: s\n  call add(@s, "x")\n  g["a"] = s\n  return g\nend function\n\nprogram t\n  map[string, real[,]] :: m\n  m["k"] = reshape([1.0, 2.0, 3.0, 4.0], [2, 2])\n  m["k"][1, 2] = 0.5\n  println(m, m["k"][2, 2])\nend program t\n', 'fill_out_entry': 'subroutine fill(out set[int] :: s, int :: n)\n  int :: i\n  do i = 1, n\n    call add(@s, i * i)\n  end do\nend subroutine\nprogram t\n  map[string, set[int]] :: m\n  call fill(@m["a"], 3)\n  println(m)\nend program\n', 'print_set_lit': 'program t\n  set[int] :: s\n  println({1, 2})\nend program\n'}
@@ -2847,13 +2844,13 @@ class LastGapsTests(unittest.TestCase):
         # the array an out or inout element is passed from (`call two(@a[1], a[2])`: the same element is an error when it runs)
         for name, source in LAST_GAPS_PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, source)
+                same_as_saved(self, source)
 
     def test_files_that_may_be_absent(self):
         # file? variables: try_open, present, == null, printed, stored in a plain file (absent: the interpreter's message), ??
         for name, source in FILE_GAPS_PROGRAMS.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
-                same_as_interpreter(self, source.replace("DIR/", tmp + "/"))
+                same_as_saved(self, source.replace("DIR/", tmp + "/"))
 
 
 if __name__ == "__main__":

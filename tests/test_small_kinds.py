@@ -3,7 +3,7 @@ each program is run compiled and by the interpreter, and the two must agree."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 
 ENDS = {"int8": ("127", "-128"), "int16": ("32767", "-32768"), "int32": ("2147483647", "-2147483648")}
 
@@ -222,7 +222,7 @@ def of(kind, source):
 class SmallKindTests(unittest.TestCase):
     def runs(self, source, *, stops=False):
         self.assertEqual(check_errors(source), [])                    # (refused before running, it would test nothing)
-        done = same_as_interpreter(self, source)
+        done = same_as_saved(self, source)
         self.assertEqual(done.returncode != 0, stops, done.stderr)
         return done
 
@@ -264,11 +264,11 @@ class SmallKindTests(unittest.TestCase):
                 self.assertIn("both values must have the same type", boreas(path).stderr)
 
     def test_merge_of_a_number_and_a_literal(self):
-        from test_compile import prog, same_as_interpreter
+        from test_compile import prog, same_as_saved
         for body in ("int8 :: a = 1\nprintln(merge(a, 5, false), merge(-5, a, true))",
                      "real32 :: x = 2.5\nprintln(merge(x, -1.5, false), merge(1.5, x, true), merge(-1.5, x, false))"):
             with self.subTest(body):
-                same_as_interpreter(self, prog(body))
+                same_as_saved(self, prog(body))
 
     def test_merge_of_two_types_is_reported_before_running(self):
         from boreas.cli import check_errors
@@ -337,7 +337,7 @@ class TestedOptionalTests(unittest.TestCase):
             with self.subTest(last):
                 source = TEXT.replace("LAST", last)
                 self.assertEqual(check_errors(source), [])
-                done = same_as_interpreter(self, source)
+                done = same_as_saved(self, source)
                 self.assertIn(stops or "", done.stderr)
                 self.assertEqual(done.returncode != 0, stops is not None)
 

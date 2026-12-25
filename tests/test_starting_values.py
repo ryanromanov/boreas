@@ -3,7 +3,7 @@ the compiled program and the interpreter agree, and neither building nor checkin
 import os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import boreas, same_as_interpreter, same_or_missing, same_or_rejected
+from test_compile import boreas, same_as_saved, same_or_missing, same_or_rejected
 
 STATE = '''module st
   public record pt
@@ -59,7 +59,7 @@ def program(decls, use, *lines):
 
 class StartingValueTests(unittest.TestCase):
     def out(self, *args):
-        r = same_as_interpreter(self, program(*args))
+        r = same_as_saved(self, program(*args))
         return r.stdout + r.stderr
 
     def test_values_of_every_type(self):
@@ -111,7 +111,7 @@ class StartingValueTests(unittest.TestCase):
             with self.subTest(decl):
                 src = program([decl], "g", 'println("never")')
                 self.assertEqual(check_errors(src), [])
-                r = same_as_interpreter(self, src)
+                r = same_as_saved(self, src)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(message, r.stderr)
                 self.assertNotIn("never", r.stdout)

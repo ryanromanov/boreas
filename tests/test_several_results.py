@@ -1,7 +1,7 @@
 """Functions with several results of any type, and anything compared with `null`: compiled as the interpreter ran them."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import prog, same_as_interpreter, same_or_rejected
+from test_compile import prog, same_as_saved, same_or_rejected
 
 DEFS = """interface shp
   function area(self) -> int
@@ -66,7 +66,7 @@ class SeveralResultsTests(unittest.TestCase):
     def test_programs(self):
         for name, body in PROGRAMS.items():
             with self.subTest(name):
-                same_as_interpreter(self, prog(body, DEFS))
+                same_as_saved(self, prog(body, DEFS))
 
     def test_a_result_of_the_wrong_type_is_reported_before_running(self):
         for body, message in MISTAKES.items():

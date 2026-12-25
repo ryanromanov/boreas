@@ -3,7 +3,7 @@ compiled and by the interpreter, and the two must agree."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 
 KINDS = {"int8": "5", "int16": "5", "int32": "5", "int": "5", "real32": "0.1", "real": "0.1", "complex": "cmplx(1.0, 2.0)",
          "logical": "true", "string": '"x"'}
@@ -64,7 +64,7 @@ def program(kind, *lines):
 
 class EmptyArrays(unittest.TestCase):
     def runs(self, kind, *lines):
-        return same_as_interpreter(self, program(kind, *lines))
+        return same_as_saved(self, program(kind, *lines))
 
     def stops(self, kind, message, *lines):
         r = self.runs(kind, *lines)

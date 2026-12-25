@@ -35,8 +35,7 @@ class RunCommandTests(unittest.TestCase):
 
     def test_arguments_input_and_exit_code(self):
         self.write("string? :: s = read_line()", 'println(argument_count(), argument(1), argument(2), s ?? "none")', "stop 3")
-        for args in ([self.path, "--release", "two words"], ["--interpret", self.path, "--release", "two words"]):
-            self.assertEqual(self.boreas(*args, stdin="typed\n"), ("2 --release two words typed\n", "", 3))
+        self.assertEqual(self.boreas(self.path, "--release", "two words", stdin="typed\n"), ("2 --release two words typed\n", "", 3))
 
     def test_a_program_is_built_once_until_it_changes(self):
         self.write("println(1)")

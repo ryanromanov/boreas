@@ -10,7 +10,7 @@ from .effects import mark_problem, types_in
 from .hints import name_hint
 from .printer import expr as expr_text
 from .tree import STATEMENTS, children, statements_in
-from .interp import BUILTINS, ELEMENTAL, PREDEFINED, SUBROUTINE_BUILTINS
+from .values import BUILTINS, ELEMENTAL, PREDEFINED, SUBROUTINE_BUILTINS
 from .parser import (Allocate, Apply, ArrayLit, Assign, MatrixLit, CollLit, Binary, Call, Close, Decl, Do, DoEach, DoWhile,
                      ExprStmt, FieldAccess, Gen, If, IsType, Marked, MapType, MultiAssign, NamedArg, Print, ProcType, Return, ReturnMany, ResultList, Select, SelectExpr, SelectType, SetType, Slice, Stop,
                      Unary, Var, Where, sub_bodies)
@@ -270,9 +270,9 @@ def unused_variables(unit):
     return sorted(warnings, key=lambda w: (w[0], w[1] or 0))
 
 
-def undeclared_names(unit, interp):
+def undeclared_names(unit, linked):
     """Every undeclared name in a linked unit, in source order, as (line, col, message, length)."""
-    bodies = [(f, interp.scopes[id(f)]) for f in [*procedures_in(unit), *(s.func for s in interp.starters)]]
+    bodies = [(f, linked.scopes[id(f)]) for f in [*procedures_in(unit), *(s.func for s in linked.starters)]]
     errors = []
     for f, scope in bodies:
         walker = Walker(scope, set(scope.consts) | {name for _, name, _ in f.params} | declared_in(f.body),
@@ -282,7 +282,7 @@ def undeclared_names(unit, interp):
         walker.statements(f.body)
         errors += walker.errors
     if unit.program:
-        scope = interp.program_scope
+        scope = linked.program_scope
         walker = Walker(scope, set(scope.consts) | declared_in(unit.program.body), indexable_in(unit.program.body),
                         types=types_in(unit.program.body))
         walker.statements(unit.program.body)

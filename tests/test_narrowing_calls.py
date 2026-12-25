@@ -4,7 +4,7 @@ import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
 from boreas.parser import parse
-from test_compile import boreas, same_as_interpreter
+from test_compile import boreas, same_as_saved
 
 SOURCE = """interface tk
   function f(self, int8 :: k) -> int
@@ -120,11 +120,11 @@ class NarrowingCalls(unittest.TestCase):
                 self.refused("argument 'k': cannot assign int to int8 without a conversion: write int8(v)", main=f"println({call})")
         self.refused("argument 1 of 'h': cannot assign int to int8", inside="println(h(v))")
         self.refused("write real32(w)", main="println(a.r(w))")
-        same_as_interpreter(self, program(main="""println(g(int8(v)), g(vi), g(int8(3)))
+        same_as_saved(self, program(main="""println(g(int8(v)), g(vi), g(int8(3)))
   println(sum(g(vi)))"""))
 
     def test_what_needs_no_conversion(self):
-        same_as_interpreter(self, program(
+        same_as_saved(self, program(
             main="""println(a.f(3), b.f(3), a.f(i), b.f(i), a.f(int8(n)), b.f(1 + 2), a.r(0.5), b.r(n))
   println(a.m({1: 2, i: i}), b.m({1: 2}))
   call a.p(3)
@@ -136,7 +136,7 @@ class NarrowingCalls(unittest.TestCase):
 
     def test_a_number_that_does_not_fit_still_stops_when_it_runs(self):
         for on in "ab":
-            same_as_interpreter(self, program(main=f"println({on}.f(300))"))
+            same_as_saved(self, program(main=f"println({on}.f(300))"))
 
     def test_convert_writes_the_conversion(self):
         from boreas.conversions import add_conversions

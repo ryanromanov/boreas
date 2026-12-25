@@ -3,7 +3,7 @@ import os, sys, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 from boreas.parser import parse
 from boreas.names import undeclared_names
-from boreas.interp import Interp
+from boreas.link import Linker
 
 DEFS = """record counter
   int :: n = 0
@@ -28,7 +28,7 @@ end subroutine
 
 def errors(body, mark="@n"):
     unit = parse((DEFS % mark) + "program t\n" + body + "end program\n")
-    return [e[2] for e in undeclared_names(unit, Interp(unit, lambda s: None))]
+    return [e[2] for e in undeclared_names(unit, Linker(unit))]
 
 
 class StaticMarkTests(unittest.TestCase):

@@ -8,7 +8,7 @@ from boreas.parser import parse
 from boreas.printer import to_source
 from boreas.callmarks import fill_marks
 from boreas.names import undeclared_names
-from boreas.interp import Interp
+from boreas.link import Linker
 from add_call_marks import migrate
 
 SUBS = '''subroutine swap(inout int :: a, inout int :: b)
@@ -82,7 +82,7 @@ class CallMarkTests(unittest.TestCase):
     def test_check_finds_them_without_running(self):
         text = SUBS + "program t\n  int :: x\n  call fill(x, 7)\nend program\n"
         unit = parse(text)
-        errors = undeclared_names(unit, Interp(unit, lambda s: None))
+        errors = undeclared_names(unit, Linker(unit))
         self.assertTrue(any("'x' is changed by 'fill'" in e[2] for e in errors))
 
     def test_the_printer_keeps_the_marks(self):

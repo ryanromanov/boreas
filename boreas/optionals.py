@@ -203,7 +203,7 @@ class Optionals:
             self.construct(scope.records[name], args, known)
         elif name in scope.funcs:
             f = scope.funcs[name]
-            self.arguments(f.params, args, known, self.c.interp.scopes.get(id(f), scope))
+            self.arguments(f.params, args, known, self.c.linked.scopes.get(id(f), scope))
         elif name in TAKES_MISSING or name == "field":
             for n, a in enumerate(args):
                 (self.value if name == "field" and n else self.visit)(a, known)
@@ -226,7 +226,7 @@ class Optionals:
             self.into(parse(typ, scope), a, known, f"argument '{name}': " if name else "")
 
     def construct(self, rdef, args, known):
-        scope = self.c.interp.owner.get(id(rdef), self.c.scope)
+        scope = self.c.linked.owner.get(id(rdef), self.c.scope)
         by_name = {f.name: f for f in rdef.fields}
         for n, a in enumerate(args):
             field = by_name.get(a.name) if isinstance(a, NamedArg) else rdef.fields[n] if n < len(rdef.fields) else None
@@ -248,7 +248,7 @@ class Optionals:
                 for a in e.args:
                     self.visit(a, known)
             else:
-                self.arguments(f.params[1:], e.args, known, self.c.interp.scopes.get(id(f), self.c.scope))
+                self.arguments(f.params[1:], e.args, known, self.c.linked.scopes.get(id(f), self.c.scope))
         elif id(e) in self.c.map_fields:
             self.key(self.c.map_fields[id(e)], e.args[0], known, f"the map '{self.c.map_name(e)}'")
         else:
@@ -428,7 +428,7 @@ class Optionals:
         f = self.c.scope.funcs.get(s.value.name) if isinstance(s.value, Apply) and s.value.name not in self.env else \
             self.record_function(s.value.base, s.value.field) if isinstance(s.value, FieldAccess) else None
         types = f.ret.types if f is not None and isinstance(f.ret, ResultList) and len(f.ret.types) == len(s.targets) else None
-        scope = self.c.interp.scopes.get(id(f), self.c.scope) if f is not None else self.c.scope
+        scope = self.c.linked.scopes.get(id(f), self.c.scope) if f is not None else self.c.scope
         out = known - stored_by(s)
         for n, (t, _) in enumerate(s.targets):
             if t is None:
@@ -473,7 +473,7 @@ class Optionals:
             for a in s.args:
                 self.visit(a, known)
             return
-        scope = self.c.interp.scopes.get(id(f), scope) if f is not None else scope
+        scope = self.c.linked.scopes.get(id(f), scope) if f is not None else scope
         plain = [(p, a) for n, (p, a) in enumerate(zip(params, s.args)) if not (s.marks and s.marks[n])]
         self.arguments([p for p, _ in plain], [a for _, a in plain], known, scope)
         for n, a in enumerate(s.args):

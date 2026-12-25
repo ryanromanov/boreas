@@ -2,7 +2,7 @@
 the interpreter, and the two must agree."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 
 VALUES = {"int": ["1", "2", "3", "4", "5", "6"], "int8": ["1", "2", "3", "4", "5", "6"], "real32": ["0.1", "1.5", "2.5", "3.5", "4.5", "5.5"],
           "logical": ["true", "false", "true", "true", "false", "true"],
@@ -106,14 +106,14 @@ class MatrixFields(unittest.TestCase):
         out = {}
         for kind in kinds:
             with self.subTest(kind=kind):
-                r = same_as_interpreter(self, program(kind, *lines))
+                r = same_as_saved(self, program(kind, *lines))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 out[kind] = r.stdout
         return out
 
     def stops(self, message, *lines, kind="int"):
         with self.subTest(message=message, kind=kind):
-            r = same_as_interpreter(self, program(kind, *lines))
+            r = same_as_saved(self, program(kind, *lines))
             self.assertNotEqual(r.returncode, 0)
             self.assertIn(message, r.stderr)
 

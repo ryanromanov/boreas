@@ -1,7 +1,7 @@
 """An array literal holds one type of record; records of several types go together only into an array of an interface they fit."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from test_compile import same_as_interpreter
+from test_compile import same_as_saved
 from boreas import run_source
 from boreas.cli import check_errors
 from boreas.lexer import LangError
@@ -99,7 +99,7 @@ class MixedRecordTests(unittest.TestCase):
     def test_an_array_of_an_interface_takes_them(self):
         for name, body in ALLOWED.items():
             with self.subTest(name):
-                same_as_interpreter(self, START + body + "\nend program\n")
+                same_as_saved(self, START + body + "\nend program\n")
 
     def test_anywhere_else_they_are_a_mistake(self):
         line = START.count("\n") + 1

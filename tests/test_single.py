@@ -3,7 +3,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_fortran import FixtureTests
 from boreas import kinds
 from boreas import run_source
-from boreas.cli import interpret_source
 from boreas.kinds import Real32, single_function
 from boreas.lexer import LangError
 from boreas.verify import tokens_equal
@@ -96,16 +95,18 @@ class StrictTests(unittest.TestCase):
 
 class FallbackTests(unittest.TestCase):
     def test_without_the_library_double_precision_is_rounded(self):
-        def run(body):                                       # (how the interpreter itself does without the library)
-            out = []
-            interpret_source(f"program t\n{body}\nend program\n", out.append)
-            return out
+        """A constant worked out before the program runs, on a system without the single-precision functions."""
+        import math
+        from boreas.link import Linker
+        from boreas.parser import parse
+
+        def known(decls, name):
+            return Linker(parse(f"module m\n{decls}\nend module\nprogram t\nend program\n")).exports["m"][name][1]
         saved = dict(kinds._single_cache)
         try:
             kinds._single_cache.update({n: None for n in list(kinds.SINGLE_UNARY) + list(kinds.SINGLE_BINARY)})
-            import math
-            self.assertEqual(value(run("  real32 :: x = 0.3\n  println(atan(x))")), f32(math.atan(f32(0.3))))
-            self.assertEqual(value(run("  real32 :: x = 1.7\n  real32 :: y = 0.37\n  println(x ** y)")),
+            self.assertEqual(known("  const real32 :: x = 0.3\n  public const real32 :: y = atan(x)", "y"), f32(math.atan(f32(0.3))))
+            self.assertEqual(known("  const real32 :: x = 1.7\n  const real32 :: y = 0.37\n  public const real32 :: z = x ** y", "z"),
                              f32(f32(1.7) ** f32(0.37)))
         finally:
             kinds._single_cache.clear()
