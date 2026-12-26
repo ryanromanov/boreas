@@ -485,6 +485,8 @@ class Compiler:
             if isinstance(value, Array) and 1 <= value.rank <= (1 if typ in self.ifaces else MAX_RANK) and len(slot) <= 4:
                 t = Type("interface" if typ in self.ifaces else "record", value.rank, False, typ)
                 ok = all(self.fill("g", typ, x) is not None for x in value.data)
+            elif value is None and len(slot) > 4 and 1 <= slot[4] <= MAX_RANK:                 # allocatable, not allocated yet
+                t, ok = Type("interface" if typ in self.ifaces else "record", slot[4], False, typ), True
         elif isinstance(typ, str) and is_array and typ in (*CKINDS, "string"):       # an array of numbers, logicals or texts: fixed, or allocatable
             from .values import Array
             rank = slot[4] if len(slot) > 4 else (value.rank if isinstance(value, Array) else 0)
@@ -2453,11 +2455,11 @@ class Compiler:
                 return Type(base, 0, True)
             return Type("record", 0, True, base) if base in self.records else None
         if d.type in self.ifaces:
-            if d.dims is not None and len(d.dims) <= MAX_RANK and not d.allocatable:
+            if d.dims is not None and len(d.dims) <= MAX_RANK:                 # fixed in size, or allocatable
                 return Type("interface", len(d.dims), False, d.type)
             return None if d.dims is not None or d.allocatable else Type("interface", 0, False, d.type)
         if d.type in self.records:
-            if d.dims is not None and len(d.dims) <= MAX_RANK and not d.allocatable:      # a fixed-size array of records
+            if d.dims is not None and len(d.dims) <= MAX_RANK:                 # an array of records: fixed in size, or allocatable
                 return Type("record", len(d.dims), False, d.type)
             return None if d.dims is not None or d.allocatable else Type("record", 0, False, d.type)
         if d.type == "file":
@@ -3179,8 +3181,10 @@ class Compiler:
                         self.refuse(f"a file as an argument of '{e.name}'", e)
                     if e.name in ("max", "min", "merge") and self.text_pick(e):
                         continue
+                    if e.name == "allocated":
+                        continue                                    # (check_builtin looks at it)
                     if at is not None and at.kind == "string" and at.rank > 0:
-                        if e.name not in ("size", "allocated", "join", "maxloc", "minloc", "findloc", "cshift", "text", "reshape", "transpose",
+                        if e.name not in ("size", "join", "maxloc", "minloc", "findloc", "cshift", "text", "reshape", "transpose",
                                           "flatten", "shape", "lbound", "ubound", "pack", "spread"):
                             self.refuse(f"an array of texts as an argument of '{e.name}'", e)
                         continue
@@ -6300,6 +6304,26 @@ class Compiler:
                       f'rt_fail({line}, "field \'{field[0]}\' of {field[1]}: cannot assign ? to {t.name}");')
         self.copy_records(name, v.atom, t.name)
 
+    def grow_records(self, name, shown, t, value, line):
+        """`ps = value` for an allocatable array of records or interface values: it becomes a copy of the array `value`, of the
+        same shape; one record goes into every element it has."""
+        v = self.record_array(value, t)
+        if v.t.rank == 0:
+            self.emit(f'rt_need_alloc({name}.data, "{shown}", {line});')
+            self.fill_records(name, self.convert(v, t.element()), t.name)
+            return
+        if v.t.rank != t.rank:
+            self.emit(f'rt_fail({line}, "\'{shown}\' has {t.rank} dimension(s) but the value has {v.t.rank}");')
+            return
+        if t.kind == "interface":                              # (an element never given a value: Boreas's error)
+            self.all_held(v.atom, t.name)
+        new = self.tmp_array(akind(t), t.rank)                 # (all of it first: the value may be this array)
+        self.emit(f"rt_alloc_{akind(t)}(&{new}, {t.rank}, {self.extents(v)}, {line});")
+        self.copy_records(new, v.atom, t.name)
+        self.emit(f"rt_free_{akind(t)}(&{name});")
+        self.emit(f"{name} = {new};")
+        self.emit(f"{new}.data = NULL; {new}.n = 0;                       /* now owned by {name} */")
+
     def fill_records(self, dst, src, name):
         if self.deep[name]:                    # a copy first: the value may be one of the elements about to be replaced
             self.n += 1
@@ -6610,7 +6634,7 @@ class Compiler:
                 self.emit(f"{name} = {self.zero(t.kind)};")
             return
         if s.allocatable:                                              # not allocated (again, if this runs in a loop)
-            self.emit(f"rt_free_{t.kind}(&{name});")
+            self.emit(f"rt_free_{akind(t)}(&{name});")
             return
         dims = [self.scalar(d, "int") for d in s.dims]
         dims = [self.tmp("int64_t", d) for d in dims]
@@ -6822,6 +6846,9 @@ class Compiler:
             if target.name in self.out_recs:
                 self.emit(f"*set_{target.name} = UINT64_C({(1 << len(self.out_leaves(self.out_recs[target.name]))) - 1});")
             return
+        if isrec(t) and target.name in self.allocs:
+            self.grow_records(name, target.name, t, s.value, line)
+            return
         if isrec(t):
             self.store_records(lambda: name, t, s.value, line)
             return
@@ -6943,12 +6970,12 @@ class Compiler:
         for d in dims:
             self.emit(f"rt_check_extent({d}, {line});")
         padded = dims + ["1"] * (3 - len(dims))
-        self.emit(f"rt_alloc_{t.kind}(&{name}, {t.rank}, {', '.join(padded)}, {line});")
+        self.emit(f"rt_alloc_{akind(t)}(&{name}, {t.rank}, {', '.join(padded)}, {line});")
 
     def st_deallocate(self, s):
         t, name = self.vars[s.name][0], self.vars[s.name][1]
         self.emit(f"if (!{name}.data) rt_fail({self.line}, \"cannot deallocate '{s.name}': it is not allocated\");")
-        self.emit(f"rt_free_{t.kind}(&{name});")
+        self.emit(f"rt_free_{akind(t)}(&{name});")
 
     def st_if(self, s):
         lines = s.lines if s.lines and len(s.lines) == len(s.branches) else [s.line] * len(s.branches)

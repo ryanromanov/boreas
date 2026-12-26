@@ -588,8 +588,6 @@ RECORD_MISTAKES = {
     'sub of an array': ('real[2] :: x = 1.0\n  call x.grow(2.0)', "a array has no function 'grow'"),
     'no such sub of point': ('point :: p = mk()\n  call p.go()', "record point has no function 'go'"),
     'figure optional': ('figure? :: f', "an interface type ('figure?') cannot be optional"),
-    'figure allocatable': ('allocatable figure[] :: f', 'allocatable arrays of an interface type are not supported'),
-    'point allocatable': ('allocatable point[] :: f', 'allocatable arrays of records are not supported'),
 }
 
 ALLOWED_RECORDS = {
@@ -611,6 +609,8 @@ ALLOWED_RECORDS = {
     'map field': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  s.count["x"] = 1\n  println(s.count["x"], has(s.names, "x"))',
     'sub ok': 'circle :: c\n  call @c.grow(2.0)\n  println(c.r)',
     'point optional': 'point? :: q\n  println(present(q))',
+    'figure allocatable': 'allocatable figure[] :: f\n  f = [circle()]\n  println(size(f))',
+    'point allocatable': 'allocatable point[] :: f\n  f = [point(1.0)]\n  println(f[1].x)',
     'figure array': 'figure[2] :: fs = circle()\n  println(fs[1].name())',
 }
 
@@ -618,8 +618,8 @@ ALLOWED_RECORDS = {
 class RecordMistakeTests(unittest.TestCase):
     """A record or interface used in a way Boreas refuses when the line runs (a constructor given too few or too many
     values, a field it does not have or a value its field cannot hold; a record where a number is wanted or the wrong record; an
-    operator on records; a field of something that is not one record; a function the record does not have; an optional or
-    allocatable interface) is reported by `boreas check` first, in Boreas's words."""
+    operator on records; a field of something that is not one record; a function the record does not have; an optional
+    interface) is reported by `boreas check` first, in Boreas's words."""
     def program(self, body):
         return RECORD_DEFS + "program t\n  " + body + "\nend program\n"
 

@@ -341,15 +341,11 @@ class Linker:
         if iface:
             if s.type != base:
                 raise LangError(f"{where}: an interface type ('{s.type}') cannot be optional")
-            if s.allocatable:
-                raise LangError(f"{where}: allocatable arrays of an interface type are not supported")
             s = replace(s, type=self.typed(base))              # its values are checked against the interface
         elif base not in DEFAULTS:
             sub = self.scope.records.get(base)
             if sub is None:
                 raise LangError(f"{where}: unknown type '{base}'")
-            if s.allocatable:
-                raise LangError(f"{where}: allocatable arrays of records are not supported")
         if s.allocatable:
             env[s.name] = [s.type, None, True, None, len(s.dims)]
             return

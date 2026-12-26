@@ -145,7 +145,6 @@ class InterfaceErrorTests(unittest.TestCase):
         self.assertIn("built-in function", str(cm.exception))
         run("  println(1)", DEFS + "\nrecord holder\n  figure :: f\nend record\n")     # a field may have an interface type
         self.fails("  figure? :: f", "cannot be optional")
-        self.fails("  allocatable figure[] :: f", "not supported")
 
     def test_an_interface_lists_only_signatures(self):
         with self.assertRaises(LangError):
