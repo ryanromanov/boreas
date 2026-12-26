@@ -177,7 +177,7 @@ class Allocate: name: str; dims: list; line: int; update: bool = False   # alloc
 @dataclass
 class Deallocate: name: str; line: int; update: bool = False
 @dataclass
-class Comment: text: str          # only produced by `boreas convert`; the interpreter skips it
+class Comment: text: str          # only produced by `boreas convert`; everything else skips it
 
 @dataclass(frozen=True)
 class MapType:
@@ -441,7 +441,7 @@ def check_loops(body, enclosing=(), looped=False):
                 check_loops(b, inner, looped or loop)
 
 
-# --- select case: checks shared by the parser and the interpreter ---------
+# --- select case: checks shared by the parser, the checker and the compiler ---------
 NOT_LITERAL = object()
 
 
@@ -480,7 +480,7 @@ def check_overlap(entries, line):
 
 def check_cases(groups):
     """Parse-time checks on the case values of one select. `groups` is [(values, line)], values
-    None for `default`. Only literals can be judged here; the interpreter repeats the overlap
+    None for `default`. Only literals can be judged here; the checker repeats the overlap
     check once `const` names have values."""
     kinds, entries = set(), []
     if sum(v is None for v, _ in groups) > 1:

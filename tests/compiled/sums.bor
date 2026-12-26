@@ -1,4 +1,4 @@
-! sum, dot_product and matmul add one at a time from the left, in the interpreter and in the compiled program.
+! sum, dot_product and matmul add one at a time from the left.
 program sums
   real[10] :: a = 0.1
   real[3] :: u = [1.5, 2.5, 3.5]

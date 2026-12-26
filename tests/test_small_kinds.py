@@ -1,5 +1,5 @@
 """int8 and int16 compile wherever int32 does, and a tested optional value can be stored in an element or cut up as text:
-each program is run compiled and by the interpreter, and the two must agree."""
+what each program prints is compared with its saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors

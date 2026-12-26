@@ -1,5 +1,5 @@
 """Powers, dot_product, matmul and int() of an array for every kind of number, and whole-number results that need more than
-128 bits: each program is run compiled and by the interpreter, and the two must agree."""
+128 bits: what each program prints is compared with its saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
@@ -69,7 +69,7 @@ STOPS = {
     "int of nan": ("println(int([nan(), 1.0]))", "int(): cannot convert float NaN to integer"),
 }
 
-# the interpreter once ran out of time or memory, or stopped with a Python traceback; the compiled program printed 0
+# these once ran out of time or memory, stopped with a Python traceback, or printed 0
 WIDE = {
     "power": ("int :: n = 8589934592\n  println(n ** 4)", "the result is too large for an int (64 bits)"),
     "exponent": ("int :: n = 9000000000000000000\n  println(2 ** n)", "the result is too large for an int (64 bits)"),

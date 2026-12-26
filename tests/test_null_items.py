@@ -1,5 +1,5 @@
 """`null` and optional values among the items of an array literal, and `[]` where nothing says what kind of array it is.
-Each program is run compiled and by the interpreter, and the two must agree."""
+What each program prints is compared with its saved answer."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors

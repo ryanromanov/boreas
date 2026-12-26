@@ -1,5 +1,5 @@
-"""Maps of arrays: sections of an entry (`m["k"][1, :]`), `get(m, k)` of an array, module constants, entries of one map in one call,
-loops. Each program is run compiled and by the interpreter, and the two must agree."""
+"""Maps of arrays: sections of an entry (`m["k"][1, :]`), `get(m, k)` of an array, module constants, entries of one map in one
+call, loops. What each program prints is compared with its saved answer."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import boreas, same_as_saved, same_or_rejected

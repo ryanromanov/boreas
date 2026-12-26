@@ -1,5 +1,5 @@
 """Optional module variables (`public int? :: limit`), and an `in` parameter given a module variable that the subroutine changes.
-Each program is run compiled and by the interpreter, and the two must agree."""
+What each program prints is compared with its saved answer."""
 import os, re, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import boreas, rejected_alike, same_as_saved

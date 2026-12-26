@@ -1,4 +1,5 @@
-"""Two modules may each have a record or an interface of one name, or one a record and the other a function (boreas/samename.py)."""
+"""Two modules may each have a record or an interface of one name, or one a record and the other a function
+(boreas/samename.py)."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_or_rejected

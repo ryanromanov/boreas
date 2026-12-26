@@ -1,4 +1,4 @@
-"""`boreas check` and the editor report the mistakes of type the checker is sure of, with the interpreter's own words."""
+"""`boreas check` and the editor report the mistakes of type the checker is sure of, with Boreas's own words."""
 import json, os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 from boreas.cli import check_errors
@@ -72,12 +72,12 @@ FINE = [
 
 
 class WrongTests(unittest.TestCase):
-    def test_each_mistake_is_found_with_the_interpreters_words(self):
+    def test_each_mistake_is_found_with_the_right_words(self):
         for body, want in WRONG:
             got = messages("  " + body.replace("\n", "\n  "))
             self.assertIn(want, got, f"{body!r}: {got}")
 
-    def test_the_interpreter_says_the_same(self):
+    def test_running_says_the_same(self):
         for body, want in WRONG:
             if body.startswith(("call opt", "println(f(", "call s(")) or "a.q" in body:
                 continue
@@ -121,7 +121,7 @@ class MapEntrySectionTests(unittest.TestCase):
                 self.assertEqual(messages("  " + body, self.DEFS, self.SETUP), [])
                 run_bor(self.DEFS + "program t\n" + self.SETUP + "  " + body + "\nend program\n")
 
-    def test_mistakes_with_sections_are_reported_as_the_interpreter_says_them(self):
+    def test_mistakes_with_sections_are_reported_in_the_right_words(self):
         for body, message in [('int :: s = m["b"][1:2]', "cannot assign array to int"), ('m["b"][:] = [1.5, 2.0, 3.0]', "cannot assign real to int"),
                               ('m["b"][1:2] = ["a", "b"]', "cannot assign string to int")]:
             with self.subTest(body):
@@ -166,7 +166,7 @@ if __name__ == "__main__":
 
 
 class UnknownTypeTests(unittest.TestCase):
-    """A declaration naming a type that does not exist (`bool`, `banana`) is reported, in the interpreter's words."""
+    """A declaration naming a type that does not exist (`bool`, `banana`) is reported, in Boreas's words."""
     def test_unknown_type_names_are_reported(self):
         for decl in ("bool :: a = true", "banana :: a", "bogus[3] :: a", "allocatable bogus[] :: a", "bogus? :: a", "logical2 :: a = true"):
             with self.subTest(decl):
@@ -256,7 +256,7 @@ IN_PARAMETERS = {
     "grow_it": "subroutine grow_it(circle :: c)\n  call @c.grow(2.0)\nend subroutine\n",
 }
 
-# (statements of the program, the message the interpreter gives when it gets there)
+# (statements of the program, the message Boreas gives when it gets there)
 STATIC_WRITES = {
     "const_assigned": ("const int :: c = 1\n  c = 2", "'c' is a constant and cannot be assigned"),
     "const_element": ("const int[3] :: c = [1, 2, 3]\n  c[1] = 2", "'c' is a constant and cannot be assigned"),
@@ -309,11 +309,11 @@ ALLOWED_WRITES = {
 class StaticWriteTests(unittest.TestCase):
     """Writing into a constant or an `in` parameter, passing one as out or inout, an argument that aliases an out or inout one,
     asking an interface value for more than it lists, and a loop with the wrong number of variables are type errors: the
-    interpreter and `boreas build` stop at the first before the program runs, and `boreas check` reports them all."""
+    `boreas FILE` and `boreas build` stop at the first before the program runs, and `boreas check` reports them all."""
     def program(self, body, defs=SHAPES):
         return defs + "program t\n  " + body + "\nend program\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (body, message, *extra) in STATIC_WRITES.items():
             with self.subTest(name):
                 source = self.program(body, SHAPES + "".join(IN_PARAMETERS[x] for x in extra))
@@ -338,7 +338,7 @@ class StaticWriteTests(unittest.TestCase):
                          ["'n' is an 'in' parameter and cannot be assigned"])
 
     def test_a_program_that_does_not_stop_at_the_mistake_is_still_reported(self):
-        # the interpreter only stops at the line when it runs it; check reports the line either way
+        # Boreas only stops at the line when it runs it; check reports the line either way
         source = self.program("int :: k = 0\n  if k > 0 then\n    const int :: c = 1\n    println(c)\n  end if\n  if k > 5 then\n    call inc(@k)\n  end if")
         self.assertEqual([e[2] for e in check_errors(source)], [])
         source = self.program("const int :: c = 1\n  int :: k = 0\n  if k > 5 then\n    c = 3\n  end if\n  println(c)")
@@ -430,13 +430,13 @@ ALLOWED_BUILTINS = {
 
 
 class BuiltinArgumentTests(unittest.TestCase):
-    """A built-in given the wrong number of arguments, or an argument of a kind it never takes, stops the interpreter at that
-    line. `boreas check` reports it first, in the interpreter's words. The kind of an array's elements is a mistake by type, also for an
-    empty array (whose elements the interpreter would never look at)."""
+    """A built-in given the wrong number of arguments, or an argument of a kind it never takes, stops Boreas at that
+    line. `boreas check` reports it first, in Boreas's words. The kind of an array's elements is a mistake by type, also for an
+    empty array (whose elements Boreas would never look at)."""
     def program(self, body):
         return "program t\n  " + body + "\nend program\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (body, message) in BUILTIN_MISTAKES.items():
             with self.subTest(name):
                 source = self.program(body)
@@ -588,14 +588,14 @@ ALLOWED_RECORDS = {
 
 
 class RecordMistakeTests(unittest.TestCase):
-    """A record or interface used in a way the interpreter refuses when the line runs (a constructor given too few or too many
+    """A record or interface used in a way Boreas refuses when the line runs (a constructor given too few or too many
     values, a field it does not have or a value its field cannot hold; a record where a number is wanted or the wrong record; an
     operator on records; a field of something that is not one record; a function the record does not have; an optional or
-    allocatable interface) is reported by `boreas check` first, in the interpreter's words."""
+    allocatable interface) is reported by `boreas check` first, in Boreas's words."""
     def program(self, body):
         return RECORD_DEFS + "program t\n  " + body + "\nend program\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (body, message) in RECORD_MISTAKES.items():
             with self.subTest(name):
                 source = self.program(body)
@@ -731,15 +731,15 @@ ALLOWED_NAMES = {
 
 
 class NameMistakeTests(unittest.TestCase):
-    """A name used in a way the interpreter refuses when the line runs (an `@` mark that does not match what is assigned, a name
+    """A name used in a way Boreas refuses when the line runs (an `@` mark that does not match what is assigned, a name
     declared again, allocate of an array that is not allocatable, a return that does not fit the procedure, a procedure parameter
     used as a value, a map's key or value that its loop variable cannot hold, a function called as a subroutine or the other way
     round, brackets or named arguments on a function, a function of arrays applied to each element) is reported by `boreas check`
-    first, in the interpreter's words."""
+    first, in Boreas's words."""
     def program(self, defs, body):
         return NAME_DEFS + defs + "program t\n  use m: count, limit, buf, bump\n" + body + "\nend program t\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (defs, body, message) in NAME_MISTAKES.items():
             with self.subTest(name):
                 source = self.program(defs, body)
@@ -807,13 +807,13 @@ ALLOWED_ARRAYS = {
 
 
 class ArrayRankMistakeTests(unittest.TestCase):
-    """An array of the wrong rank, or a single value where an array is declared, that the interpreter refuses when the line runs
+    """An array of the wrong rank, or a single value where an array is declared, that Boreas refuses when the line runs
     (an argument, a result, an entry of a map of arrays), and an array inside an array or matrix literal, is reported by
-    `boreas check` first, in the interpreter's words (a result at its return)."""
+    `boreas check` first, in Boreas's words (a result at its return)."""
     def program(self, defs, body):
         return ARRAY_DEFS + defs + "\nprogram t\n" + body + "\nend program t\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (defs, body, message) in ARRAY_MISTAKES.items():
             with self.subTest(name):
                 source = self.program(defs, body)
@@ -897,11 +897,11 @@ class ValueMistakeTests(unittest.TestCase):
     """null stored where it cannot be held, a file mixed with another kind, the wrong map or set for a field or a result, a set
     member of the wrong kind added to a map's entry, a member or key that is not a single value, a result unpacked into a
     variable that cannot hold it, and select expression arms of different kinds (also when the odd arm never runs): reported
-    by `boreas check` first, in the interpreter's words (a result at its return)."""
+    by `boreas check` first, in Boreas's words (a result at its return)."""
     def program(self, defs, body):
         return VALUE_DEFS + defs + "\nprogram t\n" + body + "\nend program t\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (defs, body, message) in VALUE_MISTAKES.items():
             with self.subTest(name):
                 source = self.program(defs, body)
@@ -943,7 +943,7 @@ RETURNING = {
 class MissingReturnTests(unittest.TestCase):
     """A function that can reach its end without returning (Go's rule: its last statement is a return or stop, an `if` with an
     `else`, a `select` with a `case default` or a `do while true` loop, each ending so throughout) is a mistake before running,
-    reported at `end function` in the interpreter's words, even when the path is never taken."""
+    reported at `end function` in Boreas's words, even when the path is never taken."""
     def program(self, defs):
         return defs + "\nprogram t\n  println(1)\nend program t\n"
 
@@ -1151,11 +1151,11 @@ ALLOWED_COLLECTIONS = {
 
 
 class CollectionTests(unittest.TestCase):
-    """Maps and sets used as something they are not: the interpreter stops at the line, and `boreas check` says so first."""
+    """Maps and sets used as something they are not: Boreas stops at the line, and `boreas check` says so first."""
     def program(self, body):
         return COLLECTION_DEFS + "program t\n  " + DECL_COLL + body + "\nend program\n"
 
-    def test_each_mistake_is_reported_in_the_interpreters_words(self):
+    def test_each_mistake_is_reported_in_the_right_words(self):
         for name, (body, message) in COLLECTION_MISTAKES.items():
             with self.subTest(name):
                 source = self.program(body)
@@ -1221,7 +1221,7 @@ class NamesStopBeforeRunningTests(unittest.TestCase):
         self.assertEqual(check_errors(source), [])
         self.assertEqual(self.run_file(source).stdout, "6.0\n")
 
-    def test_a_built_in_passed_as_a_procedure_keeps_the_interpreters_message(self):
+    def test_a_built_in_passed_as_a_procedure_keeps_its_message(self):
         source = ("function integrate(function(real :: x) -> real :: f, real :: a) -> real\n  return f(a)\nend function\n\n"
                   'program p\n  println("before")\n  println(integrate(sin, 1.0))\nend program p\n')
         done = self.run_file(source)
@@ -1257,7 +1257,7 @@ class SelectDefaultTests(unittest.TestCase):
                          ["'grow' is not part of figure (it lists: area)" + self.HINT])
         self.assertEqual(check_errors(self.source("println(p.area())")), [])
 
-    def test_the_interpreter_stops_before_running(self):
+    def test_the_program_stops_before_running(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "t.bor")
             with open(path, "w") as f:

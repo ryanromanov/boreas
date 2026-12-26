@@ -1,5 +1,5 @@
-"""Keys of int8, int16 and int32 maps and sets, and what a map or set literal may hold: a number written out takes the declared kind, any other
-wider number is converted by name (`int32(n)`), as where a single value is stored."""
+"""Keys of int8, int16 and int32 maps and sets, and what a map or set literal may hold: a number written out takes the declared
+kind, any other wider number is converted by name (`int32(n)`), as where a single value is stored."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors

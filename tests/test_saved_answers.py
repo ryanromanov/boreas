@@ -1,4 +1,4 @@
-"""The rule for comparing a program's output with what was saved from the interpreter (tests/saved.py)."""
+"""The rule for comparing a program's output with its saved answer (tests/saved.py)."""
 import unittest
 from saved import same_output
 

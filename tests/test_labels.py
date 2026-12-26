@@ -152,7 +152,7 @@ class ErrorTests(unittest.TestCase):
         fails("a: do i = 1, 2\n b: do j = 1, 2\n end do a\n end do b", "must close with 'end do b'")
 
     def test_exit_or_cycle_outside_a_loop(self):
-        # (it used to crash the interpreter with a traceback, or leave the caller's loop from inside a subroutine)
+        # (it used to crash with a traceback, or leave the caller's loop from inside a subroutine)
         fails("select case (1)\n case 1\n exit\nend select", "'exit' is not inside a loop")
         fails("select case (1)\n case 1\n exit\nend select", "to leave a select, write 'break'")
         fails("if (true) then\n cycle\nend if", "'cycle' is not inside a loop")

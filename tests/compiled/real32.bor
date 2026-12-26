@@ -1,4 +1,4 @@
-! real32: single precision, worked out as the interpreter does (in double, rounded to single once), printed as the
+! real32: single precision, worked out as Boreas does (in double, rounded to single once), printed as the
 ! shortest text that reads back.
 function hyp(real32 :: a, real32 :: b) -> real32
   return sqrt(a * a + b * b)

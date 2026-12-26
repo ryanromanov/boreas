@@ -1,4 +1,5 @@
-"""Functions with several results of any type, and anything compared with `null`: compiled as the interpreter ran them."""
+"""Functions with several results of any type, and anything compared with `null`: what each program prints is compared with its
+saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import prog, same_as_saved, same_or_rejected

@@ -1,7 +1,7 @@
-"""Small gaps closed together: a `dim` that is a variable, loops over interface values and loop variables of other kinds, `select`
-expressions of any type, map and set literals that stand alone, text() of anything println can show, matrices of interface values,
-functions that move the elements of an array of records, loops that change what they walk. Each program is run compiled and by the
-interpreter, and the two must agree."""
+"""Small gaps closed together: a `dim` that is a variable, loops over interface values and loop variables of other kinds,
+`select` expressions of any type, map and set literals that stand alone, text() of anything println can show, matrices of
+interface values, functions that move the elements of an array of records, loops that change what they walk. What each program
+prints is compared with its saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_as_saved, same_or_rejected

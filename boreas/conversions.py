@@ -7,7 +7,7 @@ from .tree import rewrite
 
 
 def add_conversions(unit, rounds=5):
-    """Wrap each value the checker reports as a narrowing in its conversion (or in `need`), in place. A unit the interpreter cannot
+    """Wrap each value the checker reports as a narrowing in its conversion (or in `need`), in place. A unit the linker cannot
     link, or the checker cannot follow, is left as it is (running it reports the problem)."""
     from .link import Linker
     from .typecheck import Checker

@@ -1,5 +1,5 @@
-"""`[]`, which takes the kind of the place it goes to, and arrays of text that grow (`a = [a, "x"]`): each program is run
-compiled and by the interpreter, and the two must agree."""
+"""`[]`, which takes the kind of the place it goes to, and arrays of text that grow (`a = [a, "x"]`): what each program prints
+is compared with its saved answer."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
