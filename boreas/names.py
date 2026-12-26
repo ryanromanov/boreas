@@ -5,15 +5,16 @@ A name declared anywhere in a procedure counts as declared, even if the use come
 declaration is in a branch: only the program's path decides whether that fails, and an error
 reported here should always be a real one. The compiler still catches those cases when it
 runs them."""
+import re
 from types import SimpleNamespace
 from .effects import mark_problem, types_in
 from .hints import name_hint
 from .printer import expr as expr_text
 from .tree import STATEMENTS, children, statements_in
-from .values import BUILTINS, ELEMENTAL, PREDEFINED, SUBROUTINE_BUILTINS
+from .values import BUILTINS, DEFAULTS, ELEMENTAL, PREDEFINED, SUBROUTINE_BUILTINS
 from .parser import (Allocate, Apply, ArrayLit, Assign, MatrixLit, CollLit, Binary, Call, Close, Decl, Do, DoEach, DoWhile,
                      ExprStmt, FieldAccess, Gen, If, IsType, Marked, MapType, MultiAssign, NamedArg, Print, ProcType, Return, ReturnMany, ResultList, Select, SelectExpr, SelectType, SetType, Slice, Stop,
-                     Unary, Var, Where, sub_bodies)
+                     Unary, Var, Where, header_types, sub_bodies)
 
 
 MISSING = object()                                  # a callee the check cannot identify
@@ -270,10 +271,25 @@ def unused_variables(unit):
     return sorted(warnings, key=lambda w: (w[0], w[1] or 0))
 
 
-def undeclared_names(unit, linked):
-    """Every undeclared name in a linked unit, in source order, as (line, col, message, length)."""
-    bodies = [(f, linked.scopes[id(f)]) for f in [*procedures_in(unit), *(s.func for s in linked.starters)]]
+def unknown_types(unit, linked):
+    """Every type in the header of a procedure, or in a signature of an interface, that does not exist there."""
+    headers = [(f, linked.scopes[id(f)]) for f in procedures_in(unit)]
+    for d in [*unit.interfaces.values(), *(d for m in unit.modules.values() for d in m.interfaces.values())]:
+        headers += [(f, linked.owner[id(d)]) for f in d.functions.values()]
     errors = []
+    for f, scope in headers:
+        types = header_types(f)
+        for t, (line, col) in zip(types, f.type_spots or [(f.end_line, 0)] * len(types)):
+            base = re.match(r"\w*", t).group() if isinstance(t, str) else ""         # (the parser has checked those of a map or set)
+            if base and base not in DEFAULTS and base not in scope.records and base not in scope.interfaces:
+                errors.append((line, col, f"unknown type '{base}'", len(base)))
+    return errors
+
+
+def undeclared_names(unit, linked):
+    """Every undeclared name in a linked unit, those of types in headers too, in source order, as (line, col, message, length)."""
+    bodies = [(f, linked.scopes[id(f)]) for f in [*procedures_in(unit), *(s.func for s in linked.starters)]]
+    errors = unknown_types(unit, linked)
     for f, scope in bodies:
         walker = Walker(scope, set(scope.consts) | {name for _, name, _ in f.params} | declared_in(f.body),
                         indexable_in(f.body) | indexable_params(f.params),
