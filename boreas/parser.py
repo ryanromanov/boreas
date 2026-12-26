@@ -245,6 +245,21 @@ def signature_of(f):
     return ProcType(f.is_sub, tuple((t, i) for t, _, i in f.params), f.ret, tuple(n for _, n, _ in f.params))
 
 
+def header_types(f):
+    """The types written in the header of `f` in source order, those in the signature of a callback too (`self` counts as one)."""
+    def parts(t):
+        if isinstance(t, ProcType):
+            for p, _ in t.params:
+                yield from parts(p)
+            yield from parts(t.ret)
+        elif isinstance(t, ResultList):
+            for p in t.types:
+                yield from parts(p)
+        elif t is not None:
+            yield t
+    return [x for t in [*(t for t, _, _ in f.params), f.ret] for x in parts(t)]
+
+
 def is_optional(typ):
     return isinstance(typ, str) and typ.endswith("?")
 
@@ -261,6 +276,7 @@ class Function:
     uses: list = field(default_factory=list)
     public: bool = False       # only meaningful inside a module
     end_line: int = field(default=0, compare=False, repr=False)   # the line of `end function`, for `boreas check`
+    type_spots: list = field(default_factory=list, compare=False, repr=False)   # (line, col) of each type in the header, as `header_types` lists them
 @dataclass
 class Program:
     name: str
@@ -578,6 +594,7 @@ class Parser:
         self.src_lines = src.split("\n")
         self.inside = []                  # enclosing "select" / "loop" constructs, innermost last
         self.procs = []                   # (name, result) of the functions being parsed, innermost last
+        self.type_spots = []              # (line, col) of each type read since the header began
 
     @property
     def tok(self):
@@ -729,6 +746,7 @@ class Parser:
             at = self.tok.line
             is_sub = self.next().text == "subroutine"
             fname = self.ident()
+            self.type_spots = []
             params = self.params(is_sub, name)
             ret = None
             if not is_sub:
@@ -737,7 +755,7 @@ class Parser:
                 ret = self.result_type()
             if fname in functions:
                 raise LangError(f"line {at}: interface '{name}' lists '{fname}' twice")
-            functions[fname] = Function(fname, params, ret, [], is_sub)
+            functions[fname] = Function(fname, params, ret, [], is_sub, type_spots=self.type_spots)
             self.newline()
             self.skip_newlines()
         self.expect("end")
@@ -855,10 +873,12 @@ class Parser:
         kind = self.next().text           # "function" or "subroutine"
         is_sub = kind == "subroutine"
         name = self.ident()
+        self.type_spots = []
         params = self.params(is_sub, owner)
         ret = None
         if not is_sub and self.accept("->"):
             ret = self.result_type()
+        spots = self.type_spots
         self.newline()
         uses = self.uses()
         self.procs.append((name, ret))
@@ -869,7 +889,7 @@ class Parser:
         end_line = self.expect(kind).line
         if self.tok.kind == "ident":
             self.next()
-        f = Function(name, params, ret, body, is_sub, uses=uses, end_line=end_line)
+        f = Function(name, params, ret, body, is_sub, uses=uses, end_line=end_line, type_spots=spots)
         modes = {n: intent for _, n, intent in params}
         if self.module_checks:
             self.module_checks[-1].append((f, modes))
@@ -895,7 +915,8 @@ class Parser:
                     self.error("'self' cannot be an out parameter")
             if not (self.tok.kind == "ident" and self.tok.text == "self"):
                 self.error(f"a function in record '{owner}' takes 'self' first: (self, ...)")
-            self.next()
+            t = self.next()
+            self.type_spots.append((t.line, t.col))
             params.append((owner, "self", intent))
             if not self.at(")"):
                 self.expect(",")
@@ -1074,6 +1095,7 @@ class Parser:
         """A built-in type, or (when a `::` follows, or `anywhere`) the name of a record; a `?`
         right after it makes the value optional (`integer?`)."""
         t = self.tok
+        self.type_spots.append((t.line, t.col))
         if self.collection_ahead():
             typ = self.collection_type()
             if self.at("?"):

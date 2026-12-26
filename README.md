@@ -1100,7 +1100,7 @@ to the compiler does.
     boreas check FILE.bor [--json]
 
 Parses and checks a file without running it. Besides syntax errors it reports every name
-that is used but never declared, every unknown function or subroutine, and every misuse of a function with
+that is used but never declared, every unknown function, subroutine or type, and every misuse of a function with
 several results (outside an unpacking, or with the wrong number of targets). A syntax error
 stops the check, so it is reported alone. It also reports mistakes of type it is sure of:
 `cannot assign real to int`, `operator '+' needs numbers, got string`, `cannot compare int with string using '<'`,

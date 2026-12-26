@@ -176,6 +176,34 @@ class UnknownTypeTests(unittest.TestCase):
                     run_bor("program t\n  " + decl + "\n  println(1)\nend program\n")
                 self.assertIn(f"unknown type '{base}'", str(caught.exception))
 
+    def test_unknown_types_in_headers_are_reported_where_they_are_written(self):
+        """In a header, also of a procedure nothing calls, of a record's function, in an interface and in a callback's signature."""
+        body = "\n  return 1\nend function\n"
+        cases = [("function f(banana :: x) -> int" + body, 1, 12), ("function f(int :: x) -> banana?\n  return null\nend function\n", 1, 25),
+                 ("function f(int :: x, banana[] :: y) -> int" + body, 1, 22), ("subroutine s(inout banana :: x)\nend subroutine\n", 1, 20),
+                 ("function f(int :: x) -> (int :: a, banana :: b)\n  return x, x\nend function\n", 1, 36),
+                 ("function f(map[string, int] :: m, function(real, banana) -> int :: g) -> int" + body, 1, 50),
+                 ("function f(function(real) -> banana :: g, int :: self) -> int" + body, 1, 30),
+                 ("record p\n  int :: n = 0\n  function g(self, banana :: x) -> int\n    return 1\n  end function\nend record\n", 3, 20),
+                 ("interface q\n  function g(self) -> int\n  subroutine h(self, banana :: x)\nend interface\n", 3, 22),
+                 ("module m\n  public interface q\n    function g(self) -> banana\n  end interface\nend module\n", 3, 25),
+                 ("module m\n  public function f(banana :: x) -> int\n    return 1\n  end function\nend module\n", 2, 21),
+                 ("module m\n  record banana\n    int :: n = 0\n  end record\nend module\nfunction f(banana :: x) -> int" + body, 6, 12)]
+        for source, line, col in cases:
+            with self.subTest(source):
+                source += "program t\n  println(1)\nend program\n"
+                self.assertIn((line, col, "unknown type 'banana'", 6), check_errors(source))
+                with self.assertRaises(LangError) as caught:
+                    run_bor(source)
+                self.assertEqual(str(caught.exception), f"line {line}: unknown type 'banana'")
+
+    def test_types_a_header_can_see_are_not_reported(self):
+        defs = ("module m\n  public record p\n    int :: n = 0\n  end record\n  public interface q\n    function g(self, p :: x) -> p?\n"
+                "  end interface\n  public function f(p :: x, q :: y) -> p\n    return x\n  end function\nend module\n"
+                "function h(p :: x, real64 :: y, late[] :: z, function(late) -> p :: g) -> int64\n  use m: p\n  return 1\nend function\n"
+                "record late\n  int :: n = 0\nend record\n")
+        self.assertEqual(check_errors(defs + "program t\n  println(1)\nend program\n"), [])
+
     def test_known_types_are_not_reported(self):
         decls = ("  int :: a\n  int8 :: b\n  int16 :: c\n  int32 :: d\n  int64 :: e\n  real :: f\n  real32 :: g\n  real64 :: h\n  logical :: i\n"
                  "  string :: j\n  complex :: k\n  file :: l\n  int? :: m\n  real[2] :: n\n  allocatable string[] :: o\n  p :: q\n  p? :: r\n"

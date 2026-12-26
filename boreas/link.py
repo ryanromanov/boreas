@@ -76,7 +76,7 @@ class Linker:
         self.scopes = {}                  # id(procedure) -> Scope
         self.exports = {}                 # module name -> {name: Function | const slot}
         self.loading = []
-        self.owner = {}                   # id(RecordDef) -> the Scope its field types are looked up in
+        self.owner = {}                   # id(RecordDef or InterfaceDef) -> the Scope its types are looked up in
         self.scope = None
         self.starters = []                # the module variables and constants whose value is worked out when the program starts, in order
         self.late = {}                    # id(slot) -> its Starter
@@ -87,6 +87,7 @@ class Linker:
         a module's procedures see only that module plus what it imports."""
         unit = self.unit
         base = Scope(dict(unit.functions), {}, dict(unit.records), dict(unit.interfaces))    # what top-level records can see
+        self.owner.update({id(d): base for d in unit.interfaces.values()})
         for r in unit.records.values():
             self.owner[id(r)] = base
             if r.name in unit.functions or r.name in BUILTINS or r.name in ELEMENTAL:
@@ -219,8 +220,8 @@ class Linker:
                             + " -> ".join(self.loading[self.loading.index(name):] + [name]))
         self.loading.append(name)
         scope = Scope(dict(mod.functions), {}, dict(mod.records), dict(mod.interfaces))
-        for r in mod.records.values():
-            self.owner[id(r)] = scope
+        for d in (*mod.records.values(), *mod.interfaces.values()):
+            self.owner[id(d)] = scope
         self.import_into(scope, mod.uses)
         self.check_interfaces(mod.interfaces, mod.records, mod.functions)
         self.check_records(mod.records, scope)
