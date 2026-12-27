@@ -556,6 +556,18 @@ place it goes to: a variable, a parameter, a result, a map's entry, or the array
     names = []
     names = [names, "ann"]          ! one longer; size(names) is 1
 
+The elements can be records, or values of an interface, so a program need not know how many there will be:
+
+    allocatable city[] :: cities
+    cities = []
+    cities = [cities, city("Oslo", 11.0)]
+    cities[1].temp = 12.5
+    allocatable figure[] :: figures           ! circles and boxes, say
+    figures = [circle(1.0), box(2.0, 3.0)]
+
+`allocate cities[100]` makes 100 records with their default values; the elements of an array of an interface start unassigned.
+Every `a = [a, x]` copies the whole array: for many thousands of elements, `allocate` the size once instead.
+
 A module can hold an allocatable array too (`public allocatable int[] :: data`). Because every
 importer sees it, allocating or freeing it is a write and says so with `@`, in a subroutine
 (a function cannot): `allocate @data[n]`, `deallocate @data`, `@data[i] = x`.
@@ -627,9 +639,9 @@ field per line, with no default values:
   declare a default, and must have every field assigned before the subroutine returns. Reading one before that, or an array field while any element
   that is read has no value, is an error. Two fields of one record may be passed as separate `out`/`inout` arguments;
   the same field twice (or a record and one of its fields) is an aliasing error.
-- Records cannot be compared or used in arithmetic (compare the fields), cannot be `select` subjects,
-  and cannot be `allocatable` yet. In a module, a record is private unless marked `public`, and is
-  imported by name: `use geometry: point`. See `examples/records.bor`.
+- Records cannot be compared or used in arithmetic (compare the fields) and cannot be `select` subjects.
+  An array of them can be `allocatable` (see Allocatable arrays), but a field of a record cannot. In a module, a
+  record is private unless marked `public`, and is imported by name: `use geometry: point`. See `examples/records.bor`.
 
 ## Functions in records, interfaces and `select type`
 
@@ -696,8 +708,8 @@ runs the function of the record it holds:
 - A record field can have an interface type (`figure :: highlight`, `figure[2] :: items`). It starts unassigned,
   and using it before it is set is an error, as for an interface variable. Only the interface's functions are
   available through it (`sc.items[1].area()`). See `examples/scene.bor`.
-- An interface cannot be named like a built-in (`shape` is one) or a record. Not supported yet: an
-  `allocatable` array of an interface type, and optional interface values (`figure?`).
+- An interface cannot be named like a built-in (`shape` is one) or a record. Not supported yet:
+  optional interface values (`figure?`).
 - Interfaces are exported and imported by name from a module (`public interface figure`, `use shapes: figure`).
 
 `select type` finds out which record an interface value holds:
@@ -1056,7 +1068,7 @@ field: those must be known before the program runs.
 The compiler handles the numeric core of the language so far: `int`, `int32`, `real`, `real32` and `logical` values and arrays of
 them (up to three dimensions, element by element or whole: `a = b * 2.0 + c`, bounds checked), `if`, `do`, `do while`,
 `exit`, `cycle`, `stop`, `return`, `print` and `println`, and functions and subroutines whose parameters are single
-values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); allocatable arrays (`allocate`, `deallocate`,
+values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); allocatable arrays, of records too (`allocate`, `deallocate`,
 `allocated`, and `a = <array>` resizing them); array sections (`a[2:4]`, `m[:, 1]`, `a[8:1:-2]`, read and assigned, and as
 `in` arguments); also `size`, `maxval`, `minval`, `sum`, `product`,
 `dot_product` and `matmul` (arrays of whole numbers and reals, also of two kinds), the inverse and hyperbolic trigonometric functions, `atan2`,

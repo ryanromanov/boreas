@@ -2448,10 +2448,6 @@ class Checker:
             elif base in self.scope.interfaces and base not in DEFAULTS:
                 if s.type != base:
                     self.error(f"an interface type ('{s.type}') cannot be optional", s)
-                elif s.allocatable:
-                    self.error("allocatable arrays of an interface type are not supported", s)
-            elif base not in DEFAULTS and s.allocatable:
-                self.error("allocatable arrays of records are not supported", s)
         if isinstance(s, Assign) and isinstance(s.target, FieldAccess) and (s.target.args is None or s.target.bracket) \
                 and isinstance(s.target.base, Apply) and not s.target.base.bracket and s.target.base.name not in env \
                 and s.target.base.name in self.scope.funcs:

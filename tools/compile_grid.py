@@ -31,6 +31,8 @@ KINDS = [
  K("rec", "rt", RT, 'rt("a", 1)', 'rt("bb", 2)', f'rt({LONG}, 3)', "{}.s = " + LONG),
  K("recmap", "rm", 'record rm\n  map[string, int] :: m\n  string :: s = "d"\nend record\n', 'rm({"a": 1}, "q")', 'rm({"b": 2}, "r")', f'rm({{{LONG}: 3}}, {LONG})', '{}.m["zz"] = 9'),
  K("recarr", "rt[2]", RT, '[rt("a", 1), rt("b", 2)]', '[rt("c", 3), rt("d", 4)]', f'[rt({LONG}, 5), rt("e", 6)]', "{}[1].s = " + LONG, array=True, elem="rt"),
+ K("recalloc", "rt[]", RT, '[rt("a", 1), rt("b", 2)]', '[rt("c", 3), rt("d", 4)]', f'[rt({LONG}, 5), rt("e", 6)]', "{}[1].s = " + LONG, array=True, elem="rt", alloc=True),
+ K("ifacealloc", "shown[]", IF, '[ci("a"), ci("b")]', '[ci("c"), ci("d")]', f'[ci({LONG}), ci("e")]', "{}[1] = ci(" + LONG + ")", array=True, elem="shown", alloc=True),
  K("mapss", "map[string, string]", "", '{"k": "v"}', '{"j": "w", "k": "u"}', f'{{"k": {LONG}}}', '{}["zz"] = ' + LONG),
  K("mapsi", "map[string, int]", "", '{"k": 1}', '{"j": 2, "k": 3}', f'{{{LONG}: 4}}', '{}[' + LONG + '] = 9'),
  K("mapsa", "map[string, int[]]", "", '{"k": [1]}', '{"j": [2, 3]}', f'{{"k": [4, 5, 6]}}', '{}["zz"] = [7, 8]'),

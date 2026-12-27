@@ -141,8 +141,8 @@ class NestedTests(unittest.TestCase):
     def test_slice_of_records_needs_one_element(self):
         fails("point[2] :: a\nprintln(a[1:2].x)", "pick one element")
 
-    def test_allocatable_records_are_rejected(self):
-        fails("allocatable point[] :: a", "allocatable arrays of records are not supported")
+    def test_allocatable_records(self):
+        self.assertEqual(run("allocatable point[] :: a\na = [point(1.0, 2.0)]\na = [a, point(3.0, 4.0)]\nprintln(size(a), a[2].y)"), ["2 4.0"])
 
 
 class DefinitionTests(unittest.TestCase):
