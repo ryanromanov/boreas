@@ -504,7 +504,7 @@ class Linker:
 
     def not_allocated(self, name, line=None):
         where = f"line {line}: " if line else ""
-        return LangError(f"{where}'{name}' is not allocated; use 'allocate {name}(...)' first")
+        return LangError(f"{where}'{name}' is not allocated; use 'allocate {name}[...]' first")
 
     def show(self, v):
         if isinstance(v, bool): return "true" if v else "false"

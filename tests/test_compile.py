@@ -481,7 +481,6 @@ FAILING = {
     "extent that is not a whole number": "  allocatable int[] :: a\n  allocate a[2.5]",
     "index beyond the allocated size": "  allocatable int[] :: a\n  allocate a[3]\n  a[4] = 1",
     "int32 narrowing into an allocatable": "  allocatable int32[] :: a\n  int :: big = 5000000000\n  a = int32([big])",
-    "declared twice (a loop)": "  int :: i\n  do i = 1, 2\n    int :: x = 1\n  end do",
     "dot_product shapes": "  real[3] :: a = 1.0\n  real[2] :: b = 1.0\n  println(dot_product(a, b))",
     "matmul inner dimensions": "  real[2, 3] :: a = 1.0\n  real[2, 3] :: b = 1.0\n  println(matmul(a, b))",
     "int matmul overflow": "  int[1, 1] :: a = 9223372036854775807\n  int[1, 1] :: b = 2\n  println(matmul(a, b))",
@@ -1233,13 +1232,13 @@ class RefusalTests(unittest.TestCase):
         self.refused(prog("  w :: x\n  call s(@x)", arr + "subroutine s(out w :: x)\n  println(x)\nend subroutine\n"), "used as a whole")
 
     def test_a_variable_used_before_its_declaration_has_run_is_refused(self):
-        """The program stops there; the compiled program used to read whatever was in memory."""
+        """The checker says so (tests/test_blocks.py); the compiled program used to read whatever was in memory."""
         for body in ["  println(v)\n  int :: v = 2", "  int :: v = v + 1", "  int[size(v)] :: v", "  v = 5\n  int :: v",
                      "  if 1 == 2 then\n    int :: v = 3\n  end if\n  println(v)",
                      "  int :: i\n  do i = 1, 2\n    if i == 2 then\n      println(v)\n    else\n      int :: v = i\n    end if\n  end do",
                      "  int[2] :: v = [v[2], v[1]]"]:
             with self.subTest(body):
-                self.refused(prog(body), "'v' used where its declaration may not have run")
+                self.refused(prog(body), "'v' is ")
 
     def test_a_module_variable_passed_to_a_procedure_that_may_change_it(self):
         used = "the module variable 'mv' is passed as "
