@@ -1509,7 +1509,7 @@ static float rt_spow_f(double a, float b, int flags, int line) {
 
 /* ---- allocatable arrays: an array whose data is NULL is not allocated (these checks stay in --release) ---------- */
 static inline void rt_need_alloc(const void *data, const char *name, int line) {
-    if (!data) rt_fail(line, "'%s' is not allocated; use 'allocate %s(...)' first", name, name);
+    if (!data) rt_fail(line, "'%s' is not allocated; use 'allocate %s[...]' first", name, name);
 }
 static inline void rt_check_extent(int64_t n, int line) {
     if (n < 0) rt_fail(line, "array extents must be non-negative integers");

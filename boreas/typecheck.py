@@ -11,7 +11,7 @@ from . import types as T
 from .parser import (Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, Case, Deallocate, Decl, ResultList, ReturnMany, Do, DoEach, DoWhile, FieldAccess, Gen, If, IsType, Stop, Where,
                      CollLit, MapType, MatrixLit, MultiAssign, NamedArg, SetType, Null, Num, Print, Return, Select, SelectExpr, Break, Exit, SelectType, Slice, Str, Unary, Var,
                      NOT_LITERAL, is_optional, literal_value, root_name, show_value, literal_type)
-from .tree import STATEMENTS, bodies, children, declared_before, statements_in, walk
+from .tree import STATEMENTS, bodies, children, declared_before, names_used_by, statements_in, walk
 from .types import (COMPLEX, INT, INT32, LOGICAL, NULL, REAL, REAL32, STRING, UNKNOWN, Type, parse, promote)
 from .kinds import INT_RANGE, LO32, HI32
 
@@ -483,6 +483,7 @@ class Checker:
                 env[node.var] = Type("interface" if node.type in scope.interfaces else "record", 0, False, node.type)
             elif isinstance(node, SelectType):
                 env[node.var] = UNKNOWN
+        self.check_blocks(body, {}, {}, first, set())
         self.scope = scope
         self.mixed = {}              # select expressions whose arms are records of several types, in the statement being checked
         over = {}                    # id(statement) -> the names a select type or `is` gives its copy, with their types there
@@ -2263,6 +2264,35 @@ class Checker:
                         problem = f"cannot assign {et.kind} to {vt.kind}; declare it as {et} :: {name}"
             if problem:
                 return self.error(f"{what} {problem}", s)
+
+    def check_blocks(self, body, seen, coming, first, told):
+        """A variable belongs to the block that declares it: it is there from its declaration to the end of the block, a new one
+        each time the block runs. `seen`: the variables there so far, `coming`: those a block around this one declares further down
+        (each name -> its line), `first`: every name the procedure declares, `told`: the names a use was reported for (once is enough)."""
+        seen = dict(seen)
+        coming = {**coming, **{d.name: d.line for d in reversed(body) if isinstance(d, Decl)}}
+        for s in body:
+            nested = bodies(s)
+            for name in names_used_by(s, nested):
+                if name not in first or name in seen or name in told or name in self.outer:
+                    continue
+                self.stmt = s
+                if isinstance(s, Decl) and s.name == name:
+                    self.error(f"'{name}' is used in its own declaration", s)
+                elif name in coming:
+                    self.error(f"'{name}' is used before its declaration on line {coming[name]}", s)
+                else:
+                    self.error(f"'{name}' is only inside the block that declares it on line {first[name][1]}; "
+                               f"to use it here, declare it outside the block", s)
+                told.add(name)
+            if isinstance(s, Decl) and s.name not in self.outer:
+                if s.name in seen:
+                    self.stmt = s
+                    self.error(f"'{s.name}' already declared on line {seen[s.name]}", s)
+                else:
+                    seen[s.name] = s.line
+            for inner in nested:
+                self.check_blocks(inner, seen, coming, first, told)
 
     def check_alias(self, s, env):
         """`call two(@x, x[1])`: a whole variable passed as out or inout, and the same variable again in the call (as itself,

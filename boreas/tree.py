@@ -72,6 +72,25 @@ def bodies(s):
     return out
 
 
+def names_used_by(s, nested, hidden=frozenset()):
+    """The names the statement `s` reads, sets, calls or allocates itself: not those in the statement lists `nested` inside it,
+    nor a generator's own variable."""
+    if isinstance(s, (list, tuple, dict)):
+        if not any(s is b for b in nested):
+            for x in s.values() if isinstance(s, dict) else s:
+                yield from names_used_by(x, nested, hidden)
+    elif is_node(s):
+        if isinstance(s, (P.Var, P.Apply, P.Allocate, P.Deallocate)) and not (isinstance(s, P.Var) and s.name in hidden):
+            yield s.name
+        elif isinstance(s, P.Do):
+            yield s.var
+        elif isinstance(s, P.DoEach):
+            yield from s.vars
+        for fd in fields(s):
+            inner = hidden | {s.var} if isinstance(s, P.Gen) and fd.name == "body" else hidden
+            yield from names_used_by(getattr(s, fd.name), nested, inner)
+
+
 def rewrite(node, fn, first=None):
     """Replace each node inside `node` (a node, list, tuple or dict) by `fn(node)`, children first; the nodes are
     changed in place and the replacement for `node` itself is returned. `first(node)`, when given, is tried on a

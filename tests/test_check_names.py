@@ -84,9 +84,15 @@ class KnownNameTests(unittest.TestCase):
         src = "record r\n  int :: x\nend record\n" + program("r :: p", "p = r(x = v)")
         self.assertEqual(found(src), [(6, 13, "'v' is not declared")])
 
-    def test_declaration_after_use_or_in_a_branch_counts(self):
-        self.assert_clean(program("logical :: c = true", "if c then", "  int :: x", "end if", "x = 1"))
-        self.assert_clean(program("x = 1", "int :: x"))
+    def test_declaration_after_use_or_in_a_branch_has_its_own_message(self):
+        """The name is declared, but not there: one error, and not that it `is not declared`."""
+        src = program("logical :: c = true", "if c then", "  int :: x", "end if", "x = 1")
+        self.assertEqual([e[2] for e in check_errors(src)],
+                         ["'x' is only inside the block that declares it on line 4; to use it here, declare it outside the block"])
+        self.assertEqual([e[2] for e in check_errors(program("x = 1", "int :: x"))], ["'x' is used before its declaration on line 3"])
+        src = program("int :: i", "x = 1", "do i = 1, 2", "  int :: x", "end do", "do i = 1, 2", "  int :: x", "end do", "x = 2")
+        self.assertEqual([(e[0], e[2]) for e in check_errors(src)],
+                         [(3, "'x' is only inside the block that declares it on line 5; to use it here, declare it outside the block")])
 
     def test_names_are_case_insensitive(self):
         self.assert_clean(program("int :: Total", "TOTAL = 1"))

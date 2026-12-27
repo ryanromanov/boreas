@@ -15,14 +15,13 @@ from types import SimpleNamespace
 import sys
 import subprocess
 import tempfile
-from dataclasses import fields as dataclass_fields
 from math import prod
 from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool, Binary, Call, CollLit, Comment, Cycle, Deallocate, Decl, Do, DoEach, DoWhile, MapType, SetType, Exit, FieldAccess, If, IsType,
                      MatrixLit, NamedArg, Num, Print, Return, Slice, Stop, Str, Unary, Var, Break, Case, SelectType, Select, SelectExpr, Arm, literal_value, NOT_LITERAL, Null, MultiAssign, ResultList, ReturnMany, ProcType, signature_of)
 from .effects import CHANGES, Effects, mark_problem, root_of
 from .values import NEED_NULL, TEXT, conformance, text_null
 from .kinds import INT_BITS, INT_RANGE
-from .tree import declared_before, bodies, is_node, statements_in, walk
+from .tree import declared_before, bodies, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
 
@@ -1178,36 +1177,6 @@ class Compiler:
         self.check_type_subject(e.subject, e)
         self.check_type_name(e.type, e)
 
-    def check_declared_first(self, body, declared, pending):
-        """Refuse a body that may reach a variable before its declaration has run (Boreas stops there; C would
-        read whatever is in memory). A declaration counts for the rest of its block and the blocks inside it only."""
-        for s in body:
-            nested = bodies(s)
-            for n in self.own_nodes(s, nested):
-                names = [n.name] if isinstance(n, (Var, Apply, Allocate, Deallocate)) else [n.var] if isinstance(n, Do) \
-                    else n.vars if isinstance(n, DoEach) else []
-                for name in names:
-                    if name in pending and name not in declared:
-                        self.refuse(f"'{name}' used where its declaration may not have run", s)
-            if isinstance(s, Decl):
-                declared.add(s.name)
-            for inner in nested:
-                self.check_declared_first(inner, set(declared), pending)
-
-    def own_nodes(self, node, nested, hidden=frozenset()):
-        """`node` and every node inside it, leaving out the statement lists in `nested` and a generator's own variable."""
-        if isinstance(node, (list, tuple, dict)):
-            if any(node is b for b in nested):
-                return
-            for x in node.values() if isinstance(node, dict) else node:
-                yield from self.own_nodes(x, nested, hidden)
-        elif is_node(node):
-            if not (isinstance(node, Var) and node.name in hidden):
-                yield node
-            for fd in dataclass_fields(node):
-                inner = hidden | {node.var} if isinstance(node, Gen) and fd.name == "body" else hidden
-                yield from self.own_nodes(getattr(node, fd.name), nested, inner)
-
     def check_body(self, body, f):
         self.current_body = body
         self.cur_fn = f
@@ -1219,8 +1188,6 @@ class Compiler:
         if f is not None:
             for typ, pname, _ in f.params:
                 self.vtypes[pname] = self.param_type(typ)
-        params = {p[1] for p in f.params} if f is not None else set()
-        self.check_declared_first(body, set(), {d.name for d in statements_in(body) if isinstance(d, Decl)} - params)
         for d in statements_in(body):
             if isinstance(d, Decl) and d.name not in self.vtypes:
                 self.vtypes[d.name] = self.decl_type(d)
@@ -2385,19 +2352,15 @@ class Compiler:
     def places_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` single out or inout places inside it: elements of an array, fields, elements of an
         array of records? They are passed by address, so whether two are the same place is settled when the call runs."""
-        names = set()
         for a, (typ, _, intent) in zip(args, params):
             if self.root_name(a) != root:
                 continue
             pt = self.param_type(typ)
-            if intent == "in" and self.plain_element(a):          # call two(@a[1], a[2]): the same element only if the subscripts agree
+            if intent == "in" and self.plain_place(a):            # call two(@a[1], a[2]): the same element only if the subscripts agree
                 self.alias_ins.add(id(a))
                 continue
             if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*CKINDS, "string", "record"):
                 return False
-            names.add(pt.name)                                    # (a record cannot hold one of its own type, so two of one type
-            if len(names) > 1:                                    # share something only when they are the same one; a record and
-                return False                                      # a field may be one inside the other)
             if id(a) in self.entry_infos or self.field_entry(a):
                 return False
             if isinstance(a, Apply):
@@ -2413,7 +2376,53 @@ class Compiler:
                     return False
             elif not isinstance(a, Var):
                 return False
-        return True
+        group = [a for a in args if self.root_name(a) == root]
+        if any(self.types.get(id(a)) is None for a in group):
+            return False
+        return all(self.holders(b, self.types[id(a)]) is not None for a in group for b in group if a is not b)
+
+    def plain_place(self, a):
+        """Is `a` an element (`a[j]`) or a field (`p.x`, `a[j].x`, `a[j].v[k]`) whose place can be worked out a second time?"""
+        if self.plain_element(a):
+            return True
+        t = self.types.get(id(a))
+        if t is None or t.rank != 0 or t.optional or t.kind not in (*CKINDS, "string", "record"):
+            return False
+        x = a
+        while isinstance(x, FieldAccess):
+            if self.is_method_call(x) or x.chain or self.map_sub_type(x) is not None or x.args is not None and not self.plain_subscripts(x.args):
+                return False
+            x = x.base
+        if getattr(x, "name", None) not in self.locals_of_body or x.name in self.out_param_names(self.cur_fn):
+            return False
+        vt = self.vtypes.get(x.name)
+        if vt is None or vt.kind in COLLECTIONS or vt.optional:
+            return False
+        return isinstance(x, Var) or isinstance(x, Apply) and x.bracket and x.chain is None and self.plain_subscripts(x.args)
+
+    def plain_subscripts(self, args):
+        return bool(args) and all(isinstance(x, Num) or isinstance(x, Var) and x.name in self.vtypes and self.vtypes[x.name].rank == 0
+                                  and not self.vtypes[x.name].optional for x in args)
+
+    def holders(self, b, t):
+        """The parts of the path to the place `b` that are records of the type `t`, so that a record at one place may hold `b`:
+        for `a[1].home.x`, `a[1]` or `a[1].home`. None when a subscript on the way cannot be worked out a second time."""
+        found, x = [], b
+        while isinstance(x, FieldAccess):
+            x = x.base
+            xt = self.types.get(id(x))
+            if xt is None:
+                return None
+            if t.kind == "record" and xt.kind == "record" and xt.rank == 0 and xt.name == t.name:
+                found.append(x)
+        for x in found:
+            while isinstance(x, FieldAccess):
+                if x.args is not None and not self.plain_subscripts(x.args):
+                    return None
+                x = x.base
+            if isinstance(x, Apply) and not self.plain_subscripts(x.args):
+                return None
+        return found
 
     def entries_of_one_map(self, args, root, params):
         """Do all the arguments of a call that start at `root` stand for entries of one map passed as out or inout (whole values or
@@ -4806,7 +4815,10 @@ class Compiler:
             for m, b, q in places:
                 if m != n and self.root_name(a) == self.root_name(b) and f.params[n][2] != "in":
                     name = a.name if not isinstance(a, FieldAccess) else self.dotted(a)
-                    checks.append((n, f'if ((const void *){p} == (const void *){q}) rt_fail({self.line}, '
+                    same = [f"(const void *){p} == (const void *){q}"]
+                    same += [f"(const void *){p} == (const void *)&{self.lvalue(x)}" for x in self.holders(b, self.types[id(a)]) or ()]
+                    same += [f"(const void *){q} == (const void *)&{self.lvalue(x)}" for x in self.holders(a, self.types[id(b)]) or ()]
+                    checks.append((n, f'if ({" || ".join(same)}) rt_fail({self.line}, '
                                       f'"\'{name}\' {alias % f.params[n][2]}");'))
         for a, n, vt, kn, intent in entries:                          # two entries of one map are the same place when their keys are equal
             for b, m_, vt2, kn2, _ in entries:
@@ -6606,10 +6618,11 @@ class Compiler:
         self.store(access, self.coerce(v, vt, what), skind(vt))
 
     def st_decl(self, s):
+        """The C variable is there for the whole function; its declaration gives it a new value each time it runs (in a loop, or in
+        another block that declares the name again: the checker has seen to it that no other block's value is in use)."""
         t = self.vars[s.name][0]
         name = c_name(s.name)
         line = self.line
-        self.emit(f"if (decl_{s.name}) rt_fail({line}, \"'{s.name}' already declared\"); decl_{s.name} = true;")
         if t.kind in COLLECTIONS:
             self.emit(f"rt_map_reset(&{name}, {KEYKINDS[t.args[0]]}, {VALKINDS[t.args[1]] if t.kind == 'map' else -1});")
             if s.init is not None:
@@ -7623,7 +7636,6 @@ class Compiler:
             if isinstance(d, Decl) and d.name not in seen and d.name not in declared:
                 seen.add(d.name)
                 t = self.vars[d.name][0]
-                self.emit(f"bool decl_{d.name} = false;")
                 if t.kind in COLLECTIONS:
                     self.emit(f"rt_map {c_name(d.name)} = {{0}};")
                     self.arrays.append(("map", c_name(d.name)))
