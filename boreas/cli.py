@@ -10,6 +10,9 @@ from .names import undeclared_names, unused_variables
 USAGE = """usage:
   boreas FILE.bor [ARGUMENT...]      build a program and run it (the built program is kept until something changes)
   boreas check FILE.bor [--json]     parse and check without running; exit 1 on errors (not on warnings)
+  boreas check - [--path FILE.bor] [--json]
+                                     the same for the text on standard input; --path says which file it is
+                                     the text of, so that the other files of the program are found beside it
   boreas emit-c FILE.bor [--release] print the C the compiler writes for a program
   boreas build FILE.bor -o PROGRAM [--release] [--keep]
                                      compile to a native program (the numeric part of the language so far;
@@ -86,17 +89,38 @@ def check_errors(src, path=None, read=None):
 
 
 def check_command(args):
-    as_json = "--json" in args
-    files = [a for a in args if a != "--json"]
-    if len(files) != 1 or files[0].startswith("-"):
+    as_json, path, names = False, None, []
+    it = iter(args)
+    for a in it:
+        if a == "--json":
+            as_json = True
+        elif a == "--path":
+            path = next(it, None)
+            if not path:
+                sys.exit("error: --path needs the name of the file the text belongs to")
+        elif a.startswith("-") and a != "-":
+            sys.exit(USAGE)
+        else:
+            names.append(a)
+    if len(names) != 1:
         sys.exit(USAGE)
-    path = files[0]
-    try:
-        with open(path) as f:
-            src = f.read()
-    except OSError as e:
-        sys.exit(f"error: {e}")
-    files = Files(src, path)
+    if names[0] == "-":                       # the text on standard input: an editor's, which may not be saved
+        try:
+            src = sys.stdin.buffer.read().decode("utf-8").replace("\r\n", "\n")
+        except UnicodeDecodeError:
+            sys.exit("error: cannot read the text on standard input: it is not UTF-8")
+        files = Files(src, path)
+        path = path or "untitled"
+    elif path is not None:
+        sys.exit("error: --path is for a text on standard input: boreas check - --path FILE.bor")
+    else:
+        path = names[0]
+        try:
+            with open(path) as f:
+                src = f.read()
+        except OSError as e:
+            sys.exit(f"error: {e}")
+        files = Files(src, path)
     errors, warnings = check_files(files)
     errors = [at_use(files, err) for err in errors]
     if as_json:                                # (an editor shows the program's own file: another file's mistake is at the `use`)

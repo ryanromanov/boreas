@@ -57,8 +57,8 @@ class Folder(unittest.TestCase):
             with open(os.path.join(self.dir, name + ".bor"), "w") as f:
                 f.write(text)
 
-    def boreas(self, *args, cwd=None):
-        return subprocess.run([sys.executable, "-W", "ignore", "-m", "boreas", *args], capture_output=True, text=True, cwd=cwd or self.dir,
+    def boreas(self, *args, cwd=None, text=None):
+        return subprocess.run([sys.executable, "-W", "ignore", "-m", "boreas", *args], capture_output=True, text=True, cwd=cwd or self.dir, input=text,
                               env={**os.environ, "PYTHONPATH": ROOT, "BOREAS_CACHE": os.path.join(self.dir, "cache")})
 
     def prints(self, want, name="main.bor", **files):
@@ -199,6 +199,41 @@ class CheckingAModule(Folder):
         self.put(geo=GEOMETRY)
         self.assertEqual(self.boreas("check", "geo.bor").stdout,
                          "geo.bor:1:1: the module in geo.bor is called 'geometry'; a module and its file have the same name\n")
+
+
+class CheckingAText(Folder):
+    """`boreas check - --path FILE`: the text of an editor, saved or not."""
+    def test_finds_the_other_files(self):
+        self.put(geometry=GEOMETRY, main="not what is in the editor\n")
+        path = os.path.join(self.dir, "main.bor")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            r = self.boreas("check", "-", "--path", path, cwd=elsewhere, text=MAIN)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            r = self.boreas("check", "-", "--path", path, cwd=elsewhere, text=MAIN.replace("2.0", "q"))
+            self.assertEqual((r.returncode, r.stdout), (1, f"{path}:3:16: 'q' is not declared\n"))
+            self.put(geometry=GEOMETRY.replace("3.0 *", "q *"))
+            r = self.boreas("check", "-", "--path", path, cwd=elsewhere, text=MAIN)
+            self.assertEqual((r.returncode, r.stdout), (1, os.path.join(self.dir, "geometry.bor") + ":3:12: 'q' is not declared\n"))
+
+    def test_a_modules_text_and_a_file_not_saved_yet(self):
+        r = self.boreas("check", "--path", os.path.join(self.dir, "geometry.bor"), "-", text=GEOMETRY)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        r = self.boreas("check", "-", "--path", os.path.join(self.dir, "geo.bor"), "--json", text=GEOMETRY)
+        self.assertEqual(json.loads(r.stdout)["errors"][0]["message"], "the module in geo.bor is called 'geometry'; a module and its file have the same name")
+
+    def test_without_a_path(self):
+        self.put(geometry=GEOMETRY)
+        self.assertEqual(self.boreas("check", "-", text=MAIN).stdout, "untitled:2:1: no module named 'geometry'\n")
+        self.assertEqual(self.boreas("check", "-", text="program t\r\n  int :: n\r\nend program\r\n").stdout, "untitled:2:10: warning: 'n' is never used\n")
+        self.assertEqual(self.boreas("check", "-", text=GEOMETRY).returncode, 0)
+
+    def test_misuse(self):
+        self.put(main=MAIN, geometry=GEOMETRY)
+        for args, message in ((("main.bor", "--path", "x.bor"), "--path is for a text on standard input"), (("-", "--path"), "--path needs the name"),
+                              ((), "usage:"), (("-", "main.bor"), "usage:"), (("--pth", "-"), "usage:")):
+            r = self.boreas("check", *args, text=MAIN)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), args)
+            self.assertIn(message, r.stderr)
 
 
 class Editor(Folder):
