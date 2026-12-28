@@ -1156,6 +1156,7 @@ to the compiler does.
 ## Checking a file
 
     boreas check FILE.bor [--json]
+    boreas check - --path FILE.bor [--json]
 
 Parses and checks a file without running it. Besides syntax errors it reports every name
 that is used but never declared, every unknown function, subroutine or type, and every misuse of a function with
@@ -1178,6 +1179,10 @@ the conversion written out (`int8 :: b = n`), or a division of whole numbers who
 nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}], "warnings": [...]}`,
 the warnings in the same form. A mistake in another file of the program (see Modules) is printed with that file's name and line;
 in the JSON it is at the `use` that leads to the file, with `geometry.bor, line 3: ` before the message.
+
+`boreas check -` checks the text on standard input, for an editor whose text is not saved yet. `--path` says which file the
+text belongs to: messages carry that name, and other files of the program are looked for in its folder. The file itself is not
+read and need not exist. Without `--path` the messages say `untitled`, and no other files are found.
 
 It also warns about a variable that is declared in a program or procedure and never used:
 `file:line:col: warning: 'total' is never used`. Storing into a variable, or into an element or field of it, is not a use;
