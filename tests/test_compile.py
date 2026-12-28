@@ -262,7 +262,7 @@ class ProgramTests(unittest.TestCase):
     def test_the_examples_in_examples(self):
         # the committed ones, named, so that other files in examples/ are left alone
         for name in ("arrays", "collections", "collections_limits", "hello", "matrix", "modules", "multiple_results",
-                     "structs", "scene", "shapes", "subroutines", "tour"):
+                     "structs", "scene", "shapes", "subroutines", "tour", "weather"):
             with self.subTest(name):
                 same_as_saved(self, open(os.path.join(ROOT, "examples", name + ".bor")).read())
 

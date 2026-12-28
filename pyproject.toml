@@ -17,4 +17,4 @@ boreas = "boreas.cli:main"
 packages = ["boreas"]
 
 [tool.setuptools.package-data]
-boreas = ["cruntime.h"]
+boreas = ["cruntime.h", "modules/*.bor"]
