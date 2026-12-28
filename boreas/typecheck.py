@@ -1476,7 +1476,7 @@ class Checker:
         if name == "present":
             problem = "present() takes one value" if len(arg_nodes) != 1 else None
         elif name == "allocated":
-            problem = None if len(arg_nodes) == 1 and isinstance(arg_nodes[0], Var) \
+            problem = None if len(arg_nodes) == 1 and (isinstance(arg_nodes[0], Var) or self.allocatable_field(arg_nodes[0])) \
                 else "allocated() needs the name of an allocatable array"
         elif name in ELEMENTAL or name in BUILTINS:
             problem = arity_problem(name, len(arg_nodes))
@@ -1909,6 +1909,11 @@ class Checker:
             ft = self.decl_type(field, scope)
             self.settle_empty(node, ft)
             vt = self.type_of_node(node)
+            if field.allocatable:
+                if self.plain(vt) and vt.rank == 0 and vt.kind not in ("null", "map", "set") and not self.assign_problem(ft, vt, node):
+                    return f"{label} is an array, so it needs one: [...]"
+                problem = self.assign_problem(ft, vt, node) or self.rank_problem(ft, vt)
+                return f"{label}: {problem}" if problem else None
             if isinstance(field.dims, list) and field.dims:
                 if self.plain(vt) and (vt.kind in T.SCALAR_KINDS or vt.kind in ("struct", "interface")) \
                         and all(isinstance(d, Num) and isinstance(d.value, int) for d in field.dims):
@@ -2167,6 +2172,27 @@ class Checker:
             return f"{self.map_name(t.base)}.{t.field}"
         return getattr(t, "name", "...")
 
+    def field_of(self, e):
+        """The declaration of the field `e` (`x.f`) names, or None when it is not known."""
+        bt = self.type_of_node(e.base)
+        rdef = self.struct_def(bt.name) if bt.known and bt.kind == "struct" and bt.rank == 0 else None
+        return next((fd for fd in rdef.fields if fd.name == e.field), None) if rdef is not None else None
+
+    def rank_problem(self, tt, vt):
+        """What is wrong with storing an array of the type `vt` in an allocatable one of the type `tt`: it takes any size, but not another rank."""
+        if vt.kind == "null":
+            return "an array cannot be null (deallocate it instead)"
+        if tt.known and vt.known and not vt.optional and vt.rank not in (0, tt.rank):
+            return f"it has {tt.rank} dimension(s) but the value has {vt.rank}"
+        return None
+
+    def allocatable_field(self, e):
+        """Can `e` be the argument of allocated(): a field `x.f` that is allocatable (or not known)?"""
+        if not isinstance(e, FieldAccess) or e.args is not None or e.chain:
+            return False
+        fd = self.field_of(e)
+        return fd is None or fd.allocatable
+
     def fixed_write(self, t, verb):
         """A write (`verb`: assigned, passed as inout, changed) into a constant or an `in` parameter, or into part of one."""
         name = self.write_name(t)
@@ -2182,6 +2208,8 @@ class Checker:
             for t, _ in s.targets:
                 if t is not None:
                     self.fixed_write(t, "assigned")
+        elif isinstance(s, (Allocate, Deallocate)) and s.place is not None:
+            self.fixed_write(s.place, "allocated" if isinstance(s, Allocate) else "deallocated")
         elif isinstance(s, Do) and self.fixed.get(s.var):
             self.fixed_write(Var(s.var, s.line), "assigned")
         elif isinstance(s, Call) and s.receiver is None and s.marks:
@@ -2372,7 +2400,13 @@ class Checker:
                     self.error(f"'@' must be used exactly when assigning to an out or inout parameter or a module variable ('{name}')", s)
         if isinstance(s, Decl) and s.name in self.outer:
             self.error(f"'{s.name}' already declared", s)
-        if isinstance(s, (Allocate, Deallocate)) and self.alloc.get(s.name) is False:
+        if isinstance(s, (Allocate, Deallocate)) and s.place is not None:
+            fd, shown = self.field_of(s.place), self.write_name(s.place) or s.place.field
+            if fd is not None and not fd.allocatable:
+                self.error(f"'{shown}' is not an allocatable array", s)
+            elif fd is not None and isinstance(s, Allocate) and len(fd.dims) != len(s.dims):
+                self.error(f"'{shown}' has {len(fd.dims)} dimension(s) but {len(s.dims)} extent(s) were given to allocate", s)
+        elif isinstance(s, (Allocate, Deallocate)) and self.alloc.get(s.name) is False:
             self.error(f"'{s.name}' is not an allocatable array", s)
         if isinstance(s, Return) and self.func is not None:
             ret = self.func.ret
@@ -2517,6 +2551,10 @@ class Checker:
                     return self.error(f"{'a value of ' if entry else ''}'{who or self.map_name(s.target)}': {inner}", s)
             problem = self.assign_problem(tt, self.type_of_node(s.value), s.value) \
                 or self.conform_problem(tt, self.type_of_node(s.value))
+            if problem is None and isinstance(s.target, FieldAccess) and s.target.args is None and s.target.chain is None \
+                    and (fd := self.field_of(s.target)) is not None and fd.allocatable:
+                problem = self.rank_problem(tt, self.type_of_node(s.value))
+                problem = problem and f"'{who or s.target.field}': {problem}"
             if problem:
                 self.error(problem, s)
         elif isinstance(s, Decl) and s.init is not None and not s.allocatable:

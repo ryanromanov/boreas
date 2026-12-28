@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from .parser import (Var, Null, Unary, Binary, Apply, FieldAccess, ArrayLit, MatrixLit, Gen, Slice, SelectExpr, CollLit,
                      NamedArg, IsType, Marked, MapType, SetType, ResultList, Decl, Assign, MultiAssign, If, Where, Do, DoEach,
                      DoWhile, Select, SelectType, Print, Close, Stop, Return, ReturnMany, Exit, Cycle, Break, ExprStmt, Call,
-                     Allocate)
+                     Allocate, Deallocate)
 from .tree import children, walk
 from .types import UNKNOWN, Type, parse
 
@@ -364,6 +364,9 @@ class Optionals:
             self.value(s.file, known)
         elif isinstance(s, Allocate):
             self.value(s.dims, known)
+            self.value(s.place, known)
+        elif isinstance(s, Deallocate):
+            self.value(s.place, known)
         return known
 
     @staticmethod

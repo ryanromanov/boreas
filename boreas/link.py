@@ -149,7 +149,7 @@ class Linker:
                                     f"('{f.type}') cannot be optional")
                 if not iface and base_type(f.type) not in DEFAULTS and base_type(f.type) not in scope.structs:
                     raise LangError(f"line {f.line}: field '{f.name}' of struct '{r.name}' has unknown type '{f.type}'")
-                for d in f.dims or []:
+                for d in (f.dims or []) if not f.allocatable else []:
                     if not (isinstance(d, Num) and isinstance(d.value, int) and d.value >= 0):
                         raise LangError(f"line {f.line}: an array field of a struct needs a literal size")
                 for n in iter_apply(f.init):
@@ -426,6 +426,9 @@ class Linker:
             if isinstance(f.type, (MapType, SetType)):
                 fields[f.name] = [f.type, self.new_collection(f.type), False, None]
                 continue
+            if f.allocatable:                                 # not allocated yet
+                fields[f.name] = [self.typed(f.type, owner), None, True, None]
+                continue
             sub = owner.structs.get(base_type(f.type))
             if f.type in owner.interfaces:                    # no default value: it starts unassigned
                 kind = self.typed(f.type, owner)
@@ -513,6 +516,14 @@ class Linker:
         if not slot[IS_ARRAY]:
             slot[VALUE] = coerce(slot[TYPE], value, label)
             return
+        fd = next(f for f in rec.rdef.fields if f.name == name)
+        if fd.allocatable:                                    # it takes an array of any size
+            if not isinstance(value, Array):
+                raise LangError(f"{label} is an array, so it needs one: [...]")
+            if len(value.shape) != len(fd.dims):
+                raise LangError(f"{label}: it has {len(fd.dims)} dimension(s) but the value has {len(value.shape)}")
+            slot[VALUE] = Array(value.shape, [coerce(slot[TYPE], x, label) for x in value.data])
+            return
         arr = slot[VALUE]
         if not isinstance(value, Array) or value.shape != arr.shape:
             got = f"shape {fmt_shape(value.shape)}" if isinstance(value, Array) else type_of(value)
@@ -540,7 +551,7 @@ class Linker:
             missing = v.first_unassigned()
             if missing:
                 raise LangError(f"cannot print a {v.rdef.name}: its field '{missing}' has no value yet")
-            return getattr(v.rdef, "shown", v.rdef.name) + "(" + ", ".join(f"{n}={self.show(s[VALUE])}" for n, s in v.fields.items()) + ")"
+            return getattr(v.rdef, "shown", v.rdef.name) + "(" + ", ".join(f"{n}={'not allocated' if s[VALUE] is None and s[IS_ARRAY] else self.show(s[VALUE])}" for n, s in v.fields.items()) + ")"
         if isinstance(v, MapValue):
             return "{" + ", ".join(f"{self.show(k)}: {self.show(x)}" for k, x in v.data.items()) + "}"
         if isinstance(v, SetValue):
@@ -1061,6 +1072,8 @@ class Linker:
         ref = self.resolve_field(e, env, e.line, temp_ok=True)
         v = self.read(ref)
         if v is None:
+            if ref[0][IS_ARRAY]:
+                raise self.not_allocated(ref[2], e.line)
             raise LangError(f"line {e.line}: field '{ref[2]}' is used before it is assigned")
         if type(v) is Array and e is not self.shape_arg:
             self.whole_array(v, ref, e.line)

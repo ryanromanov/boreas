@@ -1834,7 +1834,7 @@ class FParser:
     def allocatable_dims(self, name, specs, init, scope):
         """The dims of an allocatable local: one `:` per dimension, which is its rank."""
         if scope.kind == "type":
-            raise Unsupported(f"allocatable component '{name}': Boreas struct fields cannot be allocatable")
+            raise Unsupported(f"allocatable component '{name}': the converter does not translate these yet (write 'allocatable real[] :: x' in the struct)")
         if name in scope.dummies:
             scope.bad_dummies.add(name)
             scope.skipped.add(name)

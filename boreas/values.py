@@ -192,10 +192,10 @@ class Struct:
     def first_unassigned(self, prefix="", interfaces=True):
         """The dotted path of the first scalar field that holds no value yet, else None. With `interfaces` false a
         field of an interface type may stay unassigned (it can be left empty in an `out` struct)."""
-        for n, (t, v, _, _) in self.fields.items():
+        for n, (t, v, is_array, _) in self.fields.items():
             if not interfaces and isinstance(t, IfaceType):
                 continue
-            for sub in (v.data if isinstance(v, Array) else [v]):
+            for sub in (v.data if isinstance(v, Array) else [] if is_array else [v]):       # (an array not allocated is no mistake)
                 if isinstance(sub, Struct):
                     found = sub.first_unassigned(f"{prefix}{n}.", interfaces)
                     if found:
