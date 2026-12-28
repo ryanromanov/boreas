@@ -45,7 +45,8 @@ class InstallTests(unittest.TestCase):
 
 class CheckScriptTests(unittest.TestCase):
     def check(self, src, *args):
-        """Run the Check script on src, with ~/.local/bin/boreas running this checkout."""
+        """Run the Check script on src, with ~/.local/bin/boreas running this checkout. It exits 0 even when there are
+        errors, since Graupel 1.0.4 and earlier hide what a script printed when it exits with another status."""
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         command = os.path.join(home.name, ".local", "bin", "boreas")
@@ -69,7 +70,7 @@ class CheckScriptTests(unittest.TestCase):
 
     def test_errors_and_warnings(self):
         self.assertEqual(self.check("program t\n  int :: x = 1\n  print(y)\nend program\n"),
-                         (1, "untitled:2:10: warning: 'x' is never used\nuntitled:3:9: 'y' is not declared\n"))
+                         (0, "untitled:2:10: warning: 'x' is never used\nuntitled:3:9: 'y' is not declared\n"))
 
     def test_unsaved_text_finds_a_module_in_another_file(self):
         folder = tempfile.TemporaryDirectory(prefix="a b")
@@ -82,7 +83,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertEqual(self.check("program t\n  use geometry: side\n  print(side)\nend program\n", main),
                          (0, f"{main}: no errors\n"))
         self.assertEqual(self.check("program t\n  use geometry: side\n  print(y)\nend program\n", main),
-                         (1, f"{main}:3:9: 'y' is not declared\n"))
+                         (0, f"{main}:3:9: 'y' is not declared\n"))
 
 
 if __name__ == "__main__":
