@@ -6,11 +6,11 @@
 # Modules in other files are looked for in the document's folder, so an untitled document finds none.
 out=$(~/.local/bin/boreas check - ${1:+--path "$1"} 2>&1)
 status=$?
-# Warnings alone leave the exit status 0, so show the output either way.
 if [ -n "$out" ]; then
   echo "$out" >&2
 fi
-if [ $status -ne 0 ]; then
-  exit 1
+# Always exit 0: Graupel 1.0.4 and earlier hide what a script printed when it exits with another status.
+if [ $status -eq 0 ]; then
+  echo "${1:-untitled}: no errors" >&2
 fi
-echo "${1:-untitled}: no errors" >&2
+exit 0
