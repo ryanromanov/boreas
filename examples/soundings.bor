@@ -1,7 +1,5 @@
 ! Balloon soundings: each one has as many levels as the balloon reported, so the arrays in the struct are allocatable.
 
-use weather: dewpoint, potential_temperature, lcl_pressure
-
 struct sounding
   string :: station
   allocatable real[] :: pressure       ! hPa
@@ -21,13 +19,15 @@ subroutine add_level(inout sounding :: s, real :: p, real :: t, real :: rh)
 end subroutine
 
 subroutine report(sounding :: s)
+  use weather: dewpoint, potential_temperature, lcl_pressure     ! comes with Boreas
   int :: i
   real :: td
+  real :: theta
   println(s.station, "has", size(s.pressure), "levels")
   do i = 1, size(s.pressure)
     td = dewpoint(s.temperature[i], s.humidity[i])
-    println("  ", nint(s.pressure[i]), "hPa: dewpoint", nint(td), "C, potential temperature",
-            nint(potential_temperature(s.temperature[i], s.pressure[i])), "K")
+    theta = potential_temperature(s.temperature[i], s.pressure[i])
+    println("  ", nint(s.pressure[i]), "hPa: dewpoint", nint(td), "C, potential temperature", nint(theta), "K")
   end do
   td = dewpoint(s.temperature[1], s.humidity[1])
   println("   clouds would start near", nint(lcl_pressure(s.temperature[1], td, s.pressure[1])), "hPa")

@@ -1,0 +1,26 @@
+! Tonight's observations, with the `weather` module that comes with Boreas.
+! Its units are degrees Celsius, knots, hPa and percent; from_fahrenheit and the like turn other units into them.
+! Run it with:  boreas examples/weather_report.bor
+
+program observations
+  use weather: dewpoint, wind_chill, from_fahrenheit, to_fahrenheit
+
+  string[4] :: city = ["Boston", "Chicago", "Denver", "Miami"]
+  real[4] :: fahrenheit = [28.0, 9.0, 34.0, 71.0]
+  real[4] :: humidity = [64.0, 71.0, 30.0, 82.0]
+  real[4] :: wind = [14.0, 19.0, 6.0, 8.0]               ! knots
+
+  ! A function of single values takes whole arrays too: one answer for each city.
+  real[4] :: t = from_fahrenheit(fahrenheit)
+  real[4] :: feels = to_fahrenheit(wind_chill(t, wind))
+  real[4] :: dew = to_fahrenheit(dewpoint(t, humidity))
+  int[4] :: coldest = sort_index(feels)
+
+  println(left("city", 10), right("temp", 6), right("feels", 6), right("dewpt", 6))
+  int :: i
+  int :: k
+  do i = 1, 4
+    k = coldest[i]
+    println(left(city[k], 10), right(nint(fahrenheit[k]), 6), right(nint(feels[k]), 6), right(nint(dew[k]), 6))
+  end do
+end program

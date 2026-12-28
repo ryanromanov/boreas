@@ -1110,6 +1110,39 @@ listed, and a change in either file is seen the next time.
 - `boreas check geometry.bor` checks a module by itself.
 - `use ieee` is for the whole program, and belongs in the program's own file.
 
+### The weather module
+
+Some modules come with Boreas, and `use` finds them from any folder. A module of the same name in the program's file or beside it
+comes first. There is one so far, `weather`:
+
+    program demo
+      use weather: dewpoint, wind_chill, from_fahrenheit, to_fahrenheit
+      println(dewpoint(20.0, 50.0))                                       ! about 9.3
+      println(to_fahrenheit(wind_chill(from_fahrenheit(0.0), 13.0)))      ! about -19
+    end program
+
+Its units are those of US observations and soundings: **degrees Celsius, knots, hPa, relative humidity in percent, height in
+metres**, and wind directions in degrees, the one the wind comes from.
+
+| Function | Gives |
+|---|---|
+| `vapor_pressure(t)` | the saturation vapor pressure in hPa; of the dewpoint, the vapor pressure itself |
+| `dewpoint(t, rh)`, `relative_humidity(t, td)` | one from the other |
+| `mixing_ratio(td, p)` | grams of water vapor per kilogram of dry air |
+| `wet_bulb(t, rh)` | near sea level, for `rh` from 5 to 99 and `t` from -20 to 50 |
+| `potential_temperature(t, p)`, `equivalent_potential_temperature(t, td, p)` | in **kelvin** |
+| `virtual_temperature(t, td, p)`, `air_density(t, td, p)` | in degrees Celsius, and in kg/m³ |
+| `heat_index(t, rh)`, `wind_chill(t, wind)` | as the US National Weather Service defines them, in degrees Celsius; when it is too warm or too calm for wind chill, or at 40 °F and below for the heat index, the temperature itself |
+| `wind_speed(u, v)`, `wind_direction(u, v)` | from the parts toward the east and the north; 360 is north, 0 calm |
+| `wind_u(speed, direction)`, `wind_v(speed, direction)` | the other way round |
+| `sea_level_pressure(p, height, t)` | through a standard atmosphere; official reports can differ a little |
+| `lcl_temperature(t, td)`, `lcl_pressure(t, td, p)` | where rising air starts to form cloud |
+| `to_fahrenheit`, `to_mph`, `to_ms`, `to_inhg` | from the module's unit to another |
+| `from_fahrenheit`, `from_mph`, `from_ms`, `from_inhg` | from another unit into the module's |
+
+Given arrays, each gives one answer for each element. The formulas and where they come from are in `boreas/modules/weather.bor`;
+`examples/weather_report.bor` is a small program.
+
 ### Types of the same name
 
 Two modules may each have a struct or an interface of the same name. They are different types: a `point` of one module cannot be stored

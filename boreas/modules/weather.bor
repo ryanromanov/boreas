@@ -1,0 +1,196 @@
+! Weather calculations: `use weather: dewpoint, wind_chill`. This module comes with Boreas.
+!
+! Units, everywhere: temperature in degrees Celsius, wind in knots, pressure in hPa (the same as millibars), relative
+! humidity in percent (0 to 100), height in metres, wind direction in degrees, the one the wind comes FROM. The potential
+! temperatures are in kelvin, as they are usually given. to_... turns a value of these units into another one, from_... into them.
+!
+! Every function takes single values, or arrays, and then gives one answer for each element.
+
+module weather
+  const real :: zero_celsius = 273.15            ! in K
+  const real :: gravity = 9.80665                ! m/s^2
+  const real :: dry_air = 287.047                ! the gas constant of dry air, J/(kg K)
+  const real :: ratio = 0.62195691               ! the molecular weights of water and dry air
+  const real :: kappa = 0.2857142857             ! gas constant over specific heat, of dry air
+  const real :: lapse = 0.0065                   ! K/m, of the standard atmosphere
+  const real :: mph_per_knot = 1.852 / 1.609344
+
+  ! ---- moisture ----------------------------------------------------------------------------------------------------
+
+  ! Saturation vapor pressure in hPa over water. Of the dewpoint: the vapor pressure the air really has.
+  ! Bolton (1980), The computation of equivalent potential temperature, Mon. Wea. Rev. 108, equation 10.
+  public function vapor_pressure(real :: t) -> real
+    return 6.112 * exp(17.67 * t / (t + 243.5))
+  end function
+
+  ! The dewpoint of air of temperature t and relative humidity rh (above 0). Bolton's formula, solved for the temperature.
+  public function dewpoint(real :: t, real :: rh) -> real
+    real :: x = log(rh / 100.0) + 17.67 * t / (t + 243.5)
+    return 243.5 * x / (17.67 - x)
+  end function
+
+  ! Relative humidity in percent from the temperature and the dewpoint td.
+  public function relative_humidity(real :: t, real :: td) -> real
+    return 100.0 * vapor_pressure(td) / vapor_pressure(t)
+  end function
+
+  ! Grams of water vapor per kilogram of dry air, from the dewpoint and the pressure. Of the temperature: the most there can be.
+  public function mixing_ratio(real :: td, real :: p) -> real
+    real :: e = vapor_pressure(td)
+    return 1000.0 * ratio * e / (p - e)
+  end function
+
+  ! Wet-bulb temperature near sea level, to within about 1 degree. For rh from 5 to 99 and t from -20 to 50, but not both cold
+  ! and dry. Stull (2011), Wet-bulb temperature from relative humidity and air temperature, J. Appl. Meteor. Climatol. 50.
+  public function wet_bulb(real :: t, real :: rh) -> real
+    return t * atan(0.151977 * sqrt(rh + 8.313659)) + atan(t + rh) - atan(rh - 1.676331) &
+         + 0.00391838 * rh ** 1.5 * atan(0.023101 * rh) - 4.686035
+  end function
+
+  ! ---- temperature -------------------------------------------------------------------------------------------------
+
+  ! In K: the temperature the air would have when brought to 1000 hPa without losing or gaining heat.
+  public function potential_temperature(real :: t, real :: p) -> real
+    return (t + zero_celsius) * (1000.0 / p) ** kappa
+  end function
+
+  ! In K: the same after all the water vapor has condensed and warmed the air. Bolton (1980), equations 15, 24 and 39.
+  public function equivalent_potential_temperature(real :: t, real :: td, real :: p) -> real
+    real :: e = vapor_pressure(td)
+    real :: r = mixing_ratio(td, p) / 1000.0
+    real :: k = t + zero_celsius
+    real :: cloud = lcl_temperature(t, td) + zero_celsius
+    real :: dry = k * (1000.0 / (p - e)) ** kappa * (k / cloud) ** (0.28 * r)
+    return dry * exp((3036.0 / cloud - 1.78) * r * (1.0 + 0.448 * r))
+  end function
+
+  ! In degrees Celsius: the temperature dry air would need to be as light as this moist air.
+  public function virtual_temperature(real :: t, real :: td, real :: p) -> real
+    real :: r = mixing_ratio(td, p) / 1000.0
+    return (t + zero_celsius) * (1.0 + r / ratio) / (1.0 + r) - zero_celsius
+  end function
+
+  ! In kg/m^3.
+  public function air_density(real :: t, real :: td, real :: p) -> real
+    return 100.0 * p / (dry_air * (virtual_temperature(t, td, p) + zero_celsius))
+  end function
+
+  ! ---- what it feels like ------------------------------------------------------------------------------------------
+
+  ! The US National Weather Service's heat index (Rothfusz 1990, with the adjustments of the Weather Prediction Center). It is
+  ! meant for warm days; at 40 degrees F (4.4 C) and below it is the temperature itself. Their method goes over to another formula
+  ! near 80 F (27 C), so in very dry air it drops there by up to 1 degree C.
+  public function heat_index(real :: t, real :: rh) -> real
+    real :: f = to_fahrenheit(t)
+    if f <= 40.0 then
+      return t
+    end if
+    real :: hi = 0.5 * (f + 61.0 + (f - 68.0) * 1.2 + rh * 0.094)
+    hi = 0.5 * (hi + f)
+    if hi >= 80.0 then
+      hi = -42.379 + 2.04901523 * f + 10.14333127 * rh - 0.22475541 * f * rh - 0.00683783 * f * f &
+         - 0.05481717 * rh * rh + 0.00122874 * f * f * rh + 0.00085282 * f * rh * rh - 0.00000199 * f * f * rh * rh
+      if rh < 13.0 and f >= 80.0 and f <= 112.0 then
+        hi = hi - (13.0 - rh) / 4.0 * sqrt((17.0 - abs(f - 95.0)) / 17.0)
+      else if rh > 85.0 and f >= 80.0 and f <= 87.0 then
+        hi = hi + (rh - 85.0) / 10.0 * (87.0 - f) / 5.0
+      end if
+    end if
+    return from_fahrenheit(hi)
+  end function
+
+  ! The wind chill of the US and Canadian weather services (2001). It exists only at 50 degrees F (10 C) and below, in a wind of
+  ! more than 3 mph; otherwise this is the temperature itself.
+  public function wind_chill(real :: t, real :: wind) -> real
+    real :: f = to_fahrenheit(t)
+    real :: v = to_mph(wind)
+    if f > 50.0 or v <= 3.0 then
+      return t
+    end if
+    return from_fahrenheit(35.74 + 0.6215 * f + (0.4275 * f - 35.75) * v ** 0.16)
+  end function
+
+  ! ---- wind --------------------------------------------------------------------------------------------------------
+
+  ! The speed of a wind that blows u toward the east and v toward the north, in the unit of u and v.
+  public function wind_speed(real :: u, real :: v) -> real
+    return hypot(u, v)
+  end function
+
+  ! Where that wind comes from, in degrees: 90 is east, 360 north, and 0 means calm, as in weather reports.
+  public function wind_direction(real :: u, real :: v) -> real
+    if u == 0.0 and v == 0.0 then
+      return 0.0
+    end if
+    real :: d = atan2(-u, -v) * 180.0 / pi
+    if d <= 0.0 then
+      d = d + 360.0
+    end if
+    return d
+  end function
+
+  ! The parts of a wind from `direction` toward the east (u) and the north (v), in the unit of `speed`.
+  public function wind_u(real :: speed, real :: direction) -> real
+    return -speed * sin(direction * pi / 180.0)
+  end function
+
+  public function wind_v(real :: speed, real :: direction) -> real
+    return -speed * cos(direction * pi / 180.0)
+  end function
+
+  ! ---- pressure and height -----------------------------------------------------------------------------------------
+
+  ! The pressure p measured at `height` metres, brought down to sea level through air that warms by 6.5 degrees per kilometre.
+  ! Official reports also look at the last 12 hours, so theirs can differ a little, most at high stations.
+  public function sea_level_pressure(real :: p, real :: height, real :: t) -> real
+    return p * (1.0 + lapse * height / (t + zero_celsius)) ** (gravity / (dry_air * lapse))
+  end function
+
+  ! The temperature and the pressure at which rising air starts to form cloud (the lifting condensation level).
+  ! Bolton (1980), equation 15.
+  public function lcl_temperature(real :: t, real :: td) -> real
+    real :: k = t + zero_celsius
+    real :: d = td + zero_celsius
+    return 1.0 / (1.0 / (d - 56.0) + log(k / d) / 800.0) + 56.0 - zero_celsius
+  end function
+
+  public function lcl_pressure(real :: t, real :: td, real :: p) -> real
+    return p * ((lcl_temperature(t, td) + zero_celsius) / (t + zero_celsius)) ** (1.0 / kappa)
+  end function
+
+  ! ---- units -------------------------------------------------------------------------------------------------------
+
+  public function to_fahrenheit(real :: t) -> real
+    return t * 1.8 + 32.0
+  end function
+
+  public function from_fahrenheit(real :: f) -> real
+    return (f - 32.0) / 1.8
+  end function
+
+  public function to_mph(real :: knots) -> real
+    return knots * mph_per_knot
+  end function
+
+  public function from_mph(real :: mph) -> real
+    return mph / mph_per_knot
+  end function
+
+  ! metres per second
+  public function to_ms(real :: knots) -> real
+    return knots * 1852.0 / 3600.0
+  end function
+
+  public function from_ms(real :: ms) -> real
+    return ms * 3600.0 / 1852.0
+  end function
+
+  ! inches of mercury
+  public function to_inhg(real :: p) -> real
+    return p / 33.86389
+  end function
+
+  public function from_inhg(real :: inches) -> real
+    return inches * 33.86389
+  end function
+end module

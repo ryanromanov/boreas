@@ -1,5 +1,6 @@
 """A program in several files. `use geometry: area` means the module `geometry` of the program's own file, or else the file
-geometry.bor in the folder of the program's file; that file holds this one module and nothing else.
+geometry.bor in the folder of the program's file; that file holds this one module and nothing else. The last place is the folder
+`modules` here, with the modules that come with Boreas (weather.bor).
 
 Everything after the parser sees one Unit with all the modules in it. The lines of the first other file are numbered from
 FILE_LINES + 1, those of the second from 2 * FILE_LINES + 1, and so on, so a line number also says which file it is in; `shown`
@@ -13,6 +14,7 @@ from .tree import walk
 
 USE_RE = re.compile(r"\buse\b(?:[ \t\r]|&[ \t]*\n)+([A-Za-z_]\w*)", re.I)
 LINE_RE = re.compile(r"\bline (\d+)")
+SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules")
 
 
 class Files:
@@ -33,6 +35,15 @@ class Files:
         return self.texts[name]
 
     def find(self, name):
+        """The file beside the program, or else the one that comes with Boreas (also for a program that is called weather.bor
+        itself: a program is never the module it uses)."""
+        ours = name + ".bor" in shipped()
+        text = None if ours and self.path and os.path.basename(self.path) == name + ".bor" else self.beside(name)
+        if text is None and ours:
+            text = read_text(os.path.join(SHIPPED, name + ".bor"))
+        return text
+
+    def beside(self, name):
         if self.folder is None:
             return None
         wanted = os.path.join(self.folder, name + ".bor")
@@ -151,6 +162,11 @@ class Files:
         new = LangError(self.shown(str(err)))
         new.col = err.col
         return new
+
+
+def shipped():
+    """The files of the modules that come with Boreas."""
+    return {f for f in os.listdir(SHIPPED) if f.endswith(".bor")}
 
 
 def read_text(path):

@@ -169,7 +169,7 @@ class GrowingFields(unittest.TestCase):
         self.prints("x.b[1].v = [x.b[1].v, 4.0]\n@e.v = [e.v, 3.0]\nprintln(c)\nprintln(d, total)\nprintln(e.v, x.a.v, x.b[1].v, x.b[2].v)",
                     "s(n=0, v=[1.0, 2.0], p=[pt(w=a), pt(w=q)], t=[x, yy])",
                     "s(n=3, v=not allocated, p=not allocated, t=not allocated) 3.0", "[3.0] [1.0, 2.0] [3.0, 4.0] [3.0]",
-                    defs=defs, head="program t\nuse m: r, c, d, e, total\nr :: x\n")
+                    defs=defs, head="program t\nuse m: r, s, c, d, e, total\nr :: x\n")
         for init, message in [("s(v = 1.0)", "field 'v' of s is an array, so it needs one"), ("s(v = [1.0; 2.0])", "it has 1 dimension(s) but the value has 2"),
                               ("s(v = [\"a\"])", "cannot assign string to real")]:
             with self.subTest(init):
