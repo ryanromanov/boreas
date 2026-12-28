@@ -98,12 +98,12 @@ class InlineIsTests(unittest.TestCase):
     def test_an_unknown_type_is_reported(self):
         src = DEFS2 + "\nprogram t\n  figure :: f = circle()\n  if f is blob as b then\n    println(1)\n  end if\nend program\n"
         messages = [m for _, _, m, _ in check_errors(src)]
-        self.assertEqual(messages, ["no record or interface called 'blob'"])
+        self.assertEqual(messages, ["no struct or interface called 'blob'"])
 
     def test_testing_something_that_is_not_a_record_is_an_error(self):
         with self.assertRaises(LangError) as cm:
             run("  int :: n = 3\n  if n is circle then\n    println(1)\n  end if")
-        self.assertIn("'is' needs a record or interface value", str(cm.exception))
+        self.assertIn("'is' needs a struct or interface value", str(cm.exception))
 
     def test_an_unassigned_value_is_an_error(self):
         with self.assertRaises(LangError) as cm:
@@ -111,7 +111,7 @@ class InlineIsTests(unittest.TestCase):
         self.assertIn("used before it is assigned", str(cm.exception))
 
     def test_it_works_on_a_field_and_inside_a_loop(self):
-        defs = DEFS2 + "\nrecord scene\n  figure[2] :: items\nend record\n"
+        defs = DEFS2 + "\nstruct scene\n  figure[2] :: items\nend struct\n"
         body = """  scene :: sc
   sc.items[1] = circle(r = 2.0)
   sc.items[2] = rect(w = 1.0, h = 1.0)

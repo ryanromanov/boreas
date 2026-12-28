@@ -1,5 +1,5 @@
-"""Records: matrices of records and sections of arrays of them, `out` records with array fields, `where` on a field, fields of an
-optional record, and the stack a program runs on. What each program prints is compared with its saved answer."""
+"""Structs: matrices of structs and sections of arrays of them, `out` structs with array fields, `where` on a field, fields of an
+optional struct, and the stack a program runs on. What each program prints is compared with its saved answer."""
 import os, re, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_as_saved
@@ -10,17 +10,17 @@ VALUES = {"int": ["1", "2", "3", "4", "5", "6"],
 
 # In the programs T is the kind of the values and L1 to L6 are values of it; `; ` ends a line.
 MATRIX_DEFS = """module store
-  public record spot
+  public struct spot
     T :: x
     int :: n = 3
-  end record
+  end struct
   public spot[2, 2] :: field
   public const spot[2, 2] :: fixed = spot(L1, 2)
 end module
 interface shown
   function show(self) -> T
 end interface
-record pt
+struct pt
   T :: x
   T[2] :: v
   function show(self) -> T
@@ -29,16 +29,16 @@ record pt
   subroutine set(inout self, T :: x)
     @self.x = x
   end subroutine
-end record
-record grid
+end struct
+struct grid
   pt[2, 3] :: g
   pt[2] :: row
   int :: n
-end record
-record deep
+end struct
+struct deep
   grid[2, 1] :: gs
   pt[2, 1, 2] :: cube
-end record
+end struct
 function idx(int :: n) -> int
   print("i", n, "")
   return n
@@ -157,22 +157,22 @@ MATRIX = {
     'many': 'do i = 1, 200; a[1, :] = p(L5); b = a; m.g = b; m2 = m; a = m2.g; c = make(); v = a[1, :]; a[1, 1:2] = a[2, 2:3]; e.gs[1, 1] = m; call all(@c); call vec(@a[1, :]); do q in a; m.row[1] = q; end do; end do; println(a, b, c, m, m2, e, v)',
 }
 
-OUT_DEFS = """record inner
+OUT_DEFS = """struct inner
   T[2] :: w
   int :: m
-end record
-record box
+end struct
+struct box
   T[3] :: v
   T[2, 2] :: g
   T[2] :: d = L4
   T[0] :: z
   inner :: r
   int :: n
-end record
-record outer
+end struct
+struct outer
   box :: b
   box[2] :: bs
-end record
+end struct
 subroutine rest(inout box :: b)
   @b.n = 0
 end subroutine
@@ -295,7 +295,7 @@ def filled(source, kind):
     return re.sub(r"\bT\b", kind, source)
 
 
-class Records(unittest.TestCase):
+class Structs(unittest.TestCase):
     def agree(self, name, source):
         with self.subTest(name):
             return same_as_saved(self, source)
@@ -321,15 +321,15 @@ class Records(unittest.TestCase):
             self.assertIn("field 'b.v' is used before it is assigned", r.stderr)
 
 
-FIELD_DEFS = """record pt
+FIELD_DEFS = """struct pt
   int :: x
   int[3] :: v
   string[2] :: s
-end record
-record holder
+end struct
+struct holder
   pt? :: b
   pt :: r
-end record
+end struct
 function mk() -> pt
   return pt(1, [1, 2, 3], ["a", "b"])
 end function
@@ -384,13 +384,13 @@ class Fields(unittest.TestCase):
 
 class Stack(unittest.TestCase):
     def test_a_large_field(self):
-        r = same_as_saved(self, "record big\n  logical[2000, 6000] :: g\nend record\nprogram t\n  big :: a\n  a.g[2000, 6000] = true\n  println(count(a.g))\nend program\n")
+        r = same_as_saved(self, "struct big\n  logical[2000, 6000] :: g\nend struct\nprogram t\n  big :: a\n  a.g[2000, 6000] = true\n  println(count(a.g))\nend program\n")
         self.assertEqual(r.stdout, "1\n")
 
     def test_out_of_room(self):
         from test_compile import boreas
         import subprocess, tempfile
-        source = ("record big\n  real[9000, 9000] :: g\nend record\nfunction make(real :: x) -> big\n  big :: b\n  b.g = x\n  return b\nend function\n"
+        source = ("struct big\n  real[9000, 9000] :: g\nend struct\nfunction make(real :: x) -> big\n  big :: b\n  b.g = x\n  return b\nend function\n"
                   "program t\n  big :: a\n  a = make(1.5)\n  println(sum(a.g))\nend program\n")
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "x.bor"), "w") as f:

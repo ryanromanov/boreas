@@ -1,4 +1,4 @@
-! modules: public and private procedures, constants, variables written with @, records and interfaces, imports in procedures
+! modules: public and private procedures, constants, variables written with @, structs and interfaces, imports in procedures
 module consts
   public const int :: n = 7
   public const real :: tau = 6.28
@@ -43,21 +43,21 @@ module counter
 end module
 
 module shapes
-  public record pt
+  public struct pt
     real :: x = 0.0
     real :: y = 0.0
-  end record
+  end struct
 
   public interface figure
     function area(self) -> real
   end interface
 
-  public record sq is figure
+  public struct sq is figure
     real :: s = 2.0
     function area(self) -> real
       return self.s ** 2
     end function
-  end record
+  end struct
 end module
 
 function inner(int :: k) -> int

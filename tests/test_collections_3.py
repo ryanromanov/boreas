@@ -25,9 +25,9 @@ subroutine word(inout string :: s)
   @s = s + "!"
 end subroutine
 
-record shelf
+struct shelf
   map[string, int] :: stock
-end record
+end struct
 """
 
 
@@ -102,7 +102,7 @@ module registry
   public set[string] :: seen
   map[string, int] :: hidden
 
-  public subroutine record(in string :: who)
+  public subroutine struct(in string :: who)
     @hits[who] = (get(hits, who) ?? 0) + 1
     call add(@seen, who)
     @hidden[who] = 1
@@ -121,13 +121,13 @@ end module
 """
 
 
-def with_registry(body, decls="", uses="hits, seen, record, total"):
+def with_registry(body, decls="", uses="hits, seen, struct, total"):
     return run_bor(REGISTRY + "program t\n  use registry: " + uses + "\n" + decls + body + "\nend program\n")
 
 
 class ModuleVariableTests(unittest.TestCase):
     def test_starts_empty_and_is_shared(self):
-        out = with_registry('  println(size(hits), size(seen))\n  call record("a")\n  call record("a")\n  call record("b")\n'
+        out = with_registry('  println(size(hits), size(seen))\n  call struct("a")\n  call struct("a")\n  call struct("b")\n'
                             '  println(hits, seen, total())')
         self.assertEqual(out, ["0 0", "{a: 2, b: 1} {a, b} 5"])
 
@@ -136,12 +136,12 @@ class ModuleVariableTests(unittest.TestCase):
         self.assertEqual(out, ["{z: 9} 0"])
 
     def test_the_importer_can_loop_over_it(self):
-        out = with_registry('  string :: k\n  int :: v\n  call record("a")\n  do k, v in hits\n    println(k, v)\n  end do')
+        out = with_registry('  string :: k\n  int :: v\n  call struct("a")\n  do k, v in hits\n    println(k, v)\n  end do')
         self.assertEqual(out, ["a 1"])
 
     def test_a_private_one_cannot_be_imported(self):
         with self.assertRaises(LangError):
-            with_registry('  println(hidden)', uses="hits, record, hidden")
+            with_registry('  println(hidden)', uses="hits, struct, hidden")
 
     def test_an_importer_write_needs_the_mark(self):
         with self.assertRaises(LangError) as cm:
@@ -164,11 +164,11 @@ class ModuleVariableTests(unittest.TestCase):
         self.assertEqual(run_bor(src), ["1"])
 
     def test_a_function_may_read_one(self):
-        out = with_registry('  call record("a")\n  println(total())')
+        out = with_registry('  call struct("a")\n  println(total())')
         self.assertEqual(out, ["2"])
 
     def test_check_is_clean(self):
-        src = REGISTRY + "program t\n  use registry: hits, seen, record\n  call record(\"a\")\n  @hits[\"z\"] = 1\n  println(seen)\nend program\n"
+        src = REGISTRY + "program t\n  use registry: hits, seen, struct\n  call struct(\"a\")\n  @hits[\"z\"] = 1\n  println(seen)\nend program\n"
         self.assertEqual(check_errors(src), [])
 
     def test_a_program_level_declaration_still_works(self):
@@ -203,10 +203,10 @@ function build() -> map[string, set[string]]
   return g
 end function
 
-record graph
+struct graph
   map[string, set[string]] :: edges
   map[string, int[]] :: rows
-end record
+end struct
 """
 
 
@@ -526,12 +526,12 @@ class ChainedEntryTests(unittest.TestCase):
 
     def test_a_record_field(self):
         out = self.go('  graph :: net\n  net.rows["a"] = [1, 2]\n  net.rows["a"][2] = 5\n  call bump(@net.rows["a"][1])\n  println(net.rows, net.rows["a"][2])',
-                      "", defs=NESTED + HELPERS.replace("record shelf\n  map[string, int] :: stock\nend record\n", ""))
+                      "", defs=NESTED + HELPERS.replace("struct shelf\n  map[string, int] :: stock\nend struct\n", ""))
         self.assertEqual(out, ["{a: [2, 5]} 5"])
 
     def test_two_fields_keys_do_not_alias(self):
         out = self.go('  graph :: net\n  net.rows["a"] = [1]\n  net.rows["b"] = [5]\n  call two(@net.rows["a"][1], @net.rows["b"][1])\n  println(net.rows)',
-                      "", defs=NESTED + HELPERS.replace("record shelf\n  map[string, int] :: stock\nend record\n", ""))
+                      "", defs=NESTED + HELPERS.replace("struct shelf\n  map[string, int] :: stock\nend struct\n", ""))
         self.assertEqual(out, ["{a: [6], b: [5]}"])
 
     def test_a_module_map_needs_the_mark(self):

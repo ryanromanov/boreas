@@ -1,4 +1,4 @@
-"""Two modules may each have a record or an interface of one name, or one a record and the other a function
+"""Two modules may each have a struct or an interface of one name, or one a struct and the other a function
 (boreas/samename.py)."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -11,13 +11,13 @@ MODULES = """module a
   public interface shp
     function area(self) -> real
   end interface
-  public record point is shp
+  public struct point is shp
     real :: x = 1.5
     string :: n = "from a"
     function area(self) -> real
       return self.x
     end function
-  end record
+  end struct
   public point :: origin = point(9.0, "o")
   public function make() -> point
     return point(1.0, "made")
@@ -37,17 +37,17 @@ module b
   public interface shp
     function side(self) -> int
   end interface
-  public record point is shp
+  public struct point is shp
     int :: k = 7
     int[2] :: v = 3
     function side(self) -> int
       return self.k
     end function
-  end record
-  public record holds
+  end struct
+  public struct holds
     point :: p = point(k = 5, v = [1, 2])
     point? :: q
-  end record
+  end struct
   public point :: start = point(8, [8, 8])
   public function bmake(int :: k) -> point
     return point(k, [k, k])
@@ -73,9 +73,9 @@ end module
 """
 
 FUNCTION = """module a
-  record point
+  struct point
     int :: x
-  end record
+  end struct
   public function f() -> int
     point :: p = point(3)
     return p.x
@@ -134,9 +134,9 @@ end program
   println(start, origin)
 end program
 """,
-    'own': MODULES + """record point
+    'own': MODULES + """struct point
   string :: only
-end record
+end struct
 program t
   use a: make
   use b: bmake
@@ -174,9 +174,9 @@ end program
     'cb2': MODULES + """function side(bp :: p) -> int
   return 1
 end function
-record bp
+struct bp
   int :: k
-end record
+end struct
 program t
   use b: apply, bmake
   println(apply(side, bmake(12)))
@@ -225,12 +225,12 @@ end program
   public interface point
     function g(self) -> int
   end interface
-  record r is point
+  struct r is point
     int :: k = 1
     function g(self) -> int
       return self.k
     end function
-  end record
+  end struct
   public function q() -> point
     return r()
   end function
@@ -302,12 +302,12 @@ class SameNameTests(unittest.TestCase):
         self.assertEqual(out, ["point_2x shp_3x point(k=1, v=[1, 1])"])
 
     def test_nothing_is_renamed_without_need(self):
-        text, _ = source_to_c("record point\n  int :: x\nend record\nprogram t\n  println(point(1))\nend program\n", "t.bor", False)
+        text, _ = source_to_c("struct point\n  int :: x\nend struct\nprogram t\n  println(point(1))\nend program\n", "t.bor", False)
         self.assertIn("r_point", text)
         self.assertNotIn("r_point_", text)
 
     def test_arrays_of_different_records(self):
-        defs = "record pa\n  int :: x\nend record\nrecord pb\n  int :: y\nend record\n"
+        defs = "struct pa\n  int :: x\nend struct\nstruct pb\n  int :: y\nend struct\n"
         with self.assertRaisesRegex(LangError, "^line 10: cannot assign pb to pa$"):
             run_source(defs + "program t\n  pa[2] :: p\n  pb[2] :: q = pb(1)\n  p = q\nend program\n")
 

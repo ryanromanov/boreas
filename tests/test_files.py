@@ -29,9 +29,9 @@ end program
 """
 SHAPES = """module shapes
   use geometry: area
-  public record disc
+  public struct disc
     real :: r = 1.0
-  end record
+  end struct
   public int :: made = 0
 
   public subroutine make(out disc :: d, real :: r)
@@ -112,7 +112,7 @@ class Finding(Folder):
                     main="program t\n  use b: m\n  use a: n\n  println(n, m)\nend program\n")
 
     def test_records_of_one_name_in_two_files(self):
-        rec = "module {0}\n  public record pt\n    int :: {0}x = {1}\n  end record\n  public function {0}get() -> int\n    pt :: p\n    return p.{0}x\n  end function\nend module\n"
+        rec = "module {0}\n  public struct pt\n    int :: {0}x = {1}\n  end struct\n  public function {0}get() -> int\n    pt :: p\n    return p.{0}x\n  end function\nend module\n"
         self.prints("1 2\n", a=rec.format("a", 1), b=rec.format("b", 2), main="program t\n  use a: aget\n  use b: bget\n  println(aget(), bget())\nend program\n")
 
     def test_a_change_in_another_file_builds_again(self):

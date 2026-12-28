@@ -4,15 +4,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.completion import completions
 from test_lsp import URI, open_doc, talk
 
-SRC = """record point
+SRC = """struct point
   real :: x
   real :: y
-end record
+end struct
 
-record segment
+struct segment
   point :: from
   point :: to
-end record
+end struct
 
 function square(real :: side) -> real
   real :: area

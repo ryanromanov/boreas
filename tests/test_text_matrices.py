@@ -13,7 +13,7 @@ end module
 interface maker
   function make(self, int :: n) -> string[,]
 end interface
-record tile
+struct tile
   string :: s
   map[string, string[,]] :: m
   function make(self, int :: n) -> string[,]
@@ -22,7 +22,7 @@ record tile
     r = self.s
     return r
   end function
-end record
+end struct
 function rows(string[,] :: x) -> int
   return size(x, 1)
 end function

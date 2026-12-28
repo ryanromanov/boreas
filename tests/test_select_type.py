@@ -32,7 +32,7 @@ class SelectTypeTests(unittest.TestCase):
         self.assertEqual(run("  figure :: f = rect(w = 3.0, h = 4.0)\n" + SEL), ["rect 3.0 4.0"])
 
     def test_default_runs_for_any_other_record(self):
-        defs = DEFS + "\nrecord tri is figure\n  function name(self) -> string\n    return \"tri\"\n  end function\n  function area(self) -> real\n    return 1.0\n  end function\nend record\n"
+        defs = DEFS + "\nstruct tri is figure\n  function name(self) -> string\n    return \"tri\"\n  end function\n  function area(self) -> real\n    return 1.0\n  end function\nend struct\n"
         self.assertEqual(run("  figure :: f = tri()\n" + SEL, defs), ["other"])
 
     def test_an_empty_default_is_fine(self):
@@ -82,7 +82,7 @@ class SelectTypeTests(unittest.TestCase):
         self.assertEqual(run("  circle :: c = circle(r = 3.0)\n  select type c as p\n    case circle\n      println(p.r)\n    case default\n  end select"), ["3.0"])
 
     def test_the_cases_match_the_exact_record(self):
-        # a record that is not listed does not match just because it fits the interface
+        # a struct that is not listed does not match just because it fits the interface
         body = "  figure :: f = rect()\n  select type f as p\n    case circle\n      println(\"circle\")\n    case default\n      println(\"default\")\n  end select"
         self.assertEqual(run(body), ["default"])
 
@@ -110,12 +110,12 @@ class SelectTypeErrorTests(unittest.TestCase):
         self.assertIn("used before it is assigned", str(cm.exception))
         with self.assertRaises(LangError) as cm:
             run("  real :: x = 1.0\n  select type x as p\n    case default\n  end select")
-        self.assertIn("needs a record or interface value", str(cm.exception))
+        self.assertIn("needs a struct or interface value", str(cm.exception))
 
     def test_check_reports_an_unknown_record_and_p_outside_the_select(self):
         src = program("  figure :: f = circle()\n  select type f as p\n    case blob\n      println(1)\n    case default\n  end select\n  println(p)")
         messages = [e[2] for e in check_errors(src)]
-        self.assertEqual(messages, ["no record or interface called 'blob'", "'p' is not declared"])
+        self.assertEqual(messages, ["no struct or interface called 'blob'", "'p' is not declared"])
 
     def test_check_is_clean_for_a_good_select(self):
         self.assertEqual(check_errors(program("  figure :: f = circle()\n" + SEL)), [])
@@ -148,7 +148,7 @@ if __name__ == "__main__":
 
 
 class InterfaceCaseTests(unittest.TestCase):
-    """`case some_interface` matches every record that fits the interface."""
+    """`case some_interface` matches every struct that fits the interface."""
     DEFS2 = DEFS + """
 interface sized
   function area(self) -> real

@@ -57,7 +57,7 @@ OTHERS = {"norm2"}
 BESSEL = {"bessel_j0": "j0", "bessel_j1": "j1", "bessel_y0": "y0", "bessel_y1": "y1", "bessel_jn": "jn", "bessel_yn": "yn"}   # the C library's
 SYSTEM = {"exists", "argument_count", "argument"}      # the file system and the command line
 COLLFUNCS = {"has", "get", "keys", "values"}        # of a map or set
-MOVES = {"reshape", "transpose", "flatten", "shape", "cshift", "lbound", "ubound", "pack", "spread"}      # functions that only move the elements of an array: records too
+MOVES = {"reshape", "transpose", "flatten", "shape", "cshift", "lbound", "ubound", "pack", "spread"}      # functions that only move the elements of an array: structs too
 ARRAY_FUNCTIONS = {"reshape", "transpose", "flatten", "shape", "merge", "any", "all", "count", "maxloc", "minloc", "findloc", "cshift", "lbound", "ubound", "pack", "spread"}
 BUILTINS |= STRFUNCS | FORMATFUNCS | TEXTARR | FILEFUNCS | MORETEXT
 BUILTINS |= {"cmplx"} | ELEMENTAL1 | ELEMENTAL2 | CONSTANTS | ARRAY_FUNCTIONS | set(BITFUNCS) | SPECIALS | FLOATTESTS | OTHERS | COLLFUNCS | set(BESSEL) | SYSTEM
@@ -142,8 +142,8 @@ def f_name(name):
 
 
 def all_functions(c):
-    """Every procedure of the program that can run: the plain ones, the modules' ones, then the functions of the records. A plain
-    or module procedure whose name is never mentioned by anything that can run (the program, a procedure it mentions, a record's
+    """Every procedure of the program that can run: the plain ones, the modules' ones, then the functions of the structs. A plain
+    or module procedure whose name is never mentioned by anything that can run (the program, a procedure it mentions, a struct's
     function) is left out: it never runs, so what it holds cannot matter."""
     plain = [*c.unit.functions.values(), *[f for m in c.unit.modules.values() for f in m.functions.values()]]
     if getattr(c, "_reached", None) is None:
@@ -165,14 +165,14 @@ OPT = "opt__"      # the name an optional value's type goes by in C: r_opt__int,
 
 
 def isrec(t):
-    """Is `t` a record or an interface (both are structs in C and are copied, freed and printed the same way)? (An optional
+    """Is `t` a struct or an interface (both are C structs and are copied, freed and printed the same way)? (An optional
     one is a struct of its own: see `base_name`.)"""
-    return t is not None and t.kind in ("record", "interface") and not t.optional
+    return t is not None and t.kind in ("struct", "interface") and not t.optional
 
 
 def base_name(t):
-    """The name of a type without its `?`: the kind, or the record's name."""
-    return t.name if t.kind in ("record", "interface") else t.kind
+    """The name of a type without its `?`: the kind, or the struct's name."""
+    return t.name if t.kind in ("struct", "interface") else t.kind
 
 
 def skind(t):
@@ -183,7 +183,7 @@ def skind(t):
 
 
 def akind(t):
-    """The name of the array runtime (rt_<name>_arr, rt_alloc_<name> ...) for an array of type `t`: the kind, or ra_<record>."""
+    """The name of the array runtime (rt_<name>_arr, rt_alloc_<name> ...) for an array of type `t`: the kind, or ra_<struct>."""
     return f"ra_{t.name}" if isrec(t) else t.kind
 
 
@@ -201,7 +201,7 @@ def literal_number(e):
 
 
 def cscalar(t):
-    """The C type of a single value of type `t` (a record is a struct)."""
+    """The C type of a single value of type `t` (a struct is a C struct)."""
     if t.optional:
         return f"r_{OPT}{base_name(t)}"
     return f"r_{t.name}" if isrec(t) else CSCALAR[t.kind]
@@ -276,13 +276,13 @@ class Compiler:
         self.coll_calls = set()         # the `call add(...)` and `call remove(...)` statements that mean the built-in ones
         self.checked = False            # everything has been checked: what is left is writing the C
         self.temps = []                 # array temporaries of the statement being written (freed after it)
-        self.records = {}               # the record types the program defines (all of them are handled, or it is refused)
-        self.rec_order = []             # their names, fields before the records that hold them
-        self.methods = {}               # (record name, function name) -> Function: a record's own functions
+        self.structs = {}               # the struct types the program defines (all of them are handled, or it is refused)
+        self.rec_order = []             # their names, fields before the structs that hold them
+        self.methods = {}               # (struct name, function name) -> Function: a struct's own functions
         self.effects = None             # what module_effects() worked out
         self.cnames = {}                # id(Function) -> the C name it is compiled under
         self.ifaces = {}                # the interfaces the program defines: name -> InterfaceDef
-        self.members = {}               # interface name -> the records that fit it (a value of the interface holds one, tagged 1, 2, ...)
+        self.members = {}               # interface name -> the structs that fit it (a value of the interface holds one, tagged 1, 2, ...)
         self.scope = None               # what the procedure being written can see: its own and imported procedures, constants, variables
         self.globals = {}               # id(slot) -> (C name, Type, initial value, name): the module constants and variables in use
         self.started = {id(s.func) for s in linked.starters}    # the functions that give module variables their starting values
@@ -290,7 +290,7 @@ class Compiler:
         self.typevars = set()           # the names a select type or `is` gives to its copy
         self.tvars = {}                 # id(Case or IsType) -> (C name, Type) of that copy (declared at the start of the function)
         self.selects = []               # the select types being written (innermost last): their `break` labels
-        self.type_order = []            # records and interfaces, each after the types it is made of
+        self.type_order = []            # structs and interfaces, each after the types it is made of
         self.has_iface = {}             # name -> can a value of it hold an interface value (which may have no value yet)
         self.optionals = []             # the types of which an optional value is used
         self.last_raw = {}              # the value of each node as computed, before any conversion
@@ -311,11 +311,11 @@ class Compiler:
         self.method_errors = {}         # x.f(...) that Boreas stops at -> (whether the arguments run first, message or [(tags, message)])
         self.chain_errors = {}          # x[...][...] that Boreas stops at -> (what runs first: "key", "entry" or "array", message)
         self.multi = {}                 # each unpacking -> its (assignment, value, result number)
-        self.deep = {}                  # record name -> does it own text (so that copying and freeing it take work)
-        self.size_known = set()                    # arguments of size() that are array fields of a variable: the record says the size
+        self.deep = {}                  # struct name -> does it own text (so that copying and freeing it take work)
+        self.size_known = set()                    # arguments of size() that are array fields of a variable: the struct says the size
         self.shape_only = set()                    # arguments of shape(), lbound() and ubound(): no element is read
         self.iface_literals = set()      # the array literals stored item by item into an array of interface values (for every body)
-        self.filled = {}                 # id(field) -> (record, field, the linker's value of its default), for fill_field
+        self.filled = {}                 # id(field) -> (struct, field, the linker's value of its default), for fill_field
         self.opt_lits = {}               # id of an array literal with optional items -> the kind its store names, or "print"
         self.key_names = {}              # id of a key -> how a message names the map or set it is a key of
         self.lit_has = {}                # id of such a literal, once worked out -> the C flags of its optional items
@@ -328,16 +328,16 @@ class Compiler:
         raise NotCompiled(what, line or getattr(node, "line", None) or None)
 
     def kind_ok(self, t):
-        """Is `t` a type the compiler handles: a single value or array of a number or logical, or one record?"""
+        """Is `t` a type the compiler handles: a single value or array of a number or logical, or one struct?"""
         if t is None or not t.known:
             return False
         if t.kind in COLLECTIONS:                        # a map or set of the kinds the runtime has
             return t.rank == 0 and not t.optional and self.coll_ok(t)
-        if t.optional:                                   # a single number, logical, text or record that may be absent
+        if t.optional:                                   # a single number, logical, text or struct that may be absent
             return t.rank == 0 and (t.kind in KINDS or t.kind in ("string", "complex", "file") or
-                                    (t.kind == "record" and t.name in self.records and not self.has_iface.get(t.name)))
+                                    (t.kind == "struct" and t.name in self.structs and not self.has_iface.get(t.name)))
         if isrec(t):
-            return 0 <= t.rank <= MAX_RANK and (t.name in self.records or t.name in self.ifaces)
+            return 0 <= t.rank <= MAX_RANK and (t.name in self.structs or t.name in self.ifaces)
         if t.kind == "file":
             return t.rank == 0
         if t.kind == "string":
@@ -362,11 +362,11 @@ class Compiler:
 
     @staticmethod
     def shape_of(fd):
-        """The extents of the array field `fd` (written out in the record), or None when it is a single value."""
+        """The extents of the array field `fd` (written out in the struct), or None when it is a single value."""
         return tuple(d.value for d in fd.dims) if fd.dims else None
 
     def count_of(self, fd):
-        """How many values the field `fd` holds: they lie one after another in the record, the first dimension fastest."""
+        """How many values the field `fd` holds: they lie one after another in the struct, the first dimension fastest."""
         return prod(self.shape_of(fd) or (1,))
 
     def dims_ok(self, fd):
@@ -393,11 +393,11 @@ class Compiler:
         if self.fcoll(fd) is not None:
             return self.fcoll(fd)
         base = self.fbase(fd)
-        kind = "record" if base in self.records else "interface" if base in self.ifaces else base
-        return Type(kind, 0, self.fopt(fd), base if kind in ("record", "interface") else "")
+        kind = "struct" if base in self.structs else "interface" if base in self.ifaces else base
+        return Type(kind, 0, self.fopt(fd), base if kind in ("struct", "interface") else "")
 
     def module_items(self, attr):
-        """The records (or interfaces) of the program and of its modules, together: a name may belong to only one."""
+        """The structs (or interfaces) of the program and of its modules, together: a name may belong to only one."""
         out = dict(getattr(self.unit, attr))
         for mod in self.unit.modules.values():
             for name, x in getattr(mod, attr).items():
@@ -415,13 +415,13 @@ class Compiler:
                             if self.global_for(name, slot) is None}
 
     def visible(self, name, node=None):
-        """A record or interface can be named here only if this procedure (or the program) defines or imported it: anything else
+        """A struct or interface can be named here only if this procedure (or the program) defines or imported it: anything else
         is Boreas's run-time error 'unknown type'."""
         base = name[:-1] if name.endswith("?") else name
         base = base[:-2] if base.endswith("[]") else base
-        if (base in self.records or base in self.ifaces) and self.scope is not None and \
-                base not in self.scope.records and base not in self.scope.interfaces:
-            self.refuse(f"the record or interface '{base}', which is not defined or imported here", node)
+        if (base in self.structs or base in self.ifaces) and self.scope is not None and \
+                base not in self.scope.structs and base not in self.scope.interfaces:
+            self.refuse(f"the struct or interface '{base}', which is not defined or imported here", node)
 
     def fn(self, name):
         """The procedure `name` stands for in the procedure being written (its own, or one it imported); a procedure parameter
@@ -469,24 +469,24 @@ class Compiler:
             self.globals[key] = g
             return g
         t = (Type("file", 0, True) if typ == "file?" else self.param_type(typ)) if isinstance(typ, str) and not is_array else None
-        ok = t is not None and t.rank == 0 and (t.kind in CKINDS or t.kind in ("string", "file") or isrec(t) or t.optional and t.kind == "record")
+        ok = t is not None and t.rank == 0 and (t.kind in CKINDS or t.kind in ("string", "file") or isrec(t) or t.optional and t.kind == "struct")
         if ok and t.optional:                               # `int? :: limit`: absent, or there with its value
             ok = self.kind_ok(t) and self.fill("g", typ, value) is not None
         elif ok and t.kind == "file":                         # only one that is not open yet (it is opened by the program)
             from .values import FileHandle
             ok = isinstance(value, FileHandle)
-        elif ok and isrec(t):                               # a record or interface value the compiler writes out (or none yet)
+        elif ok and isrec(t):                               # a struct or interface value the compiler writes out (or none yet)
             ok = self.fill("g", t.name, value) is not None
         elif ok:
             ok = (t.kind == "string" and isinstance(value, str) and all(0 < ord(ch) < 128 for ch in value)) or \
                  (t.kind != "string" and self.c_literal(t.kind, value) is not None)
-        elif isinstance(typ, str) and is_array and (typ in self.records or typ in self.ifaces):
-            from .values import Array                     # a fixed array of records or interface values, written out
+        elif isinstance(typ, str) and is_array and (typ in self.structs or typ in self.ifaces):
+            from .values import Array                     # a fixed array of structs or interface values, written out
             if isinstance(value, Array) and 1 <= value.rank <= (1 if typ in self.ifaces else MAX_RANK) and len(slot) <= 4:
-                t = Type("interface" if typ in self.ifaces else "record", value.rank, False, typ)
+                t = Type("interface" if typ in self.ifaces else "struct", value.rank, False, typ)
                 ok = all(self.fill("g", typ, x) is not None for x in value.data)
             elif value is None and len(slot) > 4 and 1 <= slot[4] <= MAX_RANK:                 # allocatable, not allocated yet
-                t, ok = Type("interface" if typ in self.ifaces else "record", slot[4], False, typ), True
+                t, ok = Type("interface" if typ in self.ifaces else "struct", slot[4], False, typ), True
         elif isinstance(typ, str) and is_array and typ in (*CKINDS, "string"):       # an array of numbers, logicals or texts: fixed, or allocatable
             from .values import Array
             rank = slot[4] if len(slot) > 4 else (value.rank if isinstance(value, Array) else 0)
@@ -532,7 +532,7 @@ class Compiler:
         if v is LATE:
             return f"/* {cname}: see below */"
         if t.optional:
-            return "\n    ".join(self.fill(cname, (t.name if t.kind in ("record", "interface") else t.kind) + "?", v))
+            return "\n    ".join(self.fill(cname, (t.name if t.kind in ("struct", "interface") else t.kind) + "?", v))
         if t.kind in COLLECTIONS:
             lines = [f"rt_map_reset(&{cname}, {KEYKINDS[t.args[0]]}, {VALKINDS[t.args[1]] if t.kind == 'map' else -1});"]
             for k, x in v.data.items():
@@ -580,10 +580,10 @@ class Compiler:
                 out.append(f"static {ct} {g[0]}{' = {0}' if t.optional or t.rank > 0 or t.kind == 'string' or isrec(t) or t.kind in COLLECTIONS else ''};")
         return out
 
-    def check_records(self):
-        """The records of the program: single numbers and logicals and other records only (no functions, arrays or
-        text in them yet). Fills `self.records` and `self.rec_order` (fields before the records that hold them)."""
-        todo = self.module_items("records")
+    def check_structs(self):
+        """The structs of the program: single numbers and logicals and other structs only (no functions, arrays or
+        text in them yet). Fills `self.structs` and `self.rec_order` (fields before the structs that hold them)."""
+        todo = self.module_items("structs")
         self.all_ifaces = self.module_items("interfaces")
         for name, r in todo.items():
             for fname, f in r.functions.items():
@@ -592,27 +592,27 @@ class Compiler:
             for fd in r.fields:
                 if not isinstance(fd.type, str):                            # a map or set field: empty at first
                     if self.fcoll(fd) is None or fd.dims is not None or fd.allocatable or fd.init is not None:
-                        self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
+                        self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type})", line=fd.line)
                     continue
                 base = self.fbase(fd)
                 iface = base in self.all_ifaces
                 if fd.init is not None and (base in todo or iface or fd.dims is not None and base == "string") \
                         and not (iface and self.fopt(fd)) and not fd.allocatable:
                     if fd.dims is not None and not self.dims_ok(fd):
-                        self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type}[])", line=fd.line)
-                    value = self.fold_default(fd, r)              # a record, interface value or text, or an array of them:
-                    if value is None:                             # worked out now, written into the record (fill)
+                        self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type}[])", line=fd.line)
+                    value = self.fold_default(fd, r)              # a struct, interface value or text, or an array of them:
+                    if value is None:                             # worked out now, written into the struct (fill)
                         self.refuse(f"the default of field '{fd.name}'", line=fd.line)
                     self.filled[id(fd)] = (name, fd, value)
                     continue
                 if fd.allocatable or (base not in CKINDS and base != "string" and base not in todo and not iface):
-                    self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
+                    self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type})", line=fd.line)
                 if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None and self.fbase(fd) not in PLAIN_FIELD):
-                    self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type})", line=fd.line)
-                if fd.dims is not None:                        # a fixed-size array of numbers, records or interface values
+                    self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type})", line=fd.line)
+                if fd.dims is not None:                        # a fixed-size array of numbers, structs or interface values
                     if not self.dims_ok(fd) or \
                             (fd.init is not None and (iface or fd.type in todo or fd.type == "string")):
-                        self.refuse(f"field '{fd.name}' of record '{name}' ({fd.type}[])", line=fd.line)
+                        self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type}[])", line=fd.line)
                 if iface and fd.init is not None:
                     self.refuse(f"the default of field '{fd.name}'", line=fd.line)
                 if fd.init is not None:
@@ -620,53 +620,53 @@ class Compiler:
         visiting = set()
 
         def visit(name):
-            if name in self.records:
+            if name in self.structs:
                 return
             if name in visiting:
-                self.refuse(f"record '{name}' inside itself", line=todo[name].line)
+                self.refuse(f"struct '{name}' inside itself", line=todo[name].line)
             visiting.add(name)
             for fd in todo[name].fields:
                 if self.fbase(fd) in todo:
                     visit(self.fbase(fd))
             visiting.discard(name)
-            self.records[name] = todo[name]
+            self.structs[name] = todo[name]
             self.rec_order.append(name)
         for name in todo:
             visit(name)
-        for name in self.rec_order:                                   # holds text, directly or in a record it holds
-            self.deep[name] = any(fd.type == "string" or self.fcoll(fd) is not None or self.deep.get(fd.type) for fd in self.records[name].fields)
+        for name in self.rec_order:                                   # holds text, directly or in a struct it holds
+            self.deep[name] = any(fd.type == "string" or self.fcoll(fd) is not None or self.deep.get(fd.type) for fd in self.structs[name].fields)
 
     def check_interfaces(self):
-        """An interface value holds one of the records that fit the interface (tagged by its place in the list); its functions
+        """An interface value holds one of the structs that fit the interface (tagged by its place in the list); its functions
         are called by looking at the tag."""
         for name, idef in self.all_ifaces.items():
             self.ifaces[name] = idef
             self.deep[name] = True
-            self.members[name] = [r for r in self.rec_order if not conformance(self.records[r], idef)]
+            self.members[name] = [r for r in self.rec_order if not conformance(self.structs[r], idef)]
             for fname, f in idef.functions.items():
                 self.cnames[id(f)] = f"iv_{name}__{fname}"
                 rt = self.param_type(f.ret) if isinstance(f.ret, str) else None
                 if isinstance(f.ret, ResultList):
                     self.multi_types(f)                          # (refuses what it cannot handle)
-                elif f.ret is not None and (rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "record", "interface") or rt.optional))):
+                elif f.ret is not None and (rt is None or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "struct", "interface") or rt.optional))):
                     self.refuse(f"function '{fname}' of interface '{name}' returns {f.ret}", line=idef.line)
-        for name in self.records:                                # a record that says it fits must (Boreas checks it too)
-            for iname, _ in self.records[name].implements:
+        for name in self.structs:                                # a struct that says it fits must (Boreas checks it too)
+            for iname, _ in self.structs[name].implements:
                 if iname not in self.ifaces:
-                    self.refuse(f"record '{name}' fits the unknown interface '{iname}'", line=self.records[name].line)
+                    self.refuse(f"struct '{name}' fits the unknown interface '{iname}'", line=self.structs[name].line)
         self.order_types()
 
     def uses_optional(self):
-        """The types (number kinds, text and records) of which an optional value is used anywhere in the program."""
+        """The types (number kinds, text and structs) of which an optional value is used anywhere in the program."""
         from .tree import walk as _walk
         bases = set()
 
         def note(typ):
             if isinstance(typ, str) and typ.endswith("?"):
                 base = typ[:-1]
-                if base in KINDS or base in ("string", "complex", "file") or base in self.records:
+                if base in KINDS or base in ("string", "complex", "file") or base in self.structs:
                     bases.add(base)
-        for r in self.records.values():
+        for r in self.structs.values():
             for fd in r.fields:
                 note(fd.type)
         for scope in [self.linked.program_scope, *self.linked.scopes.values()]:      # module variables and constants
@@ -696,25 +696,25 @@ class Compiler:
         return sorted(bases)
 
     def order_types(self):
-        """Records and interfaces in the order their C types can be written: a record after the records and interfaces its
-        fields hold, an interface after the records it can hold. A record that holds an interface value it can itself be (a
+        """Structs and interfaces in the order their C types can be written: a struct after the structs and interfaces its
+        fields hold, an interface after the structs it can hold. A struct that holds an interface value it can itself be (a
         `scene` with a `figure` field that fits `figure`) would be a struct inside itself: refused."""
         deps = {}
-        for name, r in self.records.items():
+        for name, r in self.structs.items():
             deps[name] = [self.ftype(fd) for fd in r.fields
-                          if self.fbase(fd) in self.records or self.fbase(fd) in self.ifaces or self.fopt(fd)]
+                          if self.fbase(fd) in self.structs or self.fbase(fd) in self.ifaces or self.fopt(fd)]
         for name in self.ifaces:
             deps[name] = list(self.members[name])
         self.optionals = self.uses_optional()
-        for base in self.optionals:                     # the type of an optional value of each kind of record, number and text
-            deps[OPT + base] = [base] if base in self.records else []
+        for base in self.optionals:                     # the type of an optional value of each kind of struct, number and text
+            deps[OPT + base] = [base] if base in self.structs else []
         done, visiting = [], set()
 
         def visit(n):
             if n in done:
                 return
             if n in visiting:
-                self.refuse(f"'{n}' holds a value that can be itself", line=getattr((self.records.get(n) or self.ifaces.get(n)), "line", None))
+                self.refuse(f"'{n}' holds a value that can be itself", line=getattr((self.structs.get(n) or self.ifaces.get(n)), "line", None))
             visiting.add(n)
             for d in deps[n]:
                 visit(d)
@@ -731,7 +731,7 @@ class Compiler:
                 self.deep[n] = base == "string" or bool(self.deep.get(base))
                 self.has_iface[n] = bool(self.has_iface.get(base))
             else:
-                fields = self.records[n].fields
+                fields = self.structs[n].fields
                 self.deep[n] = any(self.fbase(fd) == "string" or self.fcoll(fd) is not None or self.deep.get(self.ftype(fd)) for fd in fields)
                 self.has_iface[n] = any(self.fbase(fd) in self.ifaces or self.has_iface.get(self.ftype(fd)) for fd in fields)
 
@@ -739,13 +739,13 @@ class Compiler:
         return self.ifaces[iname].functions.get(fname)
 
     def unpacked_callee(self, call):
-        """The function of `(a, b) = x.f(...)`, when `x` is a record or an interface value (not optional) that has `f`; else None."""
+        """The function of `(a, b) = x.f(...)`, when `x` is a struct or an interface value (not optional) that has `f`; else None."""
         if not (self.is_method_call(call) and not call.chain):
             return None
         bt = self.types.get(id(call.base))
         if bt is None or not bt.known or bt.rank != 0 or bt.optional:
             return None
-        if bt.kind == "record":
+        if bt.kind == "struct":
             return self.methods.get((bt.name, call.field))
         if bt.kind == "interface":
             return self.iface_function(bt.name, call.field)
@@ -753,7 +753,7 @@ class Compiler:
 
     def folded_default(self, fd, rdef):
         """The default of field `fd` worked out now by the linker, when it is made only of literals, constants and
-        built-in functions (so it gives the same value every time a record is made): a list of C texts (one value, or one per
+        built-in functions (so it gives the same value every time a struct is made): a list of C texts (one value, or one per
         element of an array field), or None."""
         from .values import PURE_BUILTINS, coerce, Array
         owner = self.linked.owner.get(id(rdef)) if rdef is not None else None
@@ -763,7 +763,7 @@ class Compiler:
             k = type(n)
             if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.linked.late) \
                     or (k is Apply and not n.bracket and not n.chain and n.name in PURE_BUILTINS and n.name not in owner.funcs
-                        and n.name not in owner.records):
+                        and n.name not in owner.structs):
                 continue
             return None
         saved, self.linked.scope = self.linked.scope, owner
@@ -803,7 +803,7 @@ class Compiler:
 
     def fold_default(self, fd, rdef):
         """The linker's value of the default of field `fd`, when it is made only of literals, constants, built-in functions
-        and records (so it is the same every time a record is made), else None."""
+        and structs (so it is the same every time a struct is made), else None."""
         from .values import PURE_BUILTINS
         owner = self.linked.owner.get(id(rdef)) if rdef is not None else None
         if owner is None:
@@ -812,7 +812,7 @@ class Compiler:
             k = type(n)
             if k in (Num, Bool, Str, Unary, Binary, ArrayLit, MatrixLit, NamedArg, Null) or (k is Var and n.name in owner.consts and owner.consts[n.name][3] == "const" and id(owner.consts[n.name]) not in self.linked.late) \
                     or (k is Apply and not n.bracket and not n.chain and n.name not in owner.funcs
-                        and (n.name in PURE_BUILTINS or n.name in owner.records)):
+                        and (n.name in PURE_BUILTINS or n.name in owner.structs)):
                 continue
             return None
         saved, self.linked.scope = self.linked.scope, owner
@@ -824,7 +824,7 @@ class Compiler:
             self.linked.scope = saved
 
     def fill_field(self, rec, fd, value):
-        """The C statements that set field `fd` of the record `rec` (in its d_ function, not set before) to `value`, or None."""
+        """The C statements that set field `fd` of the struct `rec` (in its d_ function, not set before) to `value`, or None."""
         from .values import Array
         path = f"{rec}.m_{fd.name}"
         if fd.dims is None:
@@ -844,7 +844,7 @@ class Compiler:
     def fill(self, path, typ, x):
         """The C statements that set `path` (not set before) of type `typ` (a field's type) to the value `x` the linker found, or None
         when it is not one the compiler writes out."""
-        from .values import Record, NULL
+        from .values import Struct, NULL
         if typ.endswith("?"):
             if x is NULL or x is None:
                 return [f"memset(&{path}, 0, sizeof {path});"]
@@ -860,15 +860,15 @@ class Compiler:
         if typ in self.ifaces:
             if x is None or x is NULL:
                 return [f"memset(&{path}, 0, sizeof {path});"]
-            if not isinstance(x, Record) or x.rdef.name not in self.members[typ]:
+            if not isinstance(x, Struct) or x.rdef.name not in self.members[typ]:
                 return None
             inner = self.fill(f"{path}.u.m_{x.rdef.name}", x.rdef.name, x)
             return None if inner is None else [f"{path}.tag = {self.members[typ].index(x.rdef.name) + 1};"] + inner
-        if typ in self.records:
-            if not isinstance(x, Record) or x.rdef.name != typ:
+        if typ in self.structs:
+            if not isinstance(x, Struct) or x.rdef.name != typ:
                 return None
             out = [f"memset(&{path}, 0, sizeof {path});"]
-            for fd in self.records[typ].fields:
+            for fd in self.structs[typ].fields:
                 slot = x.fields.get(fd.name)
                 if slot is None or not isinstance(fd.type, str) or fd.allocatable:
                     return None
@@ -934,7 +934,7 @@ class Compiler:
         u = self.unit
         if u.program is None:
             self.refuse("a file without a program")
-        self.check_records()
+        self.check_structs()
         self.check_interfaces()
         for name, fd, value in self.filled.values():
             if self.fill_field("r", fd, value) is None:
@@ -954,12 +954,12 @@ class Compiler:
                 self.multi_types(f)                      # (refuses what it cannot handle)
             elif f.ret is not None:
                 rt = self.param_type(f.ret)
-                records = rt is not None and isrec(rt) and rt.rank >= 1 and not rt.optional       # (an array of records or interface values)
+                structs = rt is not None and isrec(rt) and rt.rank >= 1 and not rt.optional       # (an array of structs or interface values)
                 if id(f) in self.started:                # (a module variable can be of a few more types than a function gives back)
                     if self.result_type(f) is None:
                         self.refuse(f"the module variable '{f.name}' ({f.ret})", f.body[0])
                     continue
-                if rt is None or (rt.rank != 0 and not records and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
+                if rt is None or (rt.rank != 0 and not structs and (rt.kind not in (*CKINDS, "string") or rt.optional or not isinstance(f.ret, str))):
                     self.refuse(f"function '{f.name}' returns {f.ret if isinstance(f.ret, str) else str(f.ret) if isinstance(f.ret, (MapType, SetType)) else 'several values'}")
             for typ, name, intent in f.params:
                 pt = self.param_type(typ)
@@ -967,12 +967,12 @@ class Compiler:
                     self.refuse(f"parameter '{name}' of '{f.name}' ({typ if isinstance(typ, str) else 'a procedure'})")
                 if intent in ("out", "inout") and f.ret is not None:
                     self.refuse(f"{intent} parameter '{name}' of the function '{f.name}'")
-                if intent == "out" and pt.kind == "record" and pt.rank == 0:
-                    if not self.out_record_ok(pt.name):
-                        self.refuse(f"out parameter '{name}' of '{f.name}' (a record with a field that is a record, or an array without a default)")
+                if intent == "out" and pt.kind == "struct" and pt.rank == 0:
+                    if not self.out_struct_ok(pt.name):
+                        self.refuse(f"out parameter '{name}' of '{f.name}' (a struct with a field that is a struct, or an array without a default)")
                     if any(f is m for m in self.methods.values()):
-                        self.refuse(f"out parameter '{name}' of a record's function '{f.name}'")
-                    self.check_out_record_uses(f, name, pt.name)
+                        self.refuse(f"out parameter '{name}' of a struct's function '{f.name}'")
+                    self.check_out_struct_uses(f, name, pt.name)
                 if pt.kind == "file" and intent != "in":
                     self.refuse(f"{intent} parameter '{name}' of '{f.name}' ({'a file' if pt.kind == 'file' else 'an array of texts'})")
         for f in [*all_functions(self), None]:
@@ -987,7 +987,7 @@ class Compiler:
 
     def proc_type(self, ptype):
         """The Type of a procedure parameter: the number of its signature; None when a type in it is not handled (a procedure
-        taking a procedure, a result that is not a number, array, map, set or record, or several results that a function could not give)."""
+        taking a procedure, a result that is not a number, array, map, set or struct, or several results that a function could not give)."""
         pf = ProcFn("", ptype)
         for typ, _, intent in pf.params:
             t = self.param_type(typ)
@@ -1000,7 +1000,7 @@ class Compiler:
                     return None
             else:
                 rt = self.param_type(pf.ret)
-                if rt is None or rt.kind == "proc" or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "record") or rt.optional)):
+                if rt is None or rt.kind == "proc" or (rt.rank != 0 and (rt.kind not in (*CKINDS, "string", "struct") or rt.optional)):
                     return None
         if ptype not in self.procs:
             self.procs[ptype] = len(self.procs)
@@ -1008,11 +1008,11 @@ class Compiler:
 
     @staticmethod
     def result_member_ok(t):
-        """One of several results: a number, logical, text, record or optional one of these, an interface value, a map or set, or
-        an array of numbers, logicals, texts, records or interface values (as a single result may be)."""
+        """One of several results: a number, logical, text, struct or optional one of these, an interface value, a map or set, or
+        an array of numbers, logicals, texts, structs or interface values (as a single result may be)."""
         if t.rank != 0:
-            return t.kind in (*CKINDS, "string", "record", "interface") and not t.optional
-        return t.kind in (*CKINDS, "string", "record", "interface", *COLLECTIONS)
+            return t.kind in (*CKINDS, "string", "struct", "interface") and not t.optional
+        return t.kind in (*CKINDS, "string", "struct", "interface", *COLLECTIONS)
 
     def res_name(self, f):
         """The C struct several results come back in: named by their types, so any two functions that agree on them share one."""
@@ -1041,7 +1041,7 @@ class Compiler:
 
     def multi_types(self, f):
         """The Types of the results of `f` (`-> (int :: q, real :: r)`): single numbers and logicals, in a function that is not a
-        record's or interface's."""
+        struct's or interface's."""
         out = []
         for t in f.ret.types:
             pt = self.param_type(t)
@@ -1060,17 +1060,17 @@ class Compiler:
             return t if self.coll_ok(t) else None
         if not isinstance(typ, str):
             return None
-        if typ in self.records:
-            return Type("record", 0, False, typ)
+        if typ in self.structs:
+            return Type("struct", 0, False, typ)
         if typ in self.ifaces:
             return Type("interface", 0, False, typ)
         for rank in range(1, MAX_RANK + 1):
             tail = "[" + "," * (rank - 1) + "]"
             base = typ[:-len(tail)] if typ.endswith(tail) else None
-            if base in self.records or base in self.ifaces:
-                return Type("record" if base in self.records else "interface", rank, False, base)
-        if typ.endswith("?") and typ[:-1] in self.records:                  # an optional record
-            return Type("record", 0, True, typ[:-1])
+            if base in self.structs or base in self.ifaces:
+                return Type("struct" if base in self.structs else "interface", rank, False, base)
+        if typ.endswith("?") and typ[:-1] in self.structs:                  # an optional struct
+            return Type("struct", 0, True, typ[:-1])
         t = parse(typ, None)
         if t.known and t.kind == "string" and t.rank == 0:
             return t
@@ -1138,21 +1138,21 @@ class Compiler:
         return NOT_LITERAL
 
     def check_type_subject(self, subject, node):
-        """What a select type or `is` looks at: an interface or record value (a variable, an element, a function's result,
-        ...; a computed one is freed once its case has made the copy). A record's case is known here; a value that is
+        """What a select type or `is` looks at: an interface or struct value (a variable, an element, a function's result,
+        ...; a computed one is freed once its case has made the copy). A struct's case is known here; a value that is
         neither (a number, a text, an array) is Boreas's error when the program gets there."""
         t = self.types.get(id(subject))
-        if t is not None and self.not_a_record(t):
+        if t is not None and self.not_a_struct(t):
             if isinstance(node, IsType) and node.var:
-                self.refuse("an `is ... as` on a value that is not a record", node)
+                self.refuse("an `is ... as` on a value that is not a struct", node)
             if isinstance(subject, Var) and subject.name in self.out_param_names(self.cur_fn):  # (unassigned, it is another message)
-                self.refuse("a select type or `is` on an out parameter that is not a record", node)
+                self.refuse("a select type or `is` on an out parameter that is not a struct", node)
             return
-        if t is None or t.kind not in ("interface", "record") or t.rank != 0 or t.optional:
-            self.refuse("a select type or `is` on anything but an interface or record value", node)
+        if t is None or t.kind not in ("interface", "struct") or t.rank != 0 or t.optional:
+            self.refuse("a select type or `is` on anything but an interface or struct value", node)
 
     @staticmethod
-    def not_a_record(t):
+    def not_a_struct(t):
         """The name Boreas gives a value of the type `t` that select type and `is` cannot look at, or None."""
         if t.optional:
             return None
@@ -1161,7 +1161,7 @@ class Compiler:
         return t.kind if t.kind in (*KINDS, "string", "complex") else None
 
     def check_type_name(self, name, node):
-        if name not in self.records and name not in self.ifaces:
+        if name not in self.structs and name not in self.ifaces:
             self.refuse(f"a select type or `is` naming '{name}'", node)
         self.visible(name, node)
 
@@ -1280,7 +1280,7 @@ class Compiler:
                 if t.optional and s.init is not None:
                     self.check_store(s.init, t, s)
                 elif isrec(t) and s.init is not None:
-                    self.same_record(s.init, s.type, s, t.rank)
+                    self.same_struct(s.init, s.type, s, t.rank)
                 elif s.init is not None and self.is_optional_value(s.init):
                     it = self.types[id(s.init)]
                     if t.rank > 0 and it.optional and it.rank == 0 and it.kind in self.FITS.get(t.kind, ()):   # it must hold a value
@@ -1343,23 +1343,23 @@ class Compiler:
             self.refuse(f"{what} of anything but a file", node)
 
     def default_mask(self, rn):
-        """The fields of record `rn` that have a default, as the bits of a whole number (field i is bit i)."""
-        return sum(1 << i for i, fd in enumerate(self.records[rn].fields) if fd.init is not None)
+        """The fields of struct `rn` that have a default, as the bits of a whole number (field i is bit i)."""
+        return sum(1 << i for i, fd in enumerate(self.structs[rn].fields) if fd.init is not None)
 
-    def check_out_record_uses(self, f, pname, rn):
-        """An `out` record starts with only the fields that have defaults given: the procedure may assign a field (`@p.x = v`), read
-        one (checked when it runs) or assign the whole record (`@p = ...`), and do nothing else with it. A field that is a
-        record with no default is tracked through its own fields (`@p.home.city = c`, `p.home.city`): it may be assigned
+    def check_out_struct_uses(self, f, pname, rn):
+        """An `out` struct starts with only the fields that have defaults given: the procedure may assign a field (`@p.x = v`), read
+        one (checked when it runs) or assign the whole struct (`@p = ...`), and do nothing else with it. A field that is a
+        struct with no default is tracked through its own fields (`@p.home.city = c`, `p.home.city`): it may be assigned
         whole, but not read whole; going through any other field (`p.spot.x`, `s.shape.area()`) is refused, since
         Boreas's message for a field with no value yet differs there."""
         leaves = self.out_leaves(rn)
         nodes = {p[:k] for p, _, _ in leaves for k in range(1, len(p))}      # the fields tracked through their own
-        whole = {p for p, _, _ in leaves if len(p) == 1 and self.out_whole_leaf(rn, p[0])}   # records always holding a value
+        whole = {p for p, _, _ in leaves if len(p) == 1 and self.out_whole_leaf(rn, p[0])}   # structs always holding a value
 
         def bits(path):
             return sum(1 << i for i, (p, _, _) in enumerate(leaves) if p[:len(path)] == path or path[:len(p)] == p)
         # The leaves surely assigned before each statement of the body runs: those with a default, then each assignment
-        # in an earlier statement of the body itself (not one inside an `if` or a loop) of a field, or of the whole record.
+        # in an earlier statement of the body itself (not one inside an `if` or a loop) of a field, or of the whole struct.
         done, before = self.out_start_mask(rn), {}
         for s in f.body:
             for n in walk(s):
@@ -1388,49 +1388,49 @@ class Compiler:
                 pass                                                      # `p.fin.y`: fin has a default, so a whole value
             elif isinstance(through, FieldAccess) and self.root_name(through) == pname:
                 # `p.spot.x`, `s.shape.area()`, `call @s.shape.grow(2)`: the field may have no value yet
-                self.refuse(f"a field or function of a field of the out record '{pname}' of '{f.name}'", n)
+                self.refuse(f"a field or function of a field of the out struct '{pname}' of '{f.name}'", n)
             op = self.out_path(n, {pname}) if isinstance(n, FieldAccess) else None
             if op is not None and op[1] in nodes and id(n) not in targets and not any(
                     isinstance(m, FieldAccess) and m.base is n for m in walk(f.body)) and (
                     bits(op[1]) & ~before.get(id(n), 0)):
                 # `p.home` read whole is allowed only once each of its leaves is surely assigned: Boreas lets a
-                # copy carry the fields with no value yet along, which the compiled record cannot
-                self.refuse(f"the field '{pname}.{'.'.join(op[1])}' of the out record '{pname}' of '{f.name}' used as a whole", n)
+                # copy carry the fields with no value yet along, which the compiled struct cannot
+                self.refuse(f"the field '{pname}.{'.'.join(op[1])}' of the out struct '{pname}' of '{f.name}' used as a whole", n)
             if isinstance(n, (Var, Apply, Call)) and getattr(n, "name", None) == pname and id(n) not in allowed:
-                self.refuse(f"the out record '{pname}' of '{f.name}' used as a whole (only its fields, or `@{pname} = ...`)", n)
+                self.refuse(f"the out struct '{pname}' of '{f.name}' used as a whole (only its fields, or `@{pname} = ...`)", n)
             if isinstance(n, Decl) and n.name == pname:
                 self.refuse(f"a declaration of '{pname}', a parameter", n)
 
     def out_whole_leaf(self, rn, name):
-        """Whether the field `name` of the out record `rn` is a leaf that is a record always holding a whole value: a
-        record (not an optional one) with a default."""
-        fd = next(fd for fd in self.records[rn].fields if fd.name == name)
+        """Whether the field `name` of the out struct `rn` is a leaf that is a struct always holding a whole value: a
+        struct (not an optional one) with a default."""
+        fd = next(fd for fd in self.structs[rn].fields if fd.name == name)
         return (fd.dims is None and not fd.allocatable and fd.init is not None and not self.fopt(fd)
-                and self.fbase(fd) in self.records and self.fcoll(fd) is None)
+                and self.fbase(fd) in self.structs and self.fcoll(fd) is None)
 
-    def plain_record_ok(self, name):
-        """A record of only single numbers, logicals and texts."""
-        r = self.records.get(name)
+    def plain_struct_ok(self, name):
+        """A struct of only single numbers, logicals and texts."""
+        r = self.structs.get(name)
         return r is not None and 0 < len(r.fields) <= 64 and all(
             fd.dims is None and not fd.allocatable and fd.type in PLAIN_FIELD for fd in r.fields)
 
-    def out_record_ok(self, name):
-        """A record that can be passed as `out`. Each of its leaves (see `out_leaves`) has a flag for being assigned, so each
-        must start either with no value (a single number, logical or text, or an optional one, or an optional record), or as
-        Boreas's blank record has it from the start: a default given, an empty map or set, or an interface left empty.
-        A field that is a record with no default is not a leaf: its own fields are, as Boreas tracks them."""
+    def out_struct_ok(self, name):
+        """A struct that can be passed as `out`. Each of its leaves (see `out_leaves`) has a flag for being assigned, so each
+        must start either with no value (a single number, logical or text, or an optional one, or an optional struct), or as
+        Boreas's blank struct has it from the start: a default given, an empty map or set, or an interface left empty.
+        A field that is a struct with no default is not a leaf: its own fields are, as Boreas tracks them."""
         leaves = self.out_leaves(name)
         return leaves is not None and 0 < len(leaves) <= 64
 
     def out_expands(self, fd):
-        """Whether the field `fd` of an out record is tracked through its own fields: a plain record with no default."""
+        """Whether the field `fd` of an out struct is tracked through its own fields: a plain struct with no default."""
         return (fd.dims is None and not fd.allocatable and fd.init is None and not self.fopt(fd)
-                and self.fbase(fd) in self.records and self.fcoll(fd) is None)
+                and self.fbase(fd) in self.structs and self.fcoll(fd) is None)
 
     def out_leaves(self, name, seen=()):
-        """The leaves of the out record `name`, depth first in field order (the order Boreas checks them in): a list
+        """The leaves of the out struct `name`, depth first in field order (the order Boreas checks them in): a list
         of (path of field names, starts assigned, may be missing); None when some field cannot be tracked."""
-        r = self.records.get(name)
+        r = self.structs.get(name)
         if r is None or name in seen or not r.fields:
             return None
         out = []
@@ -1452,39 +1452,39 @@ class Compiler:
                 if fd.init is None and self.count_of(fd) == 0:       # nothing in it to assign
                     out.append(((fd.name,), True, False))
                     continue
-            elif not (self.fbase(fd) in PLAIN_FIELD or self.fopt(fd) and self.fbase(fd) in self.records or fd.init is not None):
+            elif not (self.fbase(fd) in PLAIN_FIELD or self.fopt(fd) and self.fbase(fd) in self.structs or fd.init is not None):
                 return None
             out.append(((fd.name,), fd.init is not None, fd.init is None))
         return out
 
     def out_arrays(self, rn):
-        """The array fields of the out record `rn` that start with no values: {path: (leaf, where its words start, elements)}, and how
+        """The array fields of the out struct `rn` that start with no values: {path: (leaf, where its words start, elements)}, and how
         many words the flags of `rn` take (see rt_out_set: the leaves' bits, then for each such array a count and a bit per element)."""
         out, at = {}, 1
         for i, (path, start, _) in enumerate(self.out_leaves(rn)):
-            fields, fd = self.records[rn].fields, None
+            fields, fd = self.structs[rn].fields, None
             for name in path:
                 fd = next(x for x in fields if x.name == name)
-                fields = self.records[self.fbase(fd)].fields if self.fbase(fd) in self.records else ()
+                fields = self.structs[self.fbase(fd)].fields if self.fbase(fd) in self.structs else ()
             if fd.dims is not None and not start:
                 out[path] = (i, at, self.count_of(fd))
                 at += 1 + (self.count_of(fd) + 63) // 64
         return out, at
 
     def out_array(self, e):
-        """(out record parameter, leaf, first word, elements) when `e` is an array field of an out record that starts with no values
+        """(out struct parameter, leaf, first word, elements) when `e` is an array field of an out struct that starts with no values
         (whole, or part of it), else None."""
         op = self.out_path(e)
         found = self.out_arrays(self.out_recs[op[0]])[0].get(op[1]) if op is not None else None
         return None if found is None else (op[0], *found)
 
     def out_start_mask(self, rn):
-        """The leaves of an `out` record `rn` that count as assigned when the call starts: those with a default, the maps
+        """The leaves of an `out` struct `rn` that count as assigned when the call starts: those with a default, the maps
         and sets (they start empty) and the interfaces (they may be left empty)."""
         return sum(1 << i for i, (_, st, _) in enumerate(self.out_leaves(rn)) if st)
 
     def out_path(self, e, recs=None):
-        """(out record parameter, path of field names) for a plain chain of fields `q.a.b` of an out record (the last may
+        """(out struct parameter, path of field names) for a plain chain of fields `q.a.b` of an out struct (the last may
         be subscripted); else None."""
         names, first = [], True
         while isinstance(e, FieldAccess):
@@ -1497,7 +1497,7 @@ class Compiler:
         return None
 
     def out_read_check(self, e):
-        """Before reading the field `e`: when it is a field of an out record, stop if a leaf it covers has no value yet."""
+        """Before reading the field `e`: when it is a field of an out struct, stop if a leaf it covers has no value yet."""
         op = self.out_path(e)
         arr = self.out_array(e) if op is not None and e.args is not None else None
         if arr is not None:                              # one element (its place has just been worked out)
@@ -1508,7 +1508,7 @@ class Compiler:
                       f'"field \'{self.dotted(e)}\' is used before it is assigned");')
 
     def out_mark(self, target):
-        """After assigning the field `target`: when it is a field of an out record, the leaves it covers have values."""
+        """After assigning the field `target`: when it is a field of an out struct, the leaves it covers have values."""
         op = self.out_path(target)
         arr = self.out_array(target) if op is not None and target.args is not None else None
         if arr is not None:
@@ -1517,7 +1517,7 @@ class Compiler:
             self.emit(f"*set_{op[0]} |= UINT64_C({self.out_bits(*op)});")
 
     def out_bits(self, pname, path):
-        """The bits of the leaves of the out record `pname` under the field path `path` (or the one leaf it goes through)."""
+        """The bits of the leaves of the out struct `pname` under the field path `path` (or the one leaf it goes through)."""
         leaves = self.out_leaves(self.out_recs[pname])
         return sum(1 << i for i, (p, _, _) in enumerate(leaves) if p[:len(path)] == path or path[:len(p)] == p)
 
@@ -1534,10 +1534,10 @@ class Compiler:
             self.refuse("an unpacking of anything but a call of a function", s)
         if callee is None:
             callee, nodes = self.fn(call.name), call.args
-        else:                                            # a record's (or an interface value's) function: the record goes first
+        else:                                            # a struct's (or an interface value's) function: the struct goes first
             nodes = [call.base] + list(call.args)
             if len(nodes) != len(callee.params):
-                self.refuse("an unpacked call of a record's function with the wrong number of arguments", s)
+                self.refuse("an unpacked call of a struct's function with the wrong number of arguments", s)
         if not isinstance(callee.ret, ResultList):
             self.refuse("an unpacking of a function that does not give several results", s)
         types = self.multi_types(callee)
@@ -1625,7 +1625,7 @@ class Compiler:
             ft = self.types[id(root)]
             if ft.rank != 0 and self.field_section(root):                   # x.v[2:3] = ...: numbers or logicals, one or several
                 if isrec(ft):
-                    self.same_record(s.value, ft.name, s, rank=ft.rank)
+                    self.same_struct(s.value, ft.name, s, rank=ft.rank)
                 elif not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
                     self.refuse("a value of another kind stored in a section of an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
@@ -1635,7 +1635,7 @@ class Compiler:
                 if not self.whole_field_ok(root):
                     self.refuse("an assignment to a whole array field", s)
                 if isrec(ft):                                               # q.pts = [point(1.0), point(2.0)], or one, or a copy
-                    self.same_record(s.value, ft.name, s, rank=ft.rank)
+                    self.same_struct(s.value, ft.name, s, rank=ft.rank)
                 elif not self.fits_array_field(ft.kind, self.types.get(id(s.value)), (0, ft.rank)):
                     self.refuse("a value of another kind stored in an array field", s)
                 if self.dotted(root) is None or (isinstance(root.base, Var) and root.base.name in fixed):
@@ -1647,7 +1647,7 @@ class Compiler:
             if ft.optional or self.is_optional_value(s.value):
                 self.check_store(s.value, ft, s)
             elif isrec(ft):
-                self.same_record(s.value, ft.name, s)
+                self.same_struct(s.value, ft.name, s)
             else:
                 self.fits(s.value, ft.kind, f"the field '{root.field}'", s)
             if name in fixed:
@@ -1699,7 +1699,7 @@ class Compiler:
         vt = self.types.get(id(s.value))
         gt = tt if tt is not None else self.types.get(id(root))            # (a module's variable: what the checker says)
         held = gt is not None and not gt.optional and (tt is None or tt.rank > 0 or isinstance(root, Apply)) and vt is not None \
-            and vt.optional and vt.rank == 0 and (vt.kind in self.FITS.get(gt.kind, ()) or gt.kind == vt.kind == "record" and gt.name == vt.name)
+            and vt.optional and vt.rank == 0 and (vt.kind in self.FITS.get(gt.kind, ()) or gt.kind == vt.kind == "struct" and gt.name == vt.name)
         if held:                                              # a[i] = k, a = k with `k` optional: it must hold a value
             self.may_be_null(s.value, f"cannot assign null to {gt.kind} (declare it '{gt.kind}?' to allow null)")
         elif tt is not None and (tt.optional or self.is_optional_value(s.value)):
@@ -1714,11 +1714,11 @@ class Compiler:
                 self.check_store(s.value, tt, s)
         elif isrec(tt):
             if isinstance(root, Apply):
-                if tt.rank == 0 or not self.record_element(root) and not self.record_section(root):
-                    self.refuse("a subscript on a record", s)
-                self.same_record(s.value, tt.name, s, rank=self.types[id(root)].rank)
+                if tt.rank == 0 or not self.struct_element(root) and not self.struct_section(root):
+                    self.refuse("a subscript on a struct", s)
+                self.same_struct(s.value, tt.name, s, rank=self.types[id(root)].rank)
             else:
-                self.same_record(s.value, tt.name, s, tt.rank)
+                self.same_struct(s.value, tt.name, s, tt.rank)
         if tt is not None and tt.kind == "file":
             vt = self.types.get(id(s.value))
             if isinstance(root, Apply) or vt is None or vt.kind not in ("file", "null") or vt.rank != 0 or (vt.kind == "null" and not tt.optional):
@@ -1775,7 +1775,7 @@ class Compiler:
             return self.module_colls[name]
         slot = self.scope.consts.get(name) if self.scope is not None else None
         g = self.global_for(name, slot) if slot is not None else None
-        if g is not None and (isrec(g[1]) or g[1].kind == "string" and g[1].rank >= 1):     # a module record, interface value or array of them
+        if g is not None and (isrec(g[1]) or g[1].kind == "string" and g[1].rank >= 1):     # a module struct, interface value or array of them
             return g[1]
         return None
 
@@ -1817,36 +1817,36 @@ class Compiler:
             return
         if vt.optional:
             numbers = vt.kind in KINDS and target.kind in CKINDS and vt.kind in self.FITS.get(target.kind, ())   # converted as stored
-            if not numbers and (base_name(vt) != base_name(target) or (target.kind not in ("record", "interface") and vt.kind != target.kind)):
+            if not numbers and (base_name(vt) != base_name(target) or (target.kind not in ("struct", "interface") and vt.kind != target.kind)):
                 self.refuse("an optional value of another type", node)
             return
-        if target.kind == "record":
-            self.same_record(value, target.name, node)
+        if target.kind == "struct":
+            self.same_struct(value, target.name, node)
         else:
             self.fits(value, target.kind, "an optional place", node)
 
-    def same_record(self, value, name, node, rank=0):
-        """`value` must be a record of the type `name` (anything else is Boreas's runtime error: refused). Stored in an
-        array of records (of that rank) it may also be a single one, which fills the array."""
+    def same_struct(self, value, name, node, rank=0):
+        """`value` must be a struct of the type `name` (anything else is Boreas's runtime error: refused). Stored in an
+        array of structs (of that rank) it may also be a single one, which fills the array."""
         t = self.types.get(id(value))
         if name in self.ifaces and rank and (rank == 2 and isinstance(value, MatrixLit) or rank == 1 and isinstance(value, ArrayLit)
                                              and value.items):      # ss = [circle(1.0), square(2.0)]: each one fits
             for x in opened(lit_items(value)):
                 xt = self.types.get(id(x))
-                self.same_record(x, name, node, rank=1 if isinstance(x, ArrayLit) or xt is not None and xt.rank == 1 else 0)
+                self.same_struct(x, name, node, rank=1 if isinstance(x, ArrayLit) or xt is not None and xt.rank == 1 else 0)
             self.check_generators(value.items if isinstance(value, ArrayLit) else (), value)
             self.iface_literals.add(id(value))
             return
         if name in self.ifaces and rank and t is not None and t.known and 1 <= t.rank <= MAX_RANK and not t.optional \
-                and (t.kind == "interface" and t.name == name or t.kind == "record" and t.name in self.members[name]):                                       # ss = tt: same shape, every element copied
+                and (t.kind == "interface" and t.name == name or t.kind == "struct" and t.name in self.members[name]):                                       # ss = tt: same shape, every element copied
             return
         if name in self.ifaces:
-            ok = t is not None and t.rank == 0 and ((t.kind == "record" and t.name in self.members[name]) or
+            ok = t is not None and t.rank == 0 and ((t.kind == "struct" and t.name in self.members[name]) or
                                                    (t.kind == "interface" and t.name == name))
             if not ok:
-                self.refuse(f"a value that is not a {name} (or a record that fits it)", node)
+                self.refuse(f"a value that is not a {name} (or a struct that fits it)", node)
             return
-        if t is None or t.kind != "record" or t.name != name or t.rank and not (rank and 1 <= t.rank <= MAX_RANK):
+        if t is None or t.kind != "struct" or t.name != name or t.rank and not (rank and 1 <= t.rank <= MAX_RANK):
             self.refuse(f"a value that is not a {name}", node)
 
     FITS = {"complex": (*NUMERIC, "complex"), **{k: WHOLE for k in WHOLE}, "real": NUMERIC,
@@ -1857,16 +1857,16 @@ class Compiler:
         self.opt_ok.add(id(value))
         if typ.endswith("?") or self.is_optional_value(value):
             self.check_store(value, self.param_type(typ), node)
-        elif typ in self.records or typ in self.ifaces:
-            self.same_record(value, typ, node)
-        elif self.param_type(typ).kind == "interface":            # an array of interface values: of records that fit
+        elif typ in self.structs or typ in self.ifaces:
+            self.same_struct(value, typ, node)
+        elif self.param_type(typ).kind == "interface":            # an array of interface values: of structs that fit
             rt, vt = self.param_type(typ), self.types.get(id(value))
-            self.same_record(value, rt.name, node, rank=rt.rank)
+            self.same_struct(value, rt.name, node, rank=rt.rank)
             if id(value) not in self.iface_literals and vt.rank != rt.rank:
                 self.refuse(f"a result that is not a {typ}", node)
-        elif self.param_type(typ).kind == "record":               # an array of records: one of the same record
+        elif self.param_type(typ).kind == "struct":               # an array of structs: one of the same struct
             vt = self.types.get(id(value))
-            if vt is None or vt.kind != "record" or vt.name != self.param_type(typ).name or vt.rank != self.param_type(typ).rank:
+            if vt is None or vt.kind != "struct" or vt.name != self.param_type(typ).name or vt.rank != self.param_type(typ).rank:
                 self.refuse(f"a result that is not a {typ}", node)
         elif self.param_type(typ).rank != 0:                      # an array: the rank the header says, elements that fit its kind
             rt, vt = self.param_type(typ), self.types.get(id(value))
@@ -1886,7 +1886,7 @@ class Compiler:
         return isinstance(e, FieldAccess) and e.args is not None and not e.bracket
 
     def field_source(self, e, node):
-        """What a chain of fields `a.b.c` read starts at: a variable (its name), or a call that gives a record."""
+        """What a chain of fields `a.b.c` read starts at: a variable (its name), or a call that gives a struct."""
         while isinstance(e, FieldAccess) and not self.is_method_call(e):
             if e.chain or (e.args is not None and not self.field_element(e) and not self.field_section(e)):
                 self.refuse("a field with subscripts", node)
@@ -1895,19 +1895,19 @@ class Compiler:
             return e.name
         if self.is_method_call(e) or (isinstance(e, Apply) and not e.bracket):
             return None
-        if self.record_element(e):
+        if self.struct_element(e):
             return None
         self.refuse("a field of an element", node)
 
-    def record_element(self, e):
-        """Is `e` one element `a[i]` of an array of records (a variable `a`, no subscript a range)?"""
+    def struct_element(self, e):
+        """Is `e` one element `a[i]` of an array of structs (a variable `a`, no subscript a range)?"""
         if not (isinstance(e, Apply) and e.bracket and not e.chain and e.args and not any(isinstance(a, (Slice, NamedArg)) for a in e.args)):
             return False
         t = self.types.get(id(e))
         return isrec(t) and t.rank == 0
 
-    def record_section(self, e):
-        """Is `e` a section `a[2:3]`, `a[1, :]` of an array of records or interface values?"""
+    def struct_section(self, e):
+        """Is `e` a section `a[2:3]`, `a[1, :]` of an array of structs or interface values?"""
         t, at = self.types.get(id(e)), self.vtypes.get(e.name) if isinstance(e, Apply) else None
         if at is None and isinstance(e, Apply) and e.name not in self.vtypes and self.scope is not None and e.name in self.scope.consts:
             g = self.global_for(e.name, self.scope.consts[e.name])                # (a module's array)
@@ -1917,8 +1917,8 @@ class Compiler:
                 and t.rank == sum(isinstance(a, Slice) for a in e.args) >= 1)
 
     def whole_field_ok(self, e):
-        """Is `e` a whole array field `a.f` (no subscript) of a record that is a variable or an element of an array, an array of
-        numbers or logicals with its size written in the record?"""
+        """Is `e` a whole array field `a.f` (no subscript) of a struct that is a variable or an element of an array, an array of
+        numbers or logicals with its size written in the struct?"""
         t = self.types.get(id(e))
         return (isinstance(e, FieldAccess) and e.args is None and not e.chain and not e.call and t is not None and t.rank >= 1
                 and not t.optional and (t.kind in (*CKINDS, "string") or isrec(t)) and self.field_array(e))
@@ -1941,34 +1941,34 @@ class Compiler:
         return vt.kind in KINDS and (vt.kind == "logical") == (kind == "logical")
 
     def field_section(self, e):
-        """Is `e` a section `a.f[lo:hi:step]` or `a.f[i, :]` of an array field of numbers, logicals or texts of a record?"""
+        """Is `e` a section `a.f[lo:hi:step]` or `a.f[i, :]` of an array field of numbers, logicals or texts of a struct?"""
         t = self.types.get(id(e))
         return (isinstance(e, FieldAccess) and e.args is not None and e.bracket and not e.chain and not e.call
                 and any(isinstance(a, Slice) for a in e.args) and not any(isinstance(a, NamedArg) for a in e.args)
                 and self.field_array(e) and len(e.args) == len(self.field_shape(e))
                 and t is not None and t.rank == sum(isinstance(a, Slice) for a in e.args) and not t.optional
-                and t.kind in (*CKINDS, "string", "record", "interface"))
+                and t.kind in (*CKINDS, "string", "struct", "interface"))
 
     def field_array(self, e):
-        """Is the field `e` names an array field of a record (its size is written in the record)?"""
+        """Is the field `e` names an array field of a struct (its size is written in the struct)?"""
         bt = self.types.get(id(e.base))
-        return bt is not None and bt.kind == "record" and bt.rank == 0 and self.field_shape(e) is not None
+        return bt is not None and bt.kind == "struct" and bt.rank == 0 and self.field_shape(e) is not None
 
     def field_root(self, e, node):
         """The variable a chain of fields `a.b.c` starts at (anything but a plain variable is refused)."""
         while isinstance(e, FieldAccess):
             if e.call or e.chain or (e.args is not None and not self.field_element(e) and not self.field_section(e)):
-                self.refuse("a field with subscripts or a record's function", node)
+                self.refuse("a field with subscripts or a struct's function", node)
             e = e.base
-        if self.record_element(e):
+        if self.struct_element(e):
             return e.name
         if not isinstance(e, Var):
             self.refuse("a field of a computed value or of an element", node)
         return e.name
 
     def method_error(self, e, bt, f):
-        """For `x.f(...)` on a record or interface variable that Boreas stops at when it gets there: (whether the
-        arguments are worked out first, the message, or for an interface [(tags, message)] by the record it holds); else None."""
+        """For `x.f(...)` on a struct or interface variable that Boreas stops at when it gets there: (whether the
+        arguments are worked out first, the message, or for an interface [(tags, message)] by the struct it holds); else None."""
         t = self.types.get(id(e))
         if not isinstance(e.base, Var) or e.chain or bt is None or bt.optional or bt.rank != 0 \
                 or (t is not None and t.known and (t.rank != 0 or t.optional or t.kind not in (*KINDS, "string"))):
@@ -1985,7 +1985,7 @@ class Compiler:
             hasnt = [i + 1 for i, r in enumerate(members) if (r, field) not in self.methods]
             return False, [(has, listed), (hasnt, missing)]
         if f is None:
-            fd = next((x for x in self.records[bt.name].fields if x.name == field), None)
+            fd = next((x for x in self.structs[bt.name].fields if x.name == field), None)
             if fd is None:
                 return False, f"{bt.name} '{name}' has no field or function '{field}'"
             if self.fcoll(fd) is not None:
@@ -2047,7 +2047,7 @@ class Compiler:
         if f.ret is None or not isinstance(f.ret, str) or not self.arity_ok(f, len(args)):
             return False
         rt = self.param_type(f.ret)
-        if rt is None or rt.rank != 0 or rt.optional or rt.kind not in (*self.ELEMENT_KINDS, "record", "interface"):
+        if rt is None or rt.rank != 0 or rt.optional or rt.kind not in (*self.ELEMENT_KINDS, "struct", "interface"):
             return False
         return any(self.per_element(a, self.param_type(typ), intent) for a, (typ, _, intent) in zip(args, f.params))
 
@@ -2084,20 +2084,20 @@ class Compiler:
                     self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
                 continue
             if pt is not None and pt.kind == "interface":
-                if pt.rank:                                      # a whole array: the same interface, or records that fit it
+                if pt.rank:                                      # a whole array: the same interface, or structs that fit it
                     if intent == "in" and (isinstance(a, MatrixLit) and pt.rank == 2 or isinstance(a, ArrayLit) and pt.rank == 1 and a.items):
-                        self.same_record(a, pt.name, node, pt.rank)
+                        self.same_struct(a, pt.name, node, pt.rank)
                         continue
                     ok = at is not None and at.rank == pt.rank and (at.kind == "interface" and at.name == pt.name or
-                                                              at.kind == "record" and at.name in self.members[pt.name] and intent == "in")
+                                                              at.kind == "struct" and at.name in self.members[pt.name] and intent == "in")
                 else:
-                    ok = at is not None and at.rank == 0 and ((at.kind == "record" and at.name in self.members[pt.name]) or
+                    ok = at is not None and at.rank == 0 and ((at.kind == "struct" and at.name in self.members[pt.name]) or
                                                               (at.kind == "interface" and at.name == pt.name))
                 if not ok:
-                    self.refuse(f"the call of '{f.name}' with an argument that is not a {pt.name} (or a record that fits it)", node)
+                    self.refuse(f"the call of '{f.name}' with an argument that is not a {pt.name} (or a struct that fits it)", node)
                 continue
-            if pt is not None and pt.kind == "record":
-                if at is None or at.kind != "record" or at.name != pt.name or at.rank != pt.rank:
+            if pt is not None and pt.kind == "struct":
+                if at is None or at.kind != "struct" or at.name != pt.name or at.rank != pt.rank:
                     self.refuse(f"the call of '{f.name}' with an argument that is not a {pt}", node)
                 continue
             if at is None or pt is None or (at.rank != pt.rank) or (at.kind != pt.kind and at.rank > 0
@@ -2105,7 +2105,7 @@ class Compiler:
                 self.refuse(f"the call of '{f.name}' with an argument that is not what the parameter takes", node)
 
     def call_target(self, s):
-        """The procedure a call statement runs and its arguments (a record's function gets the record first, as `self`)."""
+        """The procedure a call statement runs and its arguments (a struct's function gets the struct first, as `self`)."""
         if s.receiver is None:
             return self.fn(s.name), list(s.args)
         rt = self.types.get(id(s.receiver))
@@ -2206,26 +2206,26 @@ class Compiler:
             if intent in ("out", "inout") and not isinstance(a, (Var, FieldAccess, Apply)):
                 self.refuse(f"a computed value passed as {intent}", s)
             if self.field_entry(a) and intent in ("out", "inout"):
-                self.field_root(a.base, s)                   # an entry of a map that is a field: only its record must be a plain variable
+                self.field_root(a.base, s)                   # an entry of a map that is a field: only its struct must be a plain variable
             elif intent == "out" and isinstance(a, FieldAccess) and self.root_name(a) in self.out_param_names(self.cur_fn):
                 self.refuse("a field of an out parameter passed as out", s)
             elif intent in ("out", "inout") and isinstance(a, FieldAccess):
                 self.field_root(a, s)
             pk = self.param_type(typ) or Type("int")
-            if intent == "out" and pk.kind == "record" and pk.rank == 0:
-                if not self.out_record_ok(pk.name):
-                    self.refuse(f"a record passed as out with a field that is a record, or an array without a default ({pk.name})", s)
+            if intent == "out" and pk.kind == "struct" and pk.rank == 0:
+                if not self.out_struct_ok(pk.name):
+                    self.refuse(f"a struct passed as out with a field that is a struct, or an array without a default ({pk.name})", s)
                 root = self.root_name(a)
-                if not (isinstance(a, (Var, FieldAccess)) or self.record_element(a)) or root not in self.locals_of_body \
+                if not (isinstance(a, (Var, FieldAccess)) or self.struct_element(a)) or root not in self.locals_of_body \
                         or root in self.out_param_names(self.cur_fn):
-                    self.refuse("a record passed as out that is not a variable of this procedure", s)
+                    self.refuse("a struct passed as out that is not a variable of this procedure", s)
             if intent in ("out", "inout") and pk.kind == "interface" \
                     and (self.types.get(id(a)) is None or self.types[id(a)].kind != "interface"):
                 at_ = self.types.get(id(a))
-                if not (isinstance(a, Var) and at_ is not None and at_.kind == "record" and at_.rank == 0 and not at_.optional
+                if not (isinstance(a, Var) and at_ is not None and at_.kind == "struct" and at_.rank == 0 and not at_.optional
                         and pk.rank == 0 and at_.name in self.members.get(pk.name, ()) and a.name in self.locals_of_body
                         and a.name not in self.out_param_names(self.cur_fn)):
-                    self.refuse(f"a record passed as {intent} where an interface is wanted", s)
+                    self.refuse(f"a struct passed as {intent} where an interface is wanted", s)
             if intent in ("out", "inout") and (
                     (isinstance(a, Apply) and a.bracket and a.name in self.vtypes and self.vtypes[a.name].kind in COLLECTIONS)
                     or self.field_entry(a)) and not (intent == "inout" and self.is_coll_var(a)):
@@ -2303,7 +2303,7 @@ class Compiler:
             if x is not None and (it is None or it.rank != 0 or it.optional or it.kind not in WHOLE):
                 self.refuse("an element subscript that is not a whole number", s)
         if how == "value" and want == "string" and intent == "out":
-            self.refuse("a record or text passed as out", s)
+            self.refuse("a struct or text passed as out", s)
 
     def map_id(self, a):
         """Which map the entry argument `a` belongs to (a name, as messages show it), or None."""
@@ -2318,7 +2318,7 @@ class Compiler:
         Boreas does (an out array starts as a copy too)."""
         t = self.vtypes.get(a.name)
         params = {p[1] for p in self.cur_fn.params} if self.cur_fn is not None else set()
-        if t is None or t.rank == 0 or t.optional or t.kind not in (*CKINDS, "string", "record", "interface") or a.chain is not None or not a.bracket \
+        if t is None or t.rank == 0 or t.optional or t.kind not in (*CKINDS, "string", "struct", "interface") or a.chain is not None or not a.bracket \
                 or len(a.args) != t.rank or any(isinstance(x, NamedArg) for x in a.args) \
                 or (a.name not in self.locals_of_body and a.name not in params):
             return False
@@ -2332,7 +2332,7 @@ class Compiler:
 
     def plain_field_section(self, a):
         """`x.v[lo:hi]` or `x.p.v[lo:hi]`: a section of an array field reached through fields alone (no element of an array of
-        records), so that two of them are the same array exactly when they name the same field."""
+        structs), so that two of them are the same array exactly when they name the same field."""
         if not self.field_section(a):
             return False
         e = a.base
@@ -2352,7 +2352,7 @@ class Compiler:
 
     def places_of_one_variable(self, args, root, params):
         """Are all the arguments of a call that start at `root` single out or inout places inside it: elements of an array, fields, elements of an
-        array of records? They are passed by address, so whether two are the same place is settled when the call runs."""
+        array of structs? They are passed by address, so whether two are the same place is settled when the call runs."""
         for a, (typ, _, intent) in zip(args, params):
             if self.root_name(a) != root:
                 continue
@@ -2360,7 +2360,7 @@ class Compiler:
             if intent == "in" and self.plain_place(a):            # call two(@a[1], a[2]): the same element only if the subscripts agree
                 self.alias_ins.add(id(a))
                 continue
-            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*CKINDS, "string", "record"):
+            if intent not in ("out", "inout") or pt is None or pt.rank != 0 or pt.kind not in (*CKINDS, "string", "struct"):
                 return False
             if id(a) in self.entry_infos or self.field_entry(a):
                 return False
@@ -2387,7 +2387,7 @@ class Compiler:
         if self.plain_element(a):
             return True
         t = self.types.get(id(a))
-        if t is None or t.rank != 0 or t.optional or t.kind not in (*CKINDS, "string", "record"):
+        if t is None or t.rank != 0 or t.optional or t.kind not in (*CKINDS, "string", "struct"):
             return False
         x = a
         while isinstance(x, FieldAccess):
@@ -2406,7 +2406,7 @@ class Compiler:
                                   and not self.vtypes[x.name].optional for x in args)
 
     def holders(self, b, t):
-        """The parts of the path to the place `b` that are records of the type `t`, so that a record at one place may hold `b`:
+        """The parts of the path to the place `b` that are structs of the type `t`, so that a struct at one place may hold `b`:
         for `a[1].home.x`, `a[1]` or `a[1].home`. None when a subscript on the way cannot be worked out a second time."""
         found, x = [], b
         while isinstance(x, FieldAccess):
@@ -2414,7 +2414,7 @@ class Compiler:
             xt = self.types.get(id(x))
             if xt is None:
                 return None
-            if t.kind == "record" and xt.kind == "record" and xt.rank == 0 and xt.name == t.name:
+            if t.kind == "struct" and xt.kind == "struct" and xt.rank == 0 and xt.name == t.name:
                 found.append(x)
         for x in found:
             while isinstance(x, FieldAccess):
@@ -2463,15 +2463,15 @@ class Compiler:
                 return None
             if base in KINDS or base in ("string", "complex", "file"):
                 return Type(base, 0, True)
-            return Type("record", 0, True, base) if base in self.records else None
+            return Type("struct", 0, True, base) if base in self.structs else None
         if d.type in self.ifaces:
             if d.dims is not None and len(d.dims) <= MAX_RANK:                 # fixed in size, or allocatable
                 return Type("interface", len(d.dims), False, d.type)
             return None if d.dims is not None or d.allocatable else Type("interface", 0, False, d.type)
-        if d.type in self.records:
-            if d.dims is not None and len(d.dims) <= MAX_RANK:                 # an array of records: fixed in size, or allocatable
-                return Type("record", len(d.dims), False, d.type)
-            return None if d.dims is not None or d.allocatable else Type("record", 0, False, d.type)
+        if d.type in self.structs:
+            if d.dims is not None and len(d.dims) <= MAX_RANK:                 # an array of structs: fixed in size, or allocatable
+                return Type("struct", len(d.dims), False, d.type)
+            return None if d.dims is not None or d.allocatable else Type("struct", 0, False, d.type)
         if d.type == "file":
             return None if d.dims is not None or d.allocatable or d.const else Type("file")
         if d.type == "string":
@@ -2496,22 +2496,22 @@ class Compiler:
 
     # -- maps and sets ----------------------------------------------------------------------------------------------
     def chain_ok(self, b):
-        """Is `b` a plain variable of this procedure holding a record, or a chain of plain record fields of one?"""
+        """Is `b` a plain variable of this procedure holding a struct, or a chain of plain struct fields of one?"""
         while isinstance(b, FieldAccess):
             bt = self.types.get(id(b))
-            if b.args is not None or b.chain or bt is None or bt.optional or bt.kind != "record" or bt.rank != 0:
+            if b.args is not None or b.chain or bt is None or bt.optional or bt.kind != "struct" or bt.rank != 0:
                 return False
             b = b.base
         bt = self.types.get(id(b))
-        if self.record_element(b):                       # shelf[i].stock: an element of an array of records of this procedure
+        if self.struct_element(b):                       # shelf[i].stock: an element of an array of structs of this procedure
             at = self.vtypes.get(b.name)
-            return b.name in self.locals_of_body and b.name not in self.typevars and at is not None and at.kind == "record" \
+            return b.name in self.locals_of_body and b.name not in self.typevars and at is not None and at.kind == "struct" \
                 and at.rank == 1 and not at.optional
         return isinstance(b, Var) and b.name in self.locals_of_body and b.name not in self.typevars and bt is not None \
-            and bt.kind == "record" and bt.rank == 0 and not bt.optional
+            and bt.kind == "struct" and bt.rank == 0 and not bt.optional
 
     def is_coll_var(self, e):
-        """Is `e` a map or set that is a parameter or declared variable of this procedure, or a field of one of its records?"""
+        """Is `e` a map or set that is a parameter or declared variable of this procedure, or a field of one of its structs?"""
         em = self.entry_map(e)
         if em is not None:                               # g[key]: a set that lives in the map
             return em.args[1].startswith("set[")
@@ -2578,7 +2578,7 @@ class Compiler:
         return vt if vt is not None and vt.kind == "map" and vt.args[1] in NESTED else None
 
     def map_sub_type(self, e):
-        """For `r.m[key]` (a subscripted map field of a record): the map's Type, else None. (Worked out when the procedure is
+        """For `r.m[key]` (a subscripted map field of a struct): the map's Type, else None. (Worked out when the procedure is
         checked, where its variables are known; remembered for when it is written.)"""
         if self.checked:
             return self.map_subs.get(id(e))
@@ -2593,9 +2593,9 @@ class Compiler:
                 and not isinstance(e.args[0], (Slice, NamedArg))):
             return None
         bt = self.types.get(id(e.base))
-        if bt is None or bt.kind != "record" or bt.rank != 0 or bt.optional or not self.chain_ok(e.base):
+        if bt is None or bt.kind != "struct" or bt.rank != 0 or bt.optional or not self.chain_ok(e.base):
             return None
-        for fd in self.records[bt.name].fields:
+        for fd in self.structs[bt.name].fields:
             if fd.name == e.field:
                 t = self.fcoll(fd)
                 return t if t is not None and t.kind == "map" else None
@@ -2753,7 +2753,7 @@ class Compiler:
         return "array", f"'{name}' is not a map, so it takes one subscript list: write {name}[i, j] for a matrix"
 
     def not_an_array(self, e):
-        """`v[1]` of a single number, logical or record: the program stops when it gets there."""
+        """`v[1]` of a single number, logical or struct: the program stops when it gets there."""
         vt = self.vtypes.get(e.name) if isinstance(e, Apply) and e.bracket and not e.chain else None
         if vt is None or vt.rank != 0 or vt.kind in (*COLLECTIONS, "string", "proc") or not vt.known:
             return False
@@ -2834,7 +2834,7 @@ class Compiler:
     def loop_takes(self, vt, t):
         """Can a loop variable of type `vt` be given the elements of type `t` (converted as an assignment would)?"""
         if vt.kind == "interface":
-            return t.kind == "record" and t.name in self.members[vt.name] or t.kind == "interface" and t.name == vt.name
+            return t.kind == "struct" and t.name in self.members[vt.name] or t.kind == "interface" and t.name == vt.name
         if isrec(vt) or isrec(t):
             return (vt.kind, vt.name) == (t.kind, t.name)
         return t.kind in self.FITS.get(vt.kind, ())
@@ -2894,7 +2894,7 @@ class Compiler:
                 self.opt_ok.add(id(a.value))
                 at = self.types.get(id(a.value))
                 if isrec(t) and isinstance(a.value, (ArrayLit, MatrixLit)) and t.kind == "interface":
-                    self.same_record(a.value, t.name, e, t.rank)
+                    self.same_struct(a.value, t.name, e, t.rank)
                 elif isrec(t):
                     if at is None or at.kind != "null" and (at.rank != t.rank or not self.loop_takes(t.element(), at.element())):
                         self.refuse("an arm of a select expression of another type", e)
@@ -2905,21 +2905,21 @@ class Compiler:
         if kind is IsType:
             self.check_type_test(e)
             return
-        if kind is NamedArg:                            # `x = 1.0` in a record's constructor: its value is checked itself
+        if kind is NamedArg:                            # `x = 1.0` in a struct's constructor: its value is checked itself
             return
-        if kind is FieldAccess and e.args is not None and not e.bracket:          # x.area(): a record's function
+        if kind is FieldAccess and e.args is not None and not e.bracket:          # x.area(): a struct's function
             bt = self.types.get(id(e.base))
             f = None
             if bt is not None and bt.optional:
-                self.refuse("a function called on a record that may be absent", e)
-            if bt is not None and bt.rank == 0 and bt.kind == "record":
+                self.refuse("a function called on a struct that may be absent", e)
+            if bt is not None and bt.rank == 0 and bt.kind == "struct":
                 f = self.methods.get((bt.name, e.field))
             elif bt is not None and bt.rank == 0 and bt.kind == "interface":
                 f = self.iface_function(bt.name, e.field)
             if f is None or f.ret is None or not self.arity_ok(f, len(e.args) + 1) or e.chain:
                 stop = self.method_error(e, bt, f)
                 if stop is None:
-                    self.refuse(f"the call of '{e.field}' on a record", e)
+                    self.refuse(f"the call of '{e.field}' on a struct", e)
                 self.method_errors[id(e)] = stop
                 return
             self.opt_ok.update(id(a) for a in e.args)
@@ -2936,13 +2936,13 @@ class Compiler:
             return
         if kind is FieldAccess and t0 is not None and t0.kind in COLLECTIONS:     # r.m (used where its place is handled)
             if not self.is_coll_var(e):
-                self.refuse("a map or set field of anything but a variable's record", e)
+                self.refuse("a map or set field of anything but a variable's struct", e)
             if id(e) not in self.coll_ok_nodes:
                 self.refuse("a map or set used in an expression", e)
             return
         if kind is FieldAccess and not self.is_method_call(e) and self.types.get(id(e.base)) is not None and self.types[id(e.base)].optional:
             if self.dotted(e.base) is None:
-                self.refuse("a field of an optional record that is not a variable or a field of one", e)
+                self.refuse("a field of an optional struct that is not a variable or a field of one", e)
             self.opt_ok.add(id(e.base))
         if kind is FieldAccess:
             src = self.field_source(e, e)
@@ -3055,7 +3055,7 @@ class Compiler:
                 if isrec(xt) and e.op in ("==", "/=") and any((t := self.types.get(id(y))) is not None and t.kind == "null" for y in operands):
                     continue                                 # (`p == null` of one that is always there)
                 if isrec(xt) and e.op != "??":
-                    self.refuse(f"a record with the operator '{e.op}'", e)
+                    self.refuse(f"a struct with the operator '{e.op}'", e)
             kinds = {self.types[id(x)].kind if self.types.get(id(x)) is not None else None
                      for x in ((e.operand,) if kind is Unary else (e.left, e.right))}
             if any((x_t := self.types.get(id(x))) is not None and x_t.kind == "string" and x_t.rank > 0
@@ -3104,7 +3104,7 @@ class Compiler:
         if kind is Apply and not e.bracket and e.name == "text" and self.fn(e.name) is None and e.name not in self.vtypes \
                 and len(e.args) == 1 and not isinstance(e.args[0], NamedArg):
             at = self.types.get(id(e.args[0]))
-            if at is not None and (at.kind == "null" or at.optional and at.rank == 0 and at.kind in (*KINDS, "string", "complex", "record")):     # text(x?): "null" when absent
+            if at is not None and (at.kind == "null" or at.optional and at.rank == 0 and at.kind in (*KINDS, "string", "complex", "struct")):     # text(x?): "null" when absent
                 self.opt_ok.add(id(e.args[0]))
         if kind is Apply and e.bracket and not e.chain and (
                 self.vtypes[e.name] is not None and self.vtypes[e.name].rank > 0 and self.vtypes[e.name].kind not in COLLECTIONS
@@ -3141,8 +3141,8 @@ class Compiler:
                 if e.name not in self.vtypes and not (self.scope is not None and e.name in self.scope.consts):    # sqrt[4.0]: Boreas's error
                     self.refuse(f"'{e.name}' with square brackets, which is not a variable", e)
                 rt = self.types.get(id(e))
-                if isrec(rt) and not self.record_element(e) and not self.record_section(e):
-                    self.refuse("part of an array of records", e)
+                if isrec(rt) and not self.struct_element(e) and not self.struct_section(e):
+                    self.refuse("part of an array of structs", e)
                 at = vt
                 if at is None and e.name not in self.vtypes and self.scope is not None and e.name in self.scope.consts:
                     g = self.global_for(e.name, self.scope.consts[e.name])            # (a module's array)
@@ -3162,7 +3162,7 @@ class Compiler:
                         xt = self.types.get(id(x)) if x is not None else None
                         if x is not None and (xt is None or xt.rank != 0 or xt.kind not in WHOLE):
                             self.refuse("a text index that is not a whole number", e)
-            elif e.name in self.records:
+            elif e.name in self.structs:
                 self.visible(e.name, e)
                 self.opt_ok.update(id(a.value if isinstance(a, NamedArg) else a) for a in e.args)
                 self.check_constructor(e)
@@ -3205,7 +3205,7 @@ class Compiler:
                     if isrec(at) and not at.optional and at.rank >= (0 if e.name == "spread" else 1) and a is e.args[0] and e.name in MOVES:
                         continue
                     if at is not None and (isrec(at) or (at.kind == "string" and e.name not in STRFUNCS | FORMATFUNCS | COLLFUNCS | SYSTEM | TEXTARR | FILEFUNCS | MORETEXT)):
-                        self.refuse(f"{'a record' if at.kind == 'record' else 'text'} as an argument of '{e.name}'", e)
+                        self.refuse(f"{'a struct' if at.kind == 'struct' else 'text'} as an argument of '{e.name}'", e)
                 if any(isinstance(a, NamedArg) for a in e.args):
                     self.refuse(f"a named argument of {e.name}()", e)
                 self.check_builtin(e)
@@ -3214,7 +3214,7 @@ class Compiler:
         t = self.types.get(id(e))
         if t is not None and t.kind in COLLECTIONS and id(e) not in self.coll_ok_nodes:
             self.refuse("a map or set used in an expression", e)
-        if id(e) in self.iface_literals:                  # (records of several types, stored item by item: st_assign)
+        if id(e) in self.iface_literals:                  # (structs of several types, stored item by item: st_assign)
             return
         if kind in (ArrayLit, MatrixLit, Gen) and t is not None and t.kind == "null" and (kind is Gen or id(e) in self.opt_lits):
             return                                        # println([null, null])
@@ -3224,7 +3224,7 @@ class Compiler:
     def check_constructor(self, e):
         """`point(1.0, 2.0)` / `point(x = 1.0)`: only the calls that cannot go wrong at run time (every field given
         once, or left to its default) are compiled."""
-        r = self.records[e.name]
+        r = self.structs[e.name]
         pos = [a for a in e.args if not isinstance(a, NamedArg)]
         named = [a for a in e.args if isinstance(a, NamedArg)]
         names = [f.name for f in r.fields]
@@ -3248,10 +3248,10 @@ class Compiler:
                 vt = self.types.get(id(value))
                 if isrec(ftp) and not ftp.optional and not by_name[fname].allocatable:
                     rank = len(by_name[fname].dims)
-                    if (vt is None or not vt.known or vt.rank != rank and not 1 <= vt.rank * (vt.kind == "record") <= MAX_RANK) and id(value) not in self.iface_literals:
+                    if (vt is None or not vt.known or vt.rank != rank and not 1 <= vt.rank * (vt.kind == "struct") <= MAX_RANK) and id(value) not in self.iface_literals:
                         if ftp.kind != "interface" or not isinstance(value, (ArrayLit, MatrixLit)):
                             self.refuse(f"a call of {e.name}() giving the array field '{fname}'", e)
-                    self.same_record(value, ftp.name, e, rank=vt.rank if vt is not None and vt.known and vt.rank else rank)    # an array of the records (or a literal of ones that fit)
+                    self.same_struct(value, ftp.name, e, rank=vt.rank if vt is not None and vt.known and vt.rank else rank)    # an array of the structs (or a literal of ones that fit)
                     continue
                 if ftp.kind not in (*CKINDS, "string") or ftp.optional \
                         or not self.fits_array_field(ftp.kind, vt, ranks=(1, 2, 3)):
@@ -3261,8 +3261,8 @@ class Compiler:
                 if not self.fopt(by_name[fname]):
                     self.refuse(f"a call of {e.name}() giving an optional value to the plain field '{fname}'", e)
                 self.check_store(value, self.field_type(by_name[fname]), e)
-            elif ft in self.records or ft in self.ifaces:
-                self.same_record(value, ft, e)
+            elif ft in self.structs or ft in self.ifaces:
+                self.same_struct(value, ft, e)
             else:
                 self.fits(value, ft, f"the field '{fname}'", e)
 
@@ -3286,8 +3286,8 @@ class Compiler:
 
     @staticmethod
     def shown_text(t):
-        """Is text() of a value of the type `t` made by printing it (a record, a map or set, null)?"""
-        return t.kind in ("record", "interface", "null", *COLLECTIONS)
+        """Is text() of a value of the type `t` made by printing it (a struct, a map or set, null)?"""
+        return t.kind in ("struct", "interface", "null", *COLLECTIONS)
 
     def check_format_function(self, e):
         """text, tf, right, left, fixed, scientific, general: single values of the kinds each one takes."""
@@ -3350,13 +3350,13 @@ class Compiler:
         """`[x, (0.0 do i = 1, n)]`, `[a, 9]`, `[(k, -k do k = 1, 3)]`: single values, one-dimensional arrays and generators strung
         together; the literal's length is only known when it has run."""
         lt = self.types.get(id(e))
-        if id(e) in self.iface_literals:                                        # (same_record has looked at its items)
+        if id(e) in self.iface_literals:                                        # (same_struct has looked at its items)
             return
         if isrec(lt) and lt.rank == 1 and not lt.optional:
             for x in opened(e.items):
                 t = self.types.get(id(x))
                 if t is None or (t.kind, t.name) != (lt.kind, lt.name) or t.rank > 1 or t.optional:
-                    self.refuse("an array literal with items that are not records of one type", e)
+                    self.refuse("an array literal with items that are not structs of one type", e)
             self.check_generators(e.items, e)
             return
         if lt is None or lt.rank != 1 or lt.optional or lt.kind not in (*CKINDS, "string") \
@@ -3491,12 +3491,12 @@ class Compiler:
             a = e.args[0]
             if isinstance(a, FieldAccess) and (self.entry_map(a) is not None or a.chain and self.entry_map(a, True) is not None):
                 pass                                                        # size(r.m[k]): an array in a map
-            elif isinstance(a, FieldAccess) and not self.is_method_call(a) and not self.field_section(a):     # the array field of a record: its size is in the record
+            elif isinstance(a, FieldAccess) and not self.is_method_call(a) and not self.field_section(a):     # the array field of a struct: its size is in the struct
                 if a.args is not None or not self.field_array(a):
                     self.refuse("size() of anything but a whole array field", e)
                 if self.field_source(a, e) is not None and not self.types[id(a.base)].optional:
                     self.skip.add(id(a))
-                    self.size_known.add(id(a))          # (what a call gives, an element or an optional record is worked out first)
+                    self.size_known.add(id(a))          # (what a call gives, an element or an optional struct is worked out first)
         elif name in ("maxval", "minval", "sum", "product"):
             if len(e.args) not in (1, 2) or ranks[0] < 1 or (len(e.args) == 2 and not self.dim_ok(e.args[1])):
                 self.refuse(f"{name}() of anything but a whole array (and a dimension)", e)
@@ -3854,7 +3854,7 @@ class Compiler:
                 res = self.tmp(cscalar(ft), place)
             else:
                 place = self.field_lvalue(e) if e.args is not None else None
-                self.out_read_check(e)                                      # a field of an out record: assigned yet?
+                self.out_read_check(e)                                      # a field of an out struct: assigned yet?
                 res = self.tmp(cscalar(ft), place or self.field_lvalue(e))
             if ft.kind == "interface":                              # a field that was never given a value
                 self.emit(f'if ({res}.tag == 0) rt_fail({self.line}, "field \'{self.dotted(e)}\' is used before it is assigned");')
@@ -4246,10 +4246,10 @@ class Compiler:
     def array_literal(self, e):
         rank = 1 if isinstance(e, ArrayLit) else 2
         kind = self.types[id(e)].kind
-        if kind in ("record", "interface"):
+        if kind in ("struct", "interface"):
             name = self.types[id(e)].name
             if self.is_dynamic(e):
-                return self.dynamic_records(e, self.types[id(e)])
+                return self.dynamic_structs(e, self.types[id(e)])
             rows = [[x] for x in e.items] if rank == 1 else e.rows
             cols = 1 if rank == 1 else len(rows[0])
             res = self.tmp_array(f"ra_{name}", rank)
@@ -4326,21 +4326,21 @@ class Compiler:
         """An array literal whose length is only known when it has run: a generator or an array is among its items."""
         return isinstance(e, ArrayLit) and any(isinstance(x, (Gen, ArrayLit)) or self.types[id(x)].rank == 1 for x in e.items)
 
-    def dynamic_records(self, e, t):
-        """Such a literal of records, or of the interface values `t` says: an array that grows by one copy at a time."""
+    def dynamic_structs(self, e, t):
+        """Such a literal of structs, or of the interface values `t` says: an array that grows by one copy at a time."""
         res = self.tmp_array(akind(t), 1)
         self.emit(f"rt_alloc_{akind(t)}(&{res}, 1, 0, 1, 1, {self.line});")
         self.splice(e.items, res, akind(t), t)
         return V(Type(t.kind, 1, False, t.name), res)
 
-    def splice_record(self, x, arr, t):
-        """Add the record or the array of records `x` to the end of the growing array `arr`."""
+    def splice_struct(self, x, arr, t):
+        """Add the struct or the array of structs `x` to the end of the growing array `arr`."""
         one, xt = t.element(), self.types.get(id(x))
         own = (lambda atom: f"rt_copy_rec_{t.name}({atom})") if self.deep[t.name] else (lambda atom: atom)
         if not isinstance(x, ArrayLit) and xt.rank == 0:
             self.emit(f"rt_push_{akind(t)}(&{arr}, {own(self.convert(self.value(x), one))}, {self.line});")
             return
-        v = self.record_array(x, t) if t.kind == "interface" else self.value(x)
+        v = self.struct_array(x, t) if t.kind == "interface" else self.value(x)
         k = self.loop_var()
         self.emit(f"for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) rt_push_{akind(t)}(&{arr}, {own(f'{v.atom}.data[{k}]')}, {self.line});")
 
@@ -4373,14 +4373,14 @@ class Compiler:
         return vec, has
 
     def splice(self, nodes, vec, kind, has=None):
-        """Push the items `nodes` on the list `vec` (`has`: for records, the Type of the array)."""
+        """Push the items `nodes` on the list `vec` (`has`: for structs, the Type of the array)."""
         zero = 'RT_LIT("")' if kind == "string" else self.zero(kind)
         for x in nodes:
             if isinstance(x, Gen):
                 self.generator(x, vec, kind, has)
                 continue
             if isinstance(has, Type):
-                self.splice_record(x, vec, has)
+                self.splice_struct(x, vec, has)
                 continue
             t = self.types[id(x)]
             if absent_ok(t):
@@ -4543,7 +4543,7 @@ class Compiler:
     def shown_param(self, f, n, args, given):
         """How a message names parameter `n` of the procedure `f` that is called with `args` (the C text of the ones worked out so
         far is `given`): (text for a format, C arguments of the format, `argument '...'`). A procedure parameter's own procedure,
-        and the record an interface value holds, are only known when the program runs."""
+        and the struct an interface value holds, are only known when the program runs."""
         name = f.params[n][1]
         if isinstance(f, ProcFn):
             c = f"{self.vars[f.name][1]}.params[{n}]"
@@ -4564,11 +4564,11 @@ class Compiler:
         self.emit(f"for (int64_t {k} = 0; {k} < {atom}.n; {k}++) if ({atom}.data[{k}].tag == 0) "
                   f'rt_fail({self.line}, "{where}cannot assign ? to {name}");')
 
-    def record_array(self, a, t):
-        """The value `a` for a place of the type `t`, an array of records or interface values: an array of records becomes one
-        of interface values (each a copy with its tag); a single record is left as it is."""
+    def struct_array(self, a, t):
+        """The value `a` for a place of the type `t`, an array of structs or interface values: an array of structs becomes one
+        of interface values (each a copy with its tag); a single struct is left as it is."""
         if id(a) in self.iface_literals and self.is_dynamic(a):
-            return self.dynamic_records(a, t)
+            return self.dynamic_structs(a, t)
         if id(a) in self.iface_literals:                      # [circle(1.0), square(2.0)]
             it = Type("interface", 0, False, t.name)
             items = [self.tmp(f"r_{t.name}", f"rt_copy_rec_{t.name}({self.convert(self.value(x), it)})") for x in lit_items(a)]
@@ -4592,7 +4592,7 @@ class Compiler:
     def array_arg(self, a, pt, what):
         """The array `a` for a parameter of type `pt`: as it is, or a copy whose elements have the parameter's kind."""
         if isrec(pt):
-            v = self.record_array(a, pt)
+            v = self.struct_array(a, pt)
             return self.own_array(v) if id(a) in self.copy_ins else v.atom
         v = self.value(a)
         if (v.src or v.t.kind) == pt.kind:
@@ -4658,7 +4658,7 @@ class Compiler:
             if info is not None and info[1] == "section":                 # m[k][lo:hi]: a section of the array under the key
                 a = self.entry_view(a)
                 ent = self.last_entry
-            if intent in ("inout", "out") and self.field_section(a):     # x.v[lo:hi]: a section of the record's array field
+            if intent in ("inout", "out") and self.field_section(a):     # x.v[lo:hi]: a section of the struct's array field
                 a = self.field_section_view(a)
             if intent in ("inout", "out") and isinstance(a, Apply) and any(isinstance(x, Slice) for x in a.args):    # a section: a copy, written back
                 plan = self.section_plan(a)
@@ -4682,7 +4682,7 @@ class Compiler:
                     self.emit(f'if (!*set_{a.name}) rt_fail({self.line}, "\'{a.name}\' is used before it is assigned");')
                 op = self.out_path(a) if intent == "inout" and isinstance(a, FieldAccess) else None
                 inner = self.out_array(a) if op is not None else None
-                if op is not None and inner is None:                                        # a field of an out record with no value yet is read
+                if op is not None and inner is None:                                        # a field of an out struct with no value yet is read
                     bits = self.out_bits(*op)
                     self.emit(f'if ((*set_{op[0]} & UINT64_C({bits})) != UINT64_C({bits})) rt_fail({self.line}, '
                               f'"\'{self.dotted(a)}\' is used before it is assigned");')
@@ -4712,8 +4712,8 @@ class Compiler:
                         self.emit(f'if (!rt_out_has(set_{inner[0]}, {inner[1]}, {inner[2]}, {self.last_offset})) rt_fail({self.line}, '
                                   f'"\'{self.dotted(a)}\' is used before it is assigned");')
                 at_ = self.types.get(id(a))
-                if intent in ("out", "inout") and pt.kind == "interface" and at_ is not None and at_.kind == "record":
-                    iname, rn = pt.name, at_.name           # a record where an interface is wanted: it goes in wrapped, and must come back the same kind
+                if intent in ("out", "inout") and pt.kind == "interface" and at_ is not None and at_.kind == "struct":
+                    iname, rn = pt.name, at_.name           # a struct where an interface is wanted: it goes in wrapped, and must come back the same kind
                     tag = self.members[iname].index(rn) + 1
                     self.n += 1
                     wrapped = f"ci{self.n}"
@@ -4731,17 +4731,17 @@ class Compiler:
                     after.append(
                         f'if ({wrapped}.tag != {tag}) {{ static const char *kinds[] = {{{names}}}; rt_fail({self.line}, '
                         f'"\'{a.name}\' is a {rn}, but {f.name} put a %s in \'{shown}\': a {intent} parameter of an interface type can change the '
-                        f'value, not what kind of record it is", kinds[{wrapped}.tag - 1]{shown_c}); }}')
+                        f'value, not what kind of struct it is", kinds[{wrapped}.tag - 1]{shown_c}); }}')
                     after.append(f"rt_set_rec_{rn}(&{lv}, {wrapped}.u.m_{rn});" if self.deep[rn] else f"{lv} = {wrapped}.u.m_{rn};")
                     continue
                 if pt.kind == "interface" and intent != "out":
                     self.check_assigned(lv, getattr(a, "name", None), isinstance(a, Apply))
                 ref = "&" + lv
-                if pt.kind in (*CKINDS, "string", "record") and info is None:
+                if pt.kind in (*CKINDS, "string", "struct") and info is None:
                     places[n] = ref
-                if intent == "out" and pt.kind == "record":                 # it starts with only the defaults given
+                if intent == "out" and pt.kind == "struct":                 # it starts with only the defaults given
                     rn = pt.name
-                    fields = self.records[rn].fields
+                    fields = self.structs[rn].fields
                     self.n += 1
                     mask = f"mask{self.n}"
                     self.emit(f"rt_set_rec_{rn}(&{lv}, d_{rn}());" if self.deep[rn] else f"{lv} = d_{rn}();")
@@ -4899,7 +4899,7 @@ class Compiler:
         """An array descriptor that points at the array field `e` (not owning it: it is never freed), to read it or to store in it."""
         ft = self.types[id(e)]
         if read and id(e) not in self.shape_only:
-            self.out_read_check(e)                                              # a field of an out record: assigned yet?
+            self.out_read_check(e)                                              # a field of an out struct: assigned yet?
         if self.is_method_call(e.base) or (isinstance(e.base, Apply) and not e.base.bracket):       # a field of what a call gives
             place = f"{self.value(e.base).atom}.m_{e.field}"
         else:
@@ -4915,7 +4915,7 @@ class Compiler:
         whole = FieldAccess(e.base, e.field, None, e.line)
         t = Type(self.types[id(e)].kind, len(e.args), False, self.types[id(e)].name)
         self.types[id(whole)] = t
-        part = self.out_array(e)                         # (of an out record: each element picked is checked, not the whole array)
+        part = self.out_array(e)                         # (of an out struct: each element picked is checked, not the whole array)
         view = self.field_view(whole, read=part is None)
         self.types.pop(id(whole), None)                  # (`whole` is gone after this: its id may be another node's later)
         self.n += 1
@@ -4930,10 +4930,10 @@ class Compiler:
         """The C lvalue of `a.b.c` (a chain of fields of a variable)."""
         if isinstance(e, Var):
             return self.vars[e.name][1]
-        if isinstance(e, Apply):                                      # an element of an array of records
+        if isinstance(e, Apply):                                      # an element of an array of structs
             return self.lvalue(e)
         base = self.field_lvalue(e.base)
-        if self.types[id(e.base)].optional:                           # a field of a record that may be missing
+        if self.types[id(e.base)].optional:                           # a field of a struct that may be missing
             message = f"'{self.dotted(e.base)}' is null, so it has no fields (check with present())"
             self.emit(f"if (!{base}.has) rt_fail({self.line}, {c_string(message)});")
             base += ".v"
@@ -4947,7 +4947,7 @@ class Compiler:
     def constructor(self, e):
         """`point(1.0, 2.0)`: the defaults, then the given fields in order (positional ones first), each stored as
         Boreas stores it (checked when it has to be)."""
-        r = self.records[e.name]
+        r = self.structs[e.name]
         self.n += 1
         res = f"t{self.n}"
         self.emit(f"r_{e.name} {res} = d_{e.name}();")
@@ -4962,9 +4962,9 @@ class Compiler:
                 src = self.coll_value(value, ftp, f"field '{fname}' of {e.name}")
                 self.emit(f"rt_map_set(&{res}.m_{fname}, &{src}, {self.line});")
                 continue
-            if by_name[fname].dims is not None and isrec(ftp):     # an array field of records: an array of its size
+            if by_name[fname].dims is not None and isrec(ftp):     # an array field of structs: an array of its size
                 view = self.view_of(f"{res}.m_{fname}", self.shape_of(by_name[fname]))
-                self.store_records(lambda: self.tmp(f"rt_{akind(ftp)}_arr", view),
+                self.store_structs(lambda: self.tmp(f"rt_{akind(ftp)}_arr", view),
                                    ftp, value, self.line, (fname, e.name))
                 continue
             if by_name[fname].dims is not None:                     # an array field: a value, or an array of its size
@@ -4980,12 +4980,12 @@ class Compiler:
             self.store(f"{res}.m_{fname}", atom, skind(ftp))
         if self.deep[e.name]:
             self.temps.append((f"rec_{e.name}", res))
-        return V(Type("record", 0, False, e.name), res)
+        return V(Type("struct", 0, False, e.name), res)
 
     def convert(self, v, target):
-        """The C value of `v` for a place of type `target`: a record that goes into an interface is wrapped with its tag
-        (a view of the record, which the store then copies)."""
-        if target.kind == "interface" and v.t.kind == "record":
+        """The C value of `v` for a place of type `target`: a struct that goes into an interface is wrapped with its tag
+        (a view of the struct, which the store then copies)."""
+        if target.kind == "interface" and v.t.kind == "struct":
             tag = self.members[target.name].index(v.t.name) + 1
             return f"((r_{target.name}){{.tag = {tag}, .u.m_{v.t.name} = {v.atom}}})"
         return v.atom
@@ -5085,11 +5085,11 @@ class Compiler:
         t = self.types.get(id(e))
         if not (isinstance(e, (ArrayLit, MatrixLit)) and lit_items(e) and t is not None and not t.optional
                 and t.rank == (1 if isinstance(e, ArrayLit) else 2)
-                and (t.kind in (*CKINDS, "string") or t.kind in ("null", "record") and use == "print")):
+                and (t.kind in (*CKINDS, "string") or t.kind in ("null", "struct") and use == "print")):
             return
-        if t.kind == "record":                               # println([p, null]) of records that may be absent
+        if t.kind == "struct":                               # println([p, null]) of structs that may be absent
             its = [self.types.get(id(x)) for x in lit_items(e)]
-            if any(absent_ok(xt) for xt in its) and all(xt is not None and xt.rank == 0 and (xt.kind == "null" or (xt.kind, xt.name) == ("record", t.name))
+            if any(absent_ok(xt) for xt in its) and all(xt is not None and xt.rank == 0 and (xt.kind == "null" or (xt.kind, xt.name) == ("struct", t.name))
                                                         for xt in its):
                 self.opt_lits[id(e)] = use
                 self.opt_ok.update(id(x) for x, xt in zip(lit_items(e), its) if absent_ok(xt))
@@ -5118,10 +5118,10 @@ class Compiler:
             self.null_msgs[id(node)] = message
 
     def simple(self, e):
-        """Is `e` worked out without side effects or errors of its own (a name, a literal, or a field of a record that is there)?"""
+        """Is `e` worked out without side effects or errors of its own (a name, a literal, or a field of a struct that is there)?"""
         if isinstance(e, FieldAccess) and e.args is None and not e.call and not e.chain:
             bt = self.types.get(id(e.base))
-            return bt is not None and bt.kind == "record" and bt.rank == 0 and not bt.optional and self.simple(e.base)
+            return bt is not None and bt.kind == "struct" and bt.rank == 0 and not bt.optional and self.simple(e.base)
         return isinstance(e, (Var, Num, Str, Bool)) or (isinstance(e, Unary) and e.op == "-" and isinstance(e.operand, Num))
 
     def null_subscripts(self, args, message=NULL_INDEX):
@@ -5145,7 +5145,7 @@ class Compiler:
         self.emit(f'if ({lv}.tag == 0) rt_fail({self.line}, "{what} is used before it is assigned");')
 
     def store(self, lv, atom, kind, line=0):
-        """`lv = atom` for something of kind `kind` (a kind name, or a record name): a text or a record that owns text is
+        """`lv = atom` for something of kind `kind` (a kind name, or a struct name): a text or a struct that owns text is
         copied, and what `lv` held is freed."""
         if kind == "string":
             self.emit(f"rt_str_set(&{lv}, {atom}, {line or self.line});")
@@ -5182,7 +5182,7 @@ class Compiler:
             return self.string_part(e)
         if e.bracket:
             return self.element(e)
-        if e.name in self.records:
+        if e.name in self.structs:
             return self.constructor(e)
         if self.fn(e.name) is not None:
             if self.elementwise_ok(self.fn(e.name), e.args):
@@ -5344,7 +5344,7 @@ class Compiler:
         return V(Type(rt.kind, first.t.rank, False, rt.name), res)
 
     def call_function(self, f, nodes, line):
-        """A call of the function `f` (a record's function gets the record first) as a value."""
+        """A call of the function `f` (a struct's function gets the struct first) as a value."""
         if not self.arity_ok(f, len(nodes)):
             raise NotCompiled(f"a call of '{f.name}' with missing arguments", line)
         args = self.call_args(f, nodes)
@@ -5358,7 +5358,7 @@ class Compiler:
             result = self.tmp_str(call) if rt.kind == "string" and not rt.optional else self.tmp(cscalar(rt), call)
         if rt.kind in COLLECTIONS:
             self.temps.append(("map", result))
-        elif rt.rank == 0 and (isrec(rt) or rt.optional) and self.deep[skind(rt)]:     # (an array of records is freed as an array)
+        elif rt.rank == 0 and (isrec(rt) or rt.optional) and self.deep[skind(rt)]:     # (an array of structs is freed as an array)
             self.temps.append((f"rec_{skind(rt)}", result))
         self.emit("rt_call_out();")
         return V(rt, result)
@@ -5808,7 +5808,7 @@ class Compiler:
         args = []
         for i, a in enumerate(e.args):                         # everything is worked out first, once, in order
             if i == 0 and id(a) in self.size_known:
-                args.append(a)                                  # (the size of a field is in the record: nothing to work out)
+                args.append(a)                                  # (the size of a field is in the struct: nothing to work out)
                 continue
             v, pre = self.value(a), Pre()
             if i == at:
@@ -5878,7 +5878,7 @@ class Compiler:
         if name == "need":                                        # the value, or Boreas's message when there is none
             v = self.value(e.args[0])
             return self.unwrap(v, NEED_NULL) if v.t.optional else v
-        if name == "size" and isinstance(e.args[0], FieldAccess) and id(e.args[0]) in self.size_known:       # the size written in the record
+        if name == "size" and isinstance(e.args[0], FieldAccess) and id(e.args[0]) in self.size_known:       # the size written in the struct
             a = e.args[0]
             shape = self.field_shape(a)
             if len(e.args) == 1 or e.args[1].value in range(1, len(shape) + 1):
@@ -6284,10 +6284,10 @@ class Compiler:
         else:
             self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {dst}.data[{k}] = {x};")
 
-    def store_records(self, dst, t, value, line, field=None):
-        """Store `value` in the array of records or interface values `dst()` (of type `t`; called once the value is worked
-        out): one record fills it, an array of the same shape is copied element by element, and a literal of interface
-        values is worked out item by item. `field` is (field, record) for a record's constructor, which words the errors
+    def store_structs(self, dst, t, value, line, field=None):
+        """Store `value` in the array of structs or interface values `dst()` (of type `t`; called once the value is worked
+        out): one struct fills it, an array of the same shape is copied element by element, and a literal of interface
+        values is worked out item by item. `field` is (field, struct) for a struct's constructor, which words the errors
         as Boreas does there."""
         shape = (lambda n, got: f'rt_fail({line}, "array shape mismatch: (%lld) vs (%lld)", (long long){n}, (long long){got});') \
             if field is None else (lambda n, got: f'rt_fail({line}, "field \'{field[0]}\' of {field[1]} is an array of shape (%lld), '
@@ -6300,10 +6300,10 @@ class Compiler:
             for i, c in enumerate(items):
                 self.emit(f"rt_free_rec_{t.name}(&{name}.data[{i}]); {name}.data[{i}] = {c};")
             return
-        v = self.record_array(value, t)
+        v = self.struct_array(value, t)
         name = dst()
-        if v.t.rank == 0:                                               # one record in every element
-            self.fill_records(name, self.convert(v, t.element()), t.name)
+        if v.t.rank == 0:                                               # one struct in every element
+            self.fill_structs(name, self.convert(v, t.element()), t.name)
             return
         if field is None:
             self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
@@ -6315,15 +6315,15 @@ class Compiler:
             k = self.loop_var()
             self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
                       f'rt_fail({line}, "field \'{field[0]}\' of {field[1]}: cannot assign ? to {t.name}");')
-        self.copy_records(name, v.atom, t.name)
+        self.copy_structs(name, v.atom, t.name)
 
-    def grow_records(self, name, shown, t, value, line):
-        """`ps = value` for an allocatable array of records or interface values: it becomes a copy of the array `value`, of the
-        same shape; one record goes into every element it has."""
-        v = self.record_array(value, t)
+    def grow_structs(self, name, shown, t, value, line):
+        """`ps = value` for an allocatable array of structs or interface values: it becomes a copy of the array `value`, of the
+        same shape; one struct goes into every element it has."""
+        v = self.struct_array(value, t)
         if v.t.rank == 0:
             self.emit(f'rt_need_alloc({name}.data, "{shown}", {line});')
-            self.fill_records(name, self.convert(v, t.element()), t.name)
+            self.fill_structs(name, self.convert(v, t.element()), t.name)
             return
         if v.t.rank != t.rank:
             self.emit(f'rt_fail({line}, "\'{shown}\' has {t.rank} dimension(s) but the value has {v.t.rank}");')
@@ -6332,12 +6332,12 @@ class Compiler:
             self.all_held(v.atom, t.name)
         new = self.tmp_array(akind(t), t.rank)                 # (all of it first: the value may be this array)
         self.emit(f"rt_alloc_{akind(t)}(&{new}, {t.rank}, {self.extents(v)}, {line});")
-        self.copy_records(new, v.atom, t.name)
+        self.copy_structs(new, v.atom, t.name)
         self.emit(f"rt_free_{akind(t)}(&{name});")
         self.emit(f"{name} = {new};")
         self.emit(f"{new}.data = NULL; {new}.n = 0;                       /* now owned by {name} */")
 
-    def fill_records(self, dst, src, name):
+    def fill_structs(self, dst, src, name):
         if self.deep[name]:                    # a copy first: the value may be one of the elements about to be replaced
             self.n += 1
             held = f"t{self.n}"
@@ -6352,8 +6352,8 @@ class Compiler:
         self.depth -= 1
         self.emit("}")
 
-    def copy_records(self, dst, src, name):
-        """Store every element of the array of records `src` in `dst` (shapes already agree), each one a copy."""
+    def copy_structs(self, dst, src, name):
+        """Store every element of the array of structs `src` in `dst` (shapes already agree), each one a copy."""
         k = self.loop_var()
         self.emit(f"for (int64_t {k} = 0; {k} < {dst}.n; {k}++) {{")
         self.depth += 1
@@ -6575,7 +6575,7 @@ class Compiler:
                       f"rt_like_{kind}(&{sn}, {v.atom}.shape, {v.atom}.rank, {line});")
             k = self.loop_var()
             if isrec(t):
-                self.copy_records(sn, v.atom, t.name)
+                self.copy_structs(sn, v.atom, t.name)
             elif kind == "string":                                      # each text is copied: the body may change the array
                 self.emit(f"for (int64_t {k} = 0; {k} < {sn}.n; {k}++) rt_str_set(&{sn}.data[{k}], {v.atom}.data[{k}], {line});")
             else:
@@ -6656,12 +6656,12 @@ class Compiler:
         self.emit(f"rt_alloc_{akind(t)}(&{name}, {t.rank}, {', '.join(padded)}, {line});")
         if isrec(t):
             if s.init is not None:
-                v = self.record_array(s.init, t)
+                v = self.struct_array(s.init, t)
                 if v.t.rank == 0:
-                    self.fill_records(name, self.convert(v, t.element()), t.name)
+                    self.fill_structs(name, self.convert(v, t.element()), t.name)
                 else:
                     self.emit(f'rt_init_shape_error({v.atom}.shape, {v.atom}.rank, {name}.shape, {name}.rank, "{s.name}", {line});')
-                    self.copy_records(name, v.atom, t.name)
+                    self.copy_structs(name, v.atom, t.name)
             return
         if s.init is not None:
             v = self.value(s.init)
@@ -6788,7 +6788,7 @@ class Compiler:
             self.assign_section(SimpleNamespace(target=node, value=s.value), self.vars[node.name][0])
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1 and isrec(self.types[id(target)]):
-            self.store_records(lambda: self.field_view(target, read=False), self.types[id(target)], s.value, line)     # q.pts = [...]
+            self.store_structs(lambda: self.field_view(target, read=False), self.types[id(target)], s.value, line)     # q.pts = [...]
             self.out_mark(target)
             return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1:      # a whole array field
@@ -6861,10 +6861,10 @@ class Compiler:
                 self.emit(f"*set_{target.name} = UINT64_C({(1 << len(self.out_leaves(self.out_recs[target.name]))) - 1});")
             return
         if isrec(t) and target.name in self.allocs:
-            self.grow_records(name, target.name, t, s.value, line)
+            self.grow_structs(name, target.name, t, s.value, line)
             return
         if isrec(t):
-            self.store_records(lambda: name, t, s.value, line)
+            self.store_structs(lambda: name, t, s.value, line)
             return
         v = self.value(s.value)
         if t.kind == "string" and v.t.rank == 0:                        # one text in every element of the array
@@ -6915,7 +6915,7 @@ class Compiler:
         line, target = self.line, s.target
         plan = self.section_plan(target)
         slices = [p for p in plan if p[0] == "s"]
-        v = self.record_array(s.value, t) if isrec(t) else self.value(s.value)
+        v = self.struct_array(s.value, t) if isrec(t) else self.value(s.value)
         arr = self.vars[target.name][1]
         what = f"line {line % FILE_LINES}"
         if isrec(t):                                                    # a copy of all of it first: it may be a part of this array
@@ -6927,7 +6927,7 @@ class Compiler:
             else:
                 if t.kind == "interface":
                     self.all_held(v.atom, t.name)
-                self.copy_records(held, v.atom, t.name)
+                self.copy_structs(held, v.atom, t.name)
                 self.n += 1
                 shape = f"sh{self.n}"
                 self.emit(f"int64_t {shape}[3] = {{{', '.join([p[3] for p in slices] + ['1'] * (3 - len(slices)))}}};")
@@ -7118,7 +7118,7 @@ class Compiler:
             if t.kind in COLLECTIONS:
                 self.emit(f"rt_map_set(&{res}, &{self.coll_value(arm.value, t, 'an arm of the select expression')}, {self.line});")
             elif t.rank:
-                v = self.record_array(arm.value, t) if isrec(t) else self.value(arm.value)
+                v = self.struct_array(arm.value, t) if isrec(t) else self.value(arm.value)
                 self.keep_array(res, v if v.t.kind == t.kind else V(Type(t.kind, t.rank), v.atom, v.src or v.t.kind))
             else:
                 self.store(res, self.coerce(self.value(arm.value), t), skind(t))
@@ -7130,11 +7130,11 @@ class Compiler:
         return V(t, res)
 
     def tags_of(self, iname, name):
-        """The tags (1, 2, ...) of the records in interface `iname` that `name` (a record or an interface) matches."""
+        """The tags (1, 2, ...) of the structs in interface `iname` that `name` (a struct or an interface) matches."""
         members = self.members[iname]
-        if name in self.records:
+        if name in self.structs:
             return [members.index(name) + 1] if name in members else []
-        return [i + 1 for i, r in enumerate(members) if not conformance(self.records[r], self.ifaces[name])]
+        return [i + 1 for i, r in enumerate(members) if not conformance(self.structs[r], self.ifaces[name])]
 
     def bind(self, var, t, sv, iname, tags):
         """Make the copy `var` (of type `t`) from the interface value `sv` (of interface `iname`), which holds one of `tags`."""
@@ -7145,19 +7145,19 @@ class Compiler:
             r = self.members[iname][tag - 1]
             self.emit(f"if ({sv}.tag == {tag}) {{")
             self.depth += 1
-            self.store(var, self.convert(V(Type("record", 0, False, r), f"{sv}.u.m_{r}"), t), t.name)
+            self.store(var, self.convert(V(Type("struct", 0, False, r), f"{sv}.u.m_{r}"), t), t.name)
             self.depth -= 1
             self.emit("}")
 
     def type_test(self, e):
-        """`x is circle as c`: whether `x` holds that record (or one that fits that interface); if so, `c` is made."""
+        """`x is circle as c`: whether `x` holds that struct (or one that fits that interface); if so, `c` is made."""
         sub = self.value(e.subject)
-        if sub.t.kind not in ("interface", "record"):
-            self.emit(f'rt_fail({getattr(e, "line", None) or self.line}, "\'is\' needs a record or interface value, got {self.not_a_record(sub.t)}");')
+        if sub.t.kind not in ("interface", "struct"):
+            self.emit(f'rt_fail({getattr(e, "line", None) or self.line}, "\'is\' needs a struct or interface value, got {self.not_a_struct(sub.t)}");')
             return self.tmp("bool", "false")
-        if sub.t.kind == "record":
+        if sub.t.kind == "struct":
             rn = sub.t.name
-            holds = rn == e.type or e.type in self.ifaces and not conformance(self.records[rn], self.ifaces[e.type])
+            holds = rn == e.type or e.type in self.ifaces and not conformance(self.structs[rn], self.ifaces[e.type])
             res = self.tmp("bool", "true" if holds else "false")
             if e.var and holds:
                 name, t = self.tvars[id(e)]
@@ -7181,13 +7181,13 @@ class Compiler:
         sub = self.value(s.subject)
         made, self.temps = self.temps, saved              # a computed subject's temporaries: freed once the case's copy is made,
         release = lambda: [self.emit(f"rt_free_{k}(&{t});") for k, t in made]   # before a jump out of the case can skip them
-        if sub.t.kind not in ("interface", "record"):
-            self.emit(f'rt_fail({self.line}, "select type needs a record or interface value, got {self.not_a_record(sub.t)}");')
+        if sub.t.kind not in ("interface", "struct"):
+            self.emit(f'rt_fail({self.line}, "select type needs a struct or interface value, got {self.not_a_struct(sub.t)}");')
             return
-        if sub.t.kind == "record":                   # the case is known: the record's own, else the first interface it fits
+        if sub.t.kind == "struct":                   # the case is known: the struct's own, else the first interface it fits
             rn = sub.t.name
             c = next((c for c in s.cases if c.values == rn), None) or next(
-                (c for c in s.cases if c.values in self.ifaces and not conformance(self.records[rn], self.ifaces[c.values])), None) \
+                (c for c in s.cases if c.values in self.ifaces and not conformance(self.structs[rn], self.ifaces[c.values])), None) \
                 or next(c for c in s.cases if c.values is None)
             self.n += 1
             label = f"brk{self.n}"
@@ -7205,7 +7205,7 @@ class Compiler:
             return
         iname = sub.t.name
         sv = self.tmp(f"r_{iname}", sub.atom)
-        chosen = {}                                  # tag -> the case that runs: a record's own case, then the first interface it fits
+        chosen = {}                                  # tag -> the case that runs: a struct's own case, then the first interface it fits
         default = next(c for c in s.cases if c.values is None)
         for tag, r in enumerate(self.members[iname], 1):
             case = None
@@ -7214,7 +7214,7 @@ class Compiler:
                     case = c
             if case is None:
                 for c in s.cases:
-                    if c.values in self.ifaces and not conformance(self.records[r], self.ifaces[c.values]):
+                    if c.values in self.ifaces and not conformance(self.structs[r], self.ifaces[c.values]):
                         case = c
                         break
             chosen[tag] = case or default
@@ -7341,17 +7341,17 @@ class Compiler:
         self.emit("goto fn_end;")
 
     def result_value(self, e, rt):
-        return self.record_array(e, rt) if rt.kind == "interface" and rt.rank != 0 else self.value(e)
+        return self.struct_array(e, rt) if rt.kind == "interface" and rt.rank != 0 else self.value(e)
 
     def give_back(self, dst, rt, v):
         """Store the value `v` as a result of type `rt` in `dst`, converted as Boreas does (a result that does not fit
         is the caller's error): an array is a copy as the header's type, its shape from the value."""
         saved, self.line = self.line, "call_line"
-        if rt.rank != 0 and isrec(rt):                             # an array of records: each element a copy
+        if rt.rank != 0 and isrec(rt):                             # an array of structs: each element a copy
             if rt.kind == "interface":
                 self.all_held(v.atom, rt.name, f"function {self.func.name}: ")
             self.emit(f"rt_alloc_ra_{rt.name}(&{dst}, {rt.rank}, {self.extents(v)}, {self.line});")
-            self.copy_records(dst, v.atom, rt.name)
+            self.copy_structs(dst, v.atom, rt.name)
         elif rt.rank != 0:
             self.emit(f"rt_like_{rt.kind}(&{dst}, {v.atom}.shape, {v.atom}.rank, {self.line});")
             self.copy_into(dst, rt.kind, v, self.line, f"function {self.func.name}")
@@ -7420,8 +7420,8 @@ class Compiler:
                     if xt.kind == "null":
                         items.append((xt, None))
                         continue
-                    v = self.raw(x) if xt.optional or kind == "record" else V(Type(kind), self.scalar(x, kind))
-                    if kind == "record":                       # (a copy: a later item may change what it came from)
+                    v = self.raw(x) if xt.optional or kind == "struct" else V(Type(kind), self.scalar(x, kind))
+                    if kind == "struct":                       # (a copy: a later item may change what it came from)
                         held = self.tmp(cscalar(v.t), "{0}")
                         if self.deep.get(skind(v.t)):
                             self.temps.append((f"rec_{skind(v.t)}", held))
@@ -7448,7 +7448,7 @@ class Compiler:
                 parts.append(("null", 0, "0"))
             else:
                 parts.append(("rec:" + v.t.name if isrec(v.t) else v.t.kind, v.t.rank, v.atom if v.t.rank == 0 else v))
-        for kind, rank, atom in parts:                 # a record with an interface value that has none cannot be printed: before any output
+        for kind, rank, atom in parts:                 # a struct with an interface value that has none cannot be printed: before any output
             if kind.startswith("rec:") and self.has_iface[kind[4:]]:
                 if rank == 0:
                     self.emit(f"chk_{kind[4:]}({atom}, {self.line});")
@@ -7475,7 +7475,7 @@ class Compiler:
                 self.emit("fputc(']', rt_out);")
             elif kind == "optlit":                     # a matrix literal is written by rows: [[1, 2], [3, 4]]
                 items, cols = atom
-                if rank == "record":
+                if rank == "struct":
                     items = [(xt, None) if xt.kind == "null" else (Type("null"), f"w_{skind(xt)}({held});") for xt, held in items]
                 self.emit("fputc('[', rt_out);")
                 for n, (xt, held) in enumerate(items):
@@ -7548,8 +7548,8 @@ class Compiler:
             else:
                 self.vars[name] = (g[1], g[0])
         self.outs = set()                                   # out parameters that are single values (they start unassigned)
-        self.last_offset = None                             # where the last element of an out record's array field lies
-        self.out_recs = {}                                  # out parameters that are records: name -> the record (a flag for each field)
+        self.last_offset = None                             # where the last element of an out struct's array field lies
+        self.out_recs = {}                                  # out parameters that are structs: name -> the struct (a flag for each field)
         self.allocs = self.allocs_of(body, None)
         for typ, name, intent in params:
             t = self.param_type(typ)
@@ -7557,7 +7557,7 @@ class Compiler:
             if t.kind in COLLECTIONS:                       # a map or set always arrives by address
                 access = f"(*{c_name(name)})"
             self.vars[name] = (t, access)
-            if intent == "out" and t.kind == "record" and t.rank == 0:
+            if intent == "out" and t.kind == "struct" and t.rank == 0:
                 self.out_recs[name] = t.name
             elif intent == "out" and t.rank == 0 and t.kind not in COLLECTIONS:
                 self.outs.add(name)
@@ -7583,7 +7583,7 @@ class Compiler:
                 out.append(f"rt_{akind(t)}_arr {c_name(name)}")
             elif intent == "inout":
                 out.append(f"{cscalar(t)} *{c_name(name)}")
-            elif intent == "out" and t.kind == "record":
+            elif intent == "out" and t.kind == "struct":
                 out.append(f"{cscalar(t)} *{c_name(name)}, uint64_t *set_{name}")
             elif intent == "out":
                 out.append(f"{cscalar(t)} *{c_name(name)}, bool *set_{name}")
@@ -7597,16 +7597,16 @@ class Compiler:
         for n in walk(body):
             if isinstance(n, SelectType):
                 subject = self.types[id(n.subject)]
-                if subject.kind not in ("interface", "record"):         # (the program stops there: no case runs)
+                if subject.kind not in ("interface", "struct"):         # (the program stops there: no case runs)
                     continue
                 for c in n.cases:
                     if c.values is None:
                         t = Type(subject.kind, 0, False, subject.name)
                     else:
-                        t = Type("interface" if c.values in self.ifaces else "record", 0, False, c.values)
+                        t = Type("interface" if c.values in self.ifaces else "struct", 0, False, c.values)
                     self.new_copy(c, t)
             elif isinstance(n, IsType) and n.var:
-                self.new_copy(n, Type("interface" if n.type in self.ifaces else "record", 0, False, n.type))
+                self.new_copy(n, Type("interface" if n.type in self.ifaces else "struct", 0, False, n.type))
 
     def new_copy(self, node, t):
         self.n += 1
@@ -7700,18 +7700,18 @@ class Compiler:
         t = self.ftype(fd)
         if self.fcoll(fd) is not None:
             return "rt_map"
-        return f"r_{t}" if t in self.records or t in self.ifaces or t.startswith(OPT) else CSCALAR[t]
+        return f"r_{t}" if t in self.structs or t in self.ifaces or t.startswith(OPT) else CSCALAR[t]
 
     def field_shape(self, e):
         """The extents of the array field that `e` (`a.f`, `a.f[i]`) names, or None when it is a single value."""
-        for fd in self.records[self.types[id(e.base)].name].fields:
+        for fd in self.structs[self.types[id(e.base)].name].fields:
             if fd.name == e.field:
                 return self.shape_of(fd)
         return None
 
-    def record_block(self, name):
-        """The C struct of a record, how it is copied, freed, made with its defaults and printed (`point(x=1.0, y=2.0)`)."""
-        r = self.records[name]
+    def struct_block(self, name):
+        """The C type of a struct, how it is copied, freed, made with its defaults and printed (`point(x=1.0, y=2.0)`)."""
+        r = self.structs[name]
         out = []
         decls = [f"{self.field_ctype(fd)} m_{fd.name}{f'[{max(self.count_of(fd), 1)}]' if fd.dims else ''};" for fd in r.fields]
         out.append("typedef struct { " + " ".join(decls) + f" }} r_{name};")
@@ -7753,13 +7753,13 @@ class Compiler:
                 kk, vk = KEYKINDS[fc.args[0]], VALKINDS[fc.args[1]] if fc.kind == "map" else -1
                 body.append(f"memset(&{m}, 0, sizeof {m}); {m}.kk = {kk}; {m}.vk = {vk};")
                 continue
-            if id(fd) in self.filled:                            # a record, interface value or text default, or an array of them
+            if id(fd) in self.filled:                            # a struct, interface value or text default, or an array of them
                 body.extend(self.fill_field("r", fd, self.filled[id(fd)][2]))
                 continue
-            if self.ftype(fd) in self.records or self.ftype(fd) in self.ifaces or self.fopt(fd) and fd.init is None:
+            if self.ftype(fd) in self.structs or self.ftype(fd) in self.ifaces or self.fopt(fd) and fd.init is None:
                 value = f"d_{self.ftype(fd)}()"
             elif fd.init is not None:
-                value = self.field_default(fd, self.records, r)
+                value = self.field_default(fd, self.structs, r)
             elif fd.type == "string":
                 value = 'rt_str_new("", 0, 0)'
             else:
@@ -7776,10 +7776,10 @@ class Compiler:
         for i, fd in enumerate(r.fields):
             ft = self.ftype(fd)
             writer = "rt_write_collection" if self.fcoll(fd) is not None else \
-                f"w_{ft}" if ft in self.records or ft in self.ifaces or self.fopt(fd) else WRITERS[ft]
+                f"w_{ft}" if ft in self.structs or ft in self.ifaces or self.fopt(fd) else WRITERS[ft]
             label = f'rt_write_str({c_string((", " if i else "") + fd.name + "=")});'
             if fd.dims and len(fd.dims) > 1:                     # a matrix, by rows
-                kind = f"ra_{fd.type}" if fd.type in self.records or fd.type in self.ifaces else fd.type
+                kind = f"ra_{fd.type}" if fd.type in self.structs or fd.type in self.ifaces else fd.type
                 parts.append(f"{label} {{ rt_{kind}_arr v = {self.view_of(f'r.m_{fd.name}', self.shape_of(fd))}; rt_write_{kind}_arr(&v); }}")
             elif fd.dims:
                 parts.append(f'{label} rt_write_str("["); for (int i = 0; i < {fd.dims[0].value}; i++) {{ if (i) rt_write_str(", "); '
@@ -7797,8 +7797,8 @@ class Compiler:
         yet (as Boreas finds it when asked to print), and `chk_<name>` stops with its message about printing."""
         out = []
         reach = lambda t: t in self.ifaces or self.has_iface.get(t)
-        if any(self.fopt(fd) and reach(self.fbase(fd)) for fd in self.records.get(name, type("", (), {"fields": []})).fields):
-            self.refuse(f"an optional field of a record that can hold an interface value (in '{name}')")
+        if any(self.fopt(fd) and reach(self.fbase(fd)) for fd in self.structs.get(name, type("", (), {"fields": []})).fields):
+            self.refuse(f"an optional field of a struct that can hold an interface value (in '{name}')")
         if name in self.ifaces:
             cases = " ".join(f"case {i + 1}: return un_{r}(&v->u.m_{r}, prefix, out);" for i, r in enumerate(self.members[name]) if self.has_iface[r])
             out.append(f"static const char *un_{name}(const r_{name} *v, const char *prefix, char *out) {{ switch (v->tag) {{ {cases} default: return NULL; }} }}")
@@ -7806,7 +7806,7 @@ class Compiler:
             out.append(f"static void chk_{name}(r_{name} v, int line) {{ switch (v.tag) {{ {cases} default: break; }} }}")
             return out
         body = []
-        for fd in self.records[name].fields:
+        for fd in self.structs[name].fields:
             if not reach(fd.type):
                 continue
             n = self.count_of(fd)
@@ -7824,13 +7824,13 @@ class Compiler:
         return out
 
     def type_code(self):
-        """All the C types: each record and interface after the types it is made of."""
+        """All the C types: each struct and interface after the types it is made of."""
         out = []
         for n in self.type_order:
             if n.startswith(OPT):
                 out.extend(self.optional_block(n[len(OPT):]))
             else:
-                out.extend(self.iface_block(n) if n in self.ifaces else self.record_block(n))
+                out.extend(self.iface_block(n) if n in self.ifaces else self.struct_block(n))
         done = set()
         ifuncs = [f for idef in self.ifaces.values() for f in idef.functions.values()]
         for f in [*all_functions(self), *ifuncs]:              # what a function with several results gives back
@@ -7851,7 +7851,7 @@ class Compiler:
         """The struct of an optional value of type `base` (`has` says whether there is one), how it is copied and freed when the
         value owns text, and how it prints (`null` when absent)."""
         name = OPT + base
-        ct = f"r_{base}" if base in self.records else CSCALAR[base]
+        ct = f"r_{base}" if base in self.structs else CSCALAR[base]
         out = [f"typedef struct {{ bool has; {ct} v; }} r_{name};"]
         if self.deep[name]:
             if base == "string":
@@ -7862,13 +7862,13 @@ class Compiler:
             out.append(f"static r_{name} rt_copy_rec_{name}(r_{name} a) {{ r_{name} c = a; if (a.has) {{ {copy} }} return c; }}")
             out.append(f"static void rt_set_rec_{name}(r_{name} *dst, r_{name} src) {{ r_{name} c = rt_copy_rec_{name}(src); "
                        f"rt_free_rec_{name}(dst); *dst = c; }}")
-        writer = f"w_{base}" if base in self.records else WRITERS[base]
+        writer = f"w_{base}" if base in self.structs else WRITERS[base]
         out.append(f"static r_{name} d_{name}(void) {{ r_{name} r; memset(&r, 0, sizeof r); return r; }}")
         out.append(f'static void w_{name}(r_{name} o) {{ if (o.has) {writer}(o.v); else rt_write_str("null"); }}')
         return out
 
     def iface_block(self, name):
-        """The struct of an interface (a tag, 0 for nothing assigned yet, and a union of the records that fit it), how it is
+        """The struct of an interface (a tag, 0 for nothing assigned yet, and a union of the structs that fit it), how it is
         copied, freed and printed, and its arrays."""
         types = []
         members = self.members[name]
@@ -7890,7 +7890,7 @@ class Compiler:
         return types
 
     def interface_code(self):
-        """For each function an interface lists, the function that looks at the tag and calls the function of the record held.
+        """For each function an interface lists, the function that looks at the tag and calls the function of the struct held.
         Returns (the prototypes, the dispatching functions)."""
         protos, bodies = [], []
         for name, idef in self.ifaces.items():
@@ -7914,7 +7914,7 @@ class Compiler:
         return protos, bodies
 
     def array_code(self, name):
-        """The array of a record or interface `name`: elements start as `d_<name>()`, and are freed one by one if they own anything."""
+        """The array of a struct or interface `name`: elements start as `d_<name>()`, and are freed one by one if they own anything."""
         out = []
         free = f"for (int64_t i = 0; i < a->n; i++) rt_free_rec_{name}(&a->data[i]); " if self.deep[name] else ""
         out.append(f"typedef struct {{ r_{name} *data; int64_t shape[3]; int rank; int64_t n; }} rt_ra_{name}_arr;")

@@ -1,8 +1,8 @@
-! arrays of records: fixed size, elements and their fields, copies, literals, parameters
-record pt
+! arrays of structs: fixed size, elements and their fields, copies, literals, parameters
+struct pt
   real :: x = 1.5
   string :: name = "a"
-end record
+end struct
 
 function total(pt[] :: v) -> real
   real :: s = 0.0

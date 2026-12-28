@@ -1,4 +1,4 @@
-! A record that holds mixed shapes in a field of an interface type, and the inline `is` test.
+! A struct that holds mixed shapes in a field of an interface type, and the inline `is` test.
 !
 ! `figure[3] :: items` can hold circles and rectangles alike. Each element starts unassigned,
 ! so set it before using it. `if x is circle as c then` runs when `x` holds a circle; `c` is a
@@ -9,7 +9,7 @@ interface figure
   function area(self) -> real
 end interface
 
-record circle is figure
+struct circle is figure
   real :: r = 1.0
 
   function name(self) -> string
@@ -19,9 +19,9 @@ record circle is figure
   function area(self) -> real
     return 3.14159 * self.r ** 2
   end function
-end record
+end struct
 
-record rect is figure
+struct rect is figure
   real :: w = 1.0
   real :: h = 1.0
 
@@ -32,12 +32,12 @@ record rect is figure
   function area(self) -> real
     return self.w * self.h
   end function
-end record
+end struct
 
-record scene
+struct scene
   figure[3] :: items
   int :: count = 0
-end record
+end struct
 
 subroutine add(inout scene :: s, figure :: f)
   @s.count = s.count + 1

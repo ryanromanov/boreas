@@ -95,7 +95,7 @@ class FunctionTests(unittest.TestCase):
         self.assertAlmostEqual(float(out[2].strip("[]").split(",")[0]), math.atan2(0.5, 1.0))
 
     def test_new_functions_are_allowed_in_field_defaults(self):
-        out = run_bor("record r\n  real :: a = hypot(3.0, 4.0)\n  int :: n = floor(2.7)\nend record\n"
+        out = run_bor("struct r\n  real :: a = hypot(3.0, 4.0)\n  int :: n = floor(2.7)\nend struct\n"
                       "program t\n  r :: x\n  println(x.a, x.n)\nend program\n")
         self.assertEqual(out, ["5.0 2"])
 

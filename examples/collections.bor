@@ -26,12 +26,12 @@ function distinct(string[] :: words) -> set[string]
   return s
 end function
 
-! A record can hold them; a field starts empty.
-record inventory
+! A struct can hold them; a field starts empty.
+struct inventory
   string :: owner = "shop"
   map[string, int] :: stock
   set[string] :: tags
-end record
+end struct
 
 program demo
   map[string, int] :: age
@@ -91,7 +91,7 @@ program demo
   copy["extra"] = 1
   println(has(count, "extra"), has(copy, "extra"))    ! false true
 
-  ! Parameters, results and record fields.
+  ! Parameters, results and struct fields.
   map[string, int] :: tally
   call bump(@tally, "x")
   call bump(@tally, "x")

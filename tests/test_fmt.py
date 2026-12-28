@@ -22,12 +22,12 @@ return w * h
 end function
 end module
 
-record point
+struct point
 real :: x
 function norm(self) -> real
 return sqrt(self.x ** 2)
 end function
-end record
+end struct
 
 interface shape
 function area(self) -> real
@@ -56,12 +56,12 @@ end program
   end function
 end module
 
-record point
+struct point
   real :: x
   function norm(self) -> real
     return sqrt(self.x ** 2)
   end function
-end record
+end struct
 
 interface shape
   function area(self) -> real

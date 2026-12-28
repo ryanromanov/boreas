@@ -4,10 +4,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.navigation import definition, hover
 from test_lsp import URI, open_doc, talk
 
-SRC = """record point
+SRC = """struct point
   real :: x
   real :: y
-end record
+end struct
 
 module shapes
   public const real :: scale = 2.0
@@ -63,7 +63,7 @@ class DefinitionTests(unittest.TestCase):
     def test_procedure_record_module_and_import(self):
         line = "  total = area(p.x, sqrt) * scale"
         self.assertEqual(target(line, "area"), at("function area(real :: side, function(real :: x) -> real :: f) -> real", "area"))
-        self.assertEqual(target("  p = point(x = 1.0, y = 2.0)", "point"), at("record point", "point"))
+        self.assertEqual(target("  p = point(x = 1.0, y = 2.0)", "point"), at("struct point", "point"))
         self.assertEqual(target(line, "scale"), at("  public const real :: scale = 2.0", "scale"))
         self.assertEqual(target("  use shapes: scale", "shapes"), at("module shapes", "shapes"))
 
@@ -94,7 +94,7 @@ class HoverTests(unittest.TestCase):
         line = "  total = area(p.x, sqrt) * scale"
         self.assertEqual(self.text(line, "area"),
                          "```boreas\nfunction area(real :: side, function(real :: x) -> real :: f) -> real\n```")
-        self.assertEqual(self.text("  point :: p", "point"), "```boreas\nrecord point\n  real :: x\n  real :: y\nend record\n```")
+        self.assertEqual(self.text("  point :: p", "point"), "```boreas\nstruct point\n  real :: x\n  real :: y\nend struct\n```")
         self.assertEqual(self.text(line, "x"), "```boreas\nreal :: x\n(field of point)\n```")
 
     def test_builtin(self):

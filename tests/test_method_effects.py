@@ -1,4 +1,4 @@
-"""A function cannot change a module variable through a record's subroutine either."""
+"""A function cannot change a module variable through a struct's subroutine either."""
 import os, sys, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 from test_fortran import run_bor
@@ -6,7 +6,7 @@ from boreas.lexer import LangError
 
 MOD = '''module box
   public int :: hits
-  public record tally
+  public struct tally
     int :: n = 0
     subroutine grow(inout self, int :: by)
       @self.n = self.n + by
@@ -17,7 +17,7 @@ MOD = '''module box
     subroutine show(self)
       println(self.n)
     end subroutine
-  end record
+  end struct
   public tally :: total
 %s
 end module

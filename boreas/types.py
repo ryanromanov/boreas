@@ -1,7 +1,7 @@
 """The static types of Boreas, as the type checker (typecheck.py) and, later, the C emitter use them.
 
 A `Type` is a kind, a rank (0 for a single value, 1 or more for an array, -1 for an array whose rank is not known
-yet), whether it is optional (`T?`), and, for records and interfaces, a name. UNKNOWN means "not worked out": it
+yet), whether it is optional (`T?`), and, for structs and interfaces, a name. UNKNOWN means "not worked out": it
 never makes an error, it only means the checker has no answer."""
 import re
 from dataclasses import dataclass
@@ -76,7 +76,7 @@ def promote(a, b):
 
 def parse(typ, scope=None, rank=0):
     """The Type of a declared type: a name such as `real`, `real?` or `point`, an array type such as `real[,]`, or a
-    MapType, SetType, ArrayOf or ProcType. `scope` (with `records` and `interfaces`) resolves record names; `rank` is
+    MapType, SetType, ArrayOf or ProcType. `scope` (with `structs` and `interfaces`) resolves struct names; `rank` is
     the rank to give a plain name (a declaration's dimensions)."""
     if isinstance(typ, ProcType):
         return Type("proc")
@@ -102,6 +102,6 @@ def parse(typ, scope=None, rank=0):
         return Type(base, rank, optional)
     if scope is not None and base in getattr(scope, "interfaces", {}):
         return Type("interface", rank, optional, base)
-    if scope is not None and base in getattr(scope, "records", {}):
-        return Type("record", rank, optional, base)
+    if scope is not None and base in getattr(scope, "structs", {}):
+        return Type("struct", rank, optional, base)
     return UNKNOWN

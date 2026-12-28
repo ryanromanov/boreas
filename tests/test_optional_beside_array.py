@@ -7,9 +7,9 @@ from test_compile import same_as_saved
 
 KINDS = {"int8": ("5", "2"), "int16": ("5", "2"), "int32": ("5", "2"), "int": ("5", "2"), "real32": ("0.1", "2.0"), "real": ("0.1", "2.0"),
          "complex": ("cmplx(1.0, 2.0)", "cmplx(0.0, 1.0)"), "logical": ("true", "false"), "string": ('"x"', '"y"')}
-DEFS = """record box
+DEFS = """struct box
   V? :: x
-end record
+end struct
 function hits(V[] :: x, V? :: k) -> int
   return count(x == k)
 end function

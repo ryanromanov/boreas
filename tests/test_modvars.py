@@ -66,7 +66,7 @@ class ModuleVariableTests(unittest.TestCase):
               "module m\n  int :: n\n  function f() -> int\n    @n = 1\n    return n\n  end function\nend module\n")
 
     def test_arrays_and_records(self):
-        src = ("module bank\n  record acct\n    int :: total\n  end record\n"
+        src = ("module bank\n  struct acct\n    int :: total\n  end struct\n"
                "  public int[3] :: slots\n  public acct :: main\n"
                "  public subroutine put(int :: i)\n    @slots[i] = i * 10\n"
                "    @main.total = main.total + i\n  end subroutine\nend module\n")

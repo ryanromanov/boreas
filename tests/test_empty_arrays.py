@@ -7,7 +7,7 @@ from test_compile import same_as_saved
 
 KINDS = {"int8": "5", "int16": "5", "int32": "5", "int": "5", "real32": "0.1", "real": "0.1", "complex": "cmplx(1.0, 2.0)",
          "logical": "true", "string": '"x"'}
-DEFS = """record box
+DEFS = """struct box
   map[string, V[]] :: m
   int :: n = 1
   function many(self, V[] :: x) -> int
@@ -16,7 +16,7 @@ DEFS = """record box
   subroutine tell(self, V[] :: x)
     println("tell", x, size(x))
   end subroutine
-end record
+end struct
 interface counter
   function many(self, V[] :: x) -> int
   subroutine tell(self, V[] :: x)

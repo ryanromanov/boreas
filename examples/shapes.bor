@@ -1,6 +1,6 @@
-! Functions in records, interfaces and select type.
+! Functions in structs, interfaces and select type.
 !
-! An interface lists the functions a caller needs. Any record that has them can be
+! An interface lists the functions a caller needs. Any struct that has them can be
 ! used as that interface: `figure` below holds circles and rectangles alike, and
 ! `f.area()` runs the function of whichever one it holds. `is figure` is optional,
 ! but when it is written it is checked.
@@ -10,7 +10,7 @@ interface figure
   function area(self) -> real
 end interface
 
-record circle is figure
+struct circle is figure
   string :: label = "circle"
   real :: r = 1.0
 
@@ -25,9 +25,9 @@ record circle is figure
   subroutine grow(inout self, real :: factor)      ! not part of figure: only a circle has it
     @self.r = self.r * factor
   end subroutine
-end record
+end struct
 
-record rect is figure
+struct rect is figure
   string :: label = "rect"
   real :: w = 1.0
   real :: h = 1.0
@@ -39,7 +39,7 @@ record rect is figure
   function area(self) -> real
     return self.w * self.h
   end function
-end record
+end struct
 
 ! Shared behavior is an ordinary function over the interface.
 subroutine describe(figure :: f)
@@ -61,7 +61,7 @@ program shapes
   end do
   println("total =", fixed(total, 3))
 
-  ! select type finds the record a value holds. The default case is required.
+  ! select type finds the struct a value holds. The default case is required.
   select type all[2] as p
     case rect
       println("width of the rect:", p.w)

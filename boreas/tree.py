@@ -14,7 +14,7 @@ STATEMENTS = [P.Decl, P.Assign, P.If, P.Do, P.DoEach, P.DoWhile, P.Where, P.Sele
               P.Call, P.Allocate, P.Deallocate, P.Comment]
 EXPRESSIONS = [P.Num, P.Str, P.Bool, P.Var, P.Null, P.ArrayLit, P.MatrixLit, P.Marked, P.CollLit, P.Gen, P.Slice,
                P.Apply, P.Unary, P.Binary, P.Arm, P.SelectExpr, P.FieldAccess, P.NamedArg, P.IsType]
-STRUCTURE = [P.RecordDef, P.InterfaceDef, P.Case, P.Function, P.Program, P.Use, P.Module, P.Unit]
+STRUCTURE = [P.StructDef, P.InterfaceDef, P.Case, P.Function, P.Program, P.Use, P.Module, P.Unit]
 
 
 def register(kind, cls):

@@ -5,11 +5,11 @@ from test_interfaces import DEFS
 from boreas.lexer import LangError
 
 SCENE = DEFS + """
-record scene
+struct scene
   figure[2] :: items
   figure :: highlight
   int :: count = 0
-end record
+end struct
 """
 
 
@@ -36,7 +36,7 @@ class InterfaceFieldTests(unittest.TestCase):
         self.assertIn("assigned", str(cm.exception))
 
     def test_a_record_that_does_not_fit_is_refused(self):
-        defs = SCENE + "\nrecord blob\n  int :: n = 1\nend record\n"
+        defs = SCENE + "\nstruct blob\n  int :: n = 1\nend struct\n"
         with self.assertRaises(LangError) as cm:
             run("  scene :: sc\n  sc.highlight = blob()", defs)
         self.assertIn("figure", str(cm.exception))
@@ -73,13 +73,13 @@ class InterfaceFieldTests(unittest.TestCase):
         self.assertEqual(out, ["27.0 1"])
 
     def test_an_interface_field_cannot_be_optional(self):
-        defs = DEFS + "\nrecord holder\n  figure? :: f\nend record\n"
+        defs = DEFS + "\nstruct holder\n  figure? :: f\nend struct\n"
         with self.assertRaises(LangError) as cm:
             run("  println(1)", defs)
         self.assertIn("cannot be optional", str(cm.exception))
 
     def test_an_array_field_of_an_interface_needs_a_literal_size(self):
-        defs = DEFS + "\nrecord holder\n  figure[n] :: f\nend record\n"
+        defs = DEFS + "\nstruct holder\n  figure[n] :: f\nend struct\n"
         with self.assertRaises(LangError) as cm:
             run("  println(1)", defs)
         self.assertIn("needs a literal size", str(cm.exception))

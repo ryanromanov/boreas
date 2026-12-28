@@ -1,8 +1,8 @@
-! Complex numbers: Python's own arithmetic, mixed with whole numbers and reals, arrays, records, results, and the functions (sqrt, exp, log, sin ...) and the errors
-record phasor
+! Complex numbers: Python's own arithmetic, mixed with whole numbers and reals, arrays, structs, results, and the functions (sqrt, exp, log, sin ...) and the errors
+struct phasor
   complex :: amp
   real :: freq = 50.0
-end record
+end struct
 
 function rotate(complex :: z, real :: angle) -> complex
   return z * cmplx(cos(angle), sin(angle))

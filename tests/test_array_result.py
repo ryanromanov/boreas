@@ -47,9 +47,9 @@ end function""", "  println(grid(2))")
         self.assertEqual(run_bor(src), ["[1.0, 2.0, 3.0]"])
 
     def test_strings_and_records(self):
-        src = """record pt
+        src = """struct pt
   int :: x
-end record
+end struct
 function names() -> string[]
   return ["a", "bc"]
 end function

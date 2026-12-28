@@ -1,10 +1,10 @@
-! A whole array field of records assigned, and given to a record's constructor.
-record point
+! A whole array field of structs assigned, and given to a struct's constructor.
+struct point
   real :: x = 0.0
-end record
-record path
+end struct
+struct path
   point[2] :: pts
-end record
+end struct
 program p
   path :: q
   q.pts = [point(1.0), point(2.0)]

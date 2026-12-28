@@ -1,10 +1,10 @@
-! A short tour of Boreas: output, reading text, optional values, callbacks and records.
+! A short tour of Boreas: output, reading text, optional values, callbacks and structs.
 ! Run it with:  boreas examples/tour.bor
 
-record reading
+struct reading
   string :: label
   real :: value
-end record
+end struct
 
 ! ---- Callbacks -------------------------------------------------------------
 ! A parameter can be a procedure. Its signature is written inline (the names are
@@ -79,7 +79,7 @@ program tour
   println("temperatures:", temps)
   println("mean:", fixed(sum(temps) / size(temps), 2))
 
-  ! A record is a value, read and written with a dot.
+  ! A struct is a value, read and written with a dot.
   reading :: r = parse_reading("kitchen: 21.5")
   println(r.label, "is", r.value)
 

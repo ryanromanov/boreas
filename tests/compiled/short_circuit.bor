@@ -4,14 +4,14 @@ module settings
   public const logical :: often = none > 0 and 10 / none > 2
 end module
 
-record box
+struct box
   int :: n
   logical :: ok = true or 1 / 0 > 0
   function big(self) -> logical
     println("big?")
     return self.n > 2
   end function
-end record
+end struct
 
 function yes(string :: who) -> logical
   println("asked", who)

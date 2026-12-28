@@ -1,7 +1,7 @@
-! Two sections of one array field of a record passed as inout in the same call.
-record vec
+! Two sections of one array field of a struct passed as inout in the same call.
+struct vec
   real[4] :: v
-end record
+end struct
 subroutine two(inout real[] :: a, inout real[] :: b)
   @a = 1.0
   @b = 2.0

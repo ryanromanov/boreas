@@ -260,7 +260,7 @@ BUILTIN_RULES.update({
 VALUE_DEPENDENT = set()          # functions whose type depends on a value: there are none now (see D77)
 
 
-SETTLES = (*T.NUMBERS, "logical", "string", "record", "interface")      # the kinds of array `[]` can become
+SETTLES = (*T.NUMBERS, "logical", "string", "struct", "interface")      # the kinds of array `[]` can become
 
 
 def empty_literal(e):
@@ -350,7 +350,7 @@ class Checker:
         self.map_fields = {}            # id(`r.m[k]`) -> the type of the map that is a field
         self.printed = ()               # ids of the arguments of the println being looked at
         self.where = {}                 # error -> the statement it was found in
-        self.mixed_items = {}           # id(array literal) -> (its item types, line, statement): records of more than one type in it
+        self.mixed_items = {}           # id(array literal) -> (its item types, line, statement): structs of more than one type in it
         self.homes = {}                 # id(array literal) -> the type of array it is stored in, passed as or returned as
         self.line = 0                   # the line of the statement being looked at
         self.stmt = None                # ... and the statement itself
@@ -385,20 +385,20 @@ class Checker:
         out = list(u.functions.values())
         for mod in u.modules.values():
             out += mod.functions.values()
-            for r in mod.records.values():
+            for r in mod.structs.values():
                 out += r.functions.values()
-        for r in u.records.values():
+        for r in u.structs.values():
             out += r.functions.values()
         return out + [s.func for s in self.linked.starters]
 
-    def record_def(self, name):
-        """The record called `name` seen here, or else the one record of that name in the file: a module's variable can be of a
-        record the module keeps to itself (`use bank: main`, then `main.total`)."""
-        rdef = self.scope.records.get(name)
+    def struct_def(self, name):
+        """The struct called `name` seen here, or else the one struct of that name in the file: a module's variable can be of a
+        struct the module keeps to itself (`use bank: main`, then `main.total`)."""
+        rdef = self.scope.structs.get(name)
         if rdef is not None:
             return rdef
         u = self.unit
-        found = {id(r): r for r in list(u.records.values()) + [r for m in u.modules.values() for r in m.records.values()] if r.name == name}
+        found = {id(r): r for r in list(u.structs.values()) + [r for m in u.modules.values() for r in m.structs.values()] if r.name == name}
         return next(iter(found.values())) if len(found) == 1 else None
 
     def slot_home(self, slot):
@@ -406,7 +406,7 @@ class Checker:
         linked = self.linked
         for sc in list(linked.owner.values()) + list(linked.scopes.values()):
             for name, other in sc.consts.items():
-                if other is slot and sc.records is not None and isinstance(typ_base(slot[0]), str) and typ_base(slot[0]) in sc.records:
+                if other is slot and sc.structs is not None and isinstance(typ_base(slot[0]), str) and typ_base(slot[0]) in sc.structs:
                     return sc
         return None
 
@@ -416,7 +416,7 @@ class Checker:
         if rank == 0 and slot[2]:
             rank = slot[4] if len(slot) > 4 else -1
         t = parse(typ, scope, max(rank, 0))
-        if not t.known and len(slot) > 3 and slot[3] == "module":     # `use bank: main`: of a record only the module sees
+        if not t.known and len(slot) > 3 and slot[3] == "module":     # `use bank: main`: of a struct only the module sees
             home = self.slot_home(slot)
             if home is not None and home is not scope:
                 t = parse(typ, home, max(rank, 0))
@@ -480,12 +480,12 @@ class Checker:
                     what = ("a constant", "a variable") if const else ("a variable", "a constant")
                     self.error(f"'{node.name}' is {what[0]} on line {line} and {what[1]} here: give one of them another name", node)
             elif isinstance(node, IsType) and node.var:
-                env[node.var] = Type("interface" if node.type in scope.interfaces else "record", 0, False, node.type)
+                env[node.var] = Type("interface" if node.type in scope.interfaces else "struct", 0, False, node.type)
             elif isinstance(node, SelectType):
                 env[node.var] = UNKNOWN
         self.check_blocks(body, {}, {}, first, set())
         self.scope = scope
-        self.mixed = {}              # select expressions whose arms are records of several types, in the statement being checked
+        self.mixed = {}              # select expressions whose arms are structs of several types, in the statement being checked
         over = {}                    # id(statement) -> the names a select type or `is` gives its copy, with their types there
         for s in statements_in(body):
             self.line = getattr(s, "line", 0) or self.line
@@ -510,12 +510,12 @@ class Checker:
                 if c.values is None:
                     t = subject if subject.known else UNKNOWN
                 else:
-                    t = Type("interface" if c.values in scope.interfaces else "record", 0, False, c.values)
+                    t = Type("interface" if c.values in scope.interfaces else "struct", 0, False, c.values)
                 yield s.var, t, c.body
         elif isinstance(s, If):
             for cond, body in s.branches:
                 if isinstance(cond, IsType) and cond.var:
-                    yield cond.var, Type("interface" if cond.type in scope.interfaces else "record", 0, False, cond.type), body
+                    yield cond.var, Type("interface" if cond.type in scope.interfaces else "struct", 0, False, cond.type), body
 
     @staticmethod
     def operands(s):
@@ -571,8 +571,8 @@ class Checker:
                 return UNKNOWN
             if self.plain(t) and t.kind in ("map", "set"):
                 self.error(f"a {t.kind} cannot be used with '{e.op}'", e)
-            if self.plain(t) and t.kind in ("record", "interface"):
-                self.error(f"records cannot be used with '{e.op}'; use their fields", e)
+            if self.plain(t) and t.kind in ("struct", "interface"):
+                self.error(f"structs cannot be used with '{e.op}'; use their fields", e)
             if e.op == "not":
                 self.need_logical(t)
             return LOGICAL.with_rank(t.rank) if e.op == "not" else t.unwrapped()
@@ -623,7 +623,7 @@ class Checker:
             if len(ts) == 1:
                 return ts[0].unwrapped() if ts[0].optional else ts[0]      # (the body says whether the value may be missing)
             if ts and all(t.known and t.rank <= 1 for t in ts):          # `(k, -k do k = 1, 3)`: one kind
-                if len({t.kind for t in ts}) == 1 and ts[0].kind != "record":
+                if len({t.kind for t in ts}) == 1 and ts[0].kind != "struct":
                     return Type(ts[0].kind, 0)
                 if all(t.is_number for t in ts):           # (the literal holding it says if the kinds are wrong)
                     kind = ts[0].kind
@@ -650,8 +650,8 @@ class Checker:
                     what = f"a {kt.kind}"
                 elif kt.known and kt.kind == "null":
                     what = "a null"
-                elif self.plain(kt) and kt.kind == "record" and self.record_def(kt.name) is not None:
-                    name = self.record_def(kt.name).name
+                elif self.plain(kt) and kt.kind == "struct" and self.struct_def(kt.name) is not None:
+                    name = self.struct_def(kt.name).name
                     what = ("an " if name[0] in "aeiou" else "a ") + name
                 if what:
                     self.error(f"a {'key' if e.kind == 'map' else 'member'} must be a single integer or string, not {what}", e)
@@ -671,8 +671,8 @@ class Checker:
 
     def select_type(self, e):
         """The one type of the arms of a select expression (every arm must fit, also one that never runs): a number written out
-        takes the kind of the others, `null` or an optional arm makes it optional, and a record next to an interface value is
-        one. Records of several types wait for the place they are stored in (`settle_select`)."""
+        takes the kind of the others, `null` or an optional arm makes it optional, and a struct next to an interface value is
+        one. Structs of several types wait for the place they are stored in (`settle_select`)."""
         nodes = [arm.value for arm in e.arms]
         known = [t for x in nodes if not isinstance(x, CollLit) and self.plain(t := self.type_of_node(x)) and t.kind in ("map", "set")]
         for x in nodes:
@@ -686,8 +686,8 @@ class Checker:
                 self.types[id(x)] = known[0]
         self.bare_empty(nodes)
         ts = [self.type_of_node(x) for x in nodes]
-        items = [self.record_items(x) if not t.known else None for x, t in zip(nodes, ts)]
-        if any(items) and all(i or t.known and t.rank > 0 and t.kind in ("record", "interface") for i, t in zip(items, ts)):
+        items = [self.struct_items(x) if not t.known else None for x, t in zip(nodes, ts)]
+        if any(items) and all(i or t.known and t.rank > 0 and t.kind in ("struct", "interface") for i, t in zip(items, ts)):
             ranks = {(1 if isinstance(x, ArrayLit) else 2) if i else t.rank for x, i, t in zip(nodes, items, ts)}
             if len(ranks) == 1:                              # [circle(1.0), square(2.0)] in an arm: waits for the place too
                 for x in nodes:
@@ -717,7 +717,7 @@ class Checker:
             kind = self.one_kind([n for x, _ in full for n in self.number_leaves(x)], "arms of the select expression", e)
             return Type(kind, rank, optional) if kind is not None else UNKNOWN
         kinds = {t.kind for _, t in full}
-        if kinds <= {"record", "interface"}:
+        if kinds <= {"struct", "interface"}:
             names = {t.name for _, t in full if t.kind == "interface"}
             if len(names) == 1:
                 target = Type("interface", rank, False, names.pop())
@@ -734,7 +734,7 @@ class Checker:
         return UNKNOWN
 
     def settle_select(self, node, target):
-        """A select expression whose arms are records of several types, stored where an interface is declared."""
+        """A select expression whose arms are structs of several types, stored where an interface is declared."""
         if id(node) in self.mixed and target.known and target.kind == "interface":
             _, ts, rank = self.mixed.pop(id(node))
             problem = next((p for t in ts if (p := self.conform_problem(target.element(), t)
@@ -744,11 +744,11 @@ class Checker:
             else:
                 self.types[id(node)] = target.with_rank(rank)
 
-    def record_items(self, x):
-        """The types of the items of an array literal of records or interface values, else None."""
+    def struct_items(self, x):
+        """The types of the items of an array literal of structs or interface values, else None."""
         items = x.items if isinstance(x, ArrayLit) else [i for row in x.rows for i in row] if isinstance(x, MatrixLit) else ()
         ts = [self.type_of_node(i) for i in items]
-        return ts if ts and all(t.known and t.rank == 0 and not t.optional and t.kind in ("record", "interface") for t in ts) else None
+        return ts if ts and all(t.known and t.rank == 0 and not t.optional and t.kind in ("struct", "interface") for t in ts) else None
 
     @staticmethod
     def number_leaves(x):
@@ -796,7 +796,7 @@ class Checker:
             return UNKNOWN
         if not all(t.known and t.rank >= 0 for t in inner):
             return UNKNOWN
-        wrong = next((t for t in inner if t.kind in ("record", "interface", "file")), None)
+        wrong = next((t for t in inner if t.kind in ("struct", "interface", "file")), None)
         if wrong is not None:
             self.error(f"a map holds numbers, text, logicals, sets and arrays, not {article_for(wrong.name or wrong.kind)}", e)
             return UNKNOWN
@@ -984,13 +984,13 @@ class Checker:
         """Remember the array literal `e` when its items have more than one type (numbers of several kinds are `one_kind`'s)."""
         nodes = leaves(e.items if type(e) is ArrayLit else [x for row in e.rows for x in row])
         ts = [t for x in nodes if (t := self.type_of_node(x)).kind != "null" and not empty_literal(x)]
-        if all(t.known for t in ts) and all(t.kind in ("record", "interface", "string", "logical", *T.NUMBERS) for t in ts) \
+        if all(t.known for t in ts) and all(t.kind in ("struct", "interface", "string", "logical", *T.NUMBERS) for t in ts) \
                 and len({("number" if t.kind in T.NUMBERS else t.kind, t.name) for t in ts}) > 1:
             self.mixed_items[id(e)] = (ts, self.line, self.stmt)
             self.keep.append(e)
 
     def mixed_literals(self):
-        """An array holds one type (`[1, "a"]` is a mistake): records of different types go together only into an array of an interface they all fit."""
+        """An array holds one type (`[1, "a"]` is a mistake): structs of different types go together only into an array of an interface they all fit."""
         for key, (ts, line, stmt) in self.mixed_items.items():
             home = self.homes.get(key, UNKNOWN)
             name = lambda t: t.name or t.kind
@@ -998,14 +998,14 @@ class Checker:
                 items = [replace(t, rank=0, optional=False) for t in ts]
                 message = next((p for t in items if (p := self.conform_problem(home.element(), t) or self.assign_problem(home.element(), t)
                                                      or (t.kind == "interface" and t.name != home.name and f"cannot assign {t.name} to {home.name}"))), None)
-            elif home.kind == "record":
+            elif home.kind == "struct":
                 message = f"cannot assign {next(name(t) for t in ts if t.name != home.name)} to {home.name}"
             else:
                 kind = lambda t: ("number" if t.kind in T.NUMBERS else t.kind, t.name)
                 first, other = ts[0], next(t for t in ts if kind(t) != kind(ts[0]))
                 message = next((p for t in ts if home.known and home.kind in T.SCALAR_KINDS
                                 and (p := self.assign_problem(home.element(), replace(t, rank=0, optional=False)))), None) or f"the items of the array literal have different types ({name(first)} and {name(other)})"
-                if {first.kind, other.kind} <= {"record", "interface"}:
+                if {first.kind, other.kind} <= {"struct", "interface"}:
                     message += "; only an array of an interface they fit can hold both"
             if message:
                 self.line, self.stmt = line, stmt
@@ -1158,11 +1158,11 @@ class Checker:
                 and isinstance(e.args[0], Var) and self.alloc.get(e.args[0].name) is False:
             self.error(f"'{e.args[0].name}' is not an allocatable array", e, len(name))
             return LOGICAL
-        if e.bracket and name not in env and (name in scope.funcs or name in scope.records or name in ELEMENTAL_OR_BUILTIN()):
+        if e.bracket and name not in env and (name in scope.funcs or name in scope.structs or name in ELEMENTAL_OR_BUILTIN()):
             self.error(f"'{name}' is not an array; call a function with parentheses: {name}(...)", e, len(name))
             return UNKNOWN
-        if name not in scope.records and any(isinstance(a, NamedArg) for a in e.args):
-            self.error("named arguments are only for building records", e, len(name))
+        if name not in scope.structs and any(isinstance(a, NamedArg) for a in e.args):
+            self.error("named arguments are only for building structs", e, len(name))
             return UNKNOWN
         if name in scope.funcs and scope.funcs[name].is_sub:
             self.error(f"'{name}' is a subroutine; use 'call {name}(...)'", e, len(name))
@@ -1173,10 +1173,10 @@ class Checker:
             if problem:
                 self.error(problem, e, len(name))
                 return UNKNOWN
-        if name in scope.records:
+        if name in scope.structs:
             if not e.bracket:
-                self.construct_problem(scope.records[name], e)
-            return Type("record", 0, False, name)
+                self.construct_problem(scope.structs[name], e)
+            return Type("struct", 0, False, name)
         if name in scope.funcs:
             if not scope.funcs[name].is_sub:
                 self.check_call(scope.funcs[name], arg_nodes, e)
@@ -1429,9 +1429,9 @@ class Checker:
             return
         if t.rank > 0:
             return self.error("select case needs an integer, string or logical value, got array", node)
-        if t.kind in ("real", "record"):
+        if t.kind in ("real", "struct"):
             return self.error(f"select case needs an integer, string or logical value, got "
-                              f"{t.name if t.kind == 'record' else t.kind}", node)
+                              f"{t.name if t.kind == 'struct' else t.kind}", node)
         if t.kind not in T.INTEGERS and t.kind not in ("string", "logical"):
             return
         want = "int" if t.kind in T.INTEGERS else t.kind
@@ -1684,7 +1684,7 @@ class Checker:
     def scalar_problem(self, name, args):
         """What is wrong with single values given to a built-in that wants others (all of them plain int, real, logical or
         string: an array might be empty, and then Boreas never looks at its elements)."""
-        if name == "merge" and len(args) == 3 and all(t.known and t.kind in ("record", "interface") for t in args[:2]) and args[0].name != args[1].name:
+        if name == "merge" and len(args) == 3 and all(t.known and t.kind in ("struct", "interface") for t in args[:2]) and args[0].name != args[1].name:
             return f"merge(): both values must have the same type, got {args[0].name} and {args[1].name}"
         if not args or not all(a.known and a.rank == 0 and not a.optional and a.kind in ("int", "real", "logical", "string")
                                for a in args):
@@ -1796,16 +1796,16 @@ class Checker:
             if (plain_base or section) and bt.rank > 0:
                 self.error(f"'{e.base.name}' is an array; pick one element before using a field", e)
             elif plain_base and bt.rank == 0 and bt.kind in T.SCALAR_KINDS:
-                self.error(f"'{e.base.name}' is not a record", e)
-        if not bt.known or bt.rank != 0 or bt.kind not in ("record", "interface"):
+                self.error(f"'{e.base.name}' is not a struct", e)
+        if not bt.known or bt.rank != 0 or bt.kind not in ("struct", "interface"):
             return UNKNOWN
         scope = self.scope
         if bt.kind == "interface" and self.plain_place(e.base):
             self.interface_use(e.base, bt, e.field, e.args is not None and not e.bracket, e)
-        if e.args is not None and not e.bracket:                       # a record's function: x.area(...)
-            owner = (self.record_def(bt.name) if bt.kind == "record" else scope.interfaces.get(bt.name))
+        if e.args is not None and not e.bracket:                       # a struct's function: x.area(...)
+            owner = (self.struct_def(bt.name) if bt.kind == "struct" else scope.interfaces.get(bt.name))
             f = owner.functions.get(e.field) if owner is not None else None
-            if f is not None and f.is_sub and bt.kind == "record" and not bt.optional:
+            if f is not None and f.is_sub and bt.kind == "struct" and not bt.optional:
                 self.error(f"'{e.field}' is a subroutine; use 'call ...{e.field}(...)'", e)
                 return UNKNOWN
             if f is not None:
@@ -1814,9 +1814,9 @@ class Checker:
                 return UNKNOWN
             its = self.linked.scopes.get(id(f), scope)
             return self.over_elements(parse(f.ret, its), [typ for typ, _, _ in f.params[1:]], [self.type_of_node(a) for a in arg_nodes], its)
-        if bt.kind != "record":
+        if bt.kind != "struct":
             return UNKNOWN
-        rdef = self.record_def(bt.name)
+        rdef = self.struct_def(bt.name)
         if rdef is None:
             return UNKNOWN
         field = next((d for d in rdef.fields if d.name == e.field), None)
@@ -1860,7 +1860,7 @@ class Checker:
             return None
         from .values import describe_array_type
         rank = typ.count(",") + 1
-        if vt.rank == 0 and (vt.kind in T.SCALAR_KINDS or vt.kind in ("null", "record")):
+        if vt.rank == 0 and (vt.kind in T.SCALAR_KINDS or vt.kind in ("null", "struct")):
             return f"{describe_array_type(typ)}, not {vt}"
         if vt.rank > 0 and vt.rank != rank:
             return f"{describe_array_type(typ)}, not a {vt.rank}-dimensional array"
@@ -1900,12 +1900,12 @@ class Checker:
             self.settle_empty(node, ft)
             vt = self.type_of_node(node)
             if isinstance(field.dims, list) and field.dims:
-                if self.plain(vt) and (vt.kind in T.SCALAR_KINDS or vt.kind in ("record", "interface")) \
+                if self.plain(vt) and (vt.kind in T.SCALAR_KINDS or vt.kind in ("struct", "interface")) \
                         and all(isinstance(d, Num) and isinstance(d.value, int) for d in field.dims):
-                    got = self.record_def(vt.name).name if vt.kind == "record" and self.record_def(vt.name) else vt.kind
+                    got = self.struct_def(vt.name).name if vt.kind == "struct" and self.struct_def(vt.name) else vt.kind
                     if vt.kind != "interface":
                         return f"{label} is an array of shape {fmt_shape([d.value for d in field.dims])}, got {got}"
-                problem = self.assign_problem(ft, vt) if ft.kind in ("record", "interface") and vt.rank > 0 else None
+                problem = self.assign_problem(ft, vt) if ft.kind in ("struct", "interface") and vt.rank > 0 else None
                 return f"{label}: {problem}" if problem else None
             problem = self.assign_problem(ft, vt, node) or self.conform_problem(ft, vt)
             return f"{label}: {problem}" if problem else None
@@ -1939,17 +1939,17 @@ class Checker:
 
     def check_operands(self, e, lt, rt):
         op = e.op
-        if op != "??" and lt.rank == rt.rank == 0 and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"record", "interface"} \
-                and {lt.kind, rt.kind} & {"record", "interface"}:
-            self.error(f"records cannot be used with '{op}'; use their fields")
+        if op != "??" and lt.rank == rt.rank == 0 and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"struct", "interface"} \
+                and {lt.kind, rt.kind} & {"struct", "interface"}:
+            self.error(f"structs cannot be used with '{op}'; use their fields")
             return
         if op in ("and", "or"):
             self.need_logical(lt)
             self.need_logical(rt)
             return
-        if op in ("==", "/=", "<", "<=", ">", ">=") and lt.known and rt.known and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"record", "interface"} \
-                and {lt.kind, rt.kind} & {"record", "interface"}:
-            self.error(f"records cannot be used with '{op}'; use their fields")      # (arrays of them too)
+        if op in ("==", "/=", "<", "<=", ">", ">=") and lt.known and rt.known and {lt.kind, rt.kind} <= T.SCALAR_KINDS | {"struct", "interface"} \
+                and {lt.kind, rt.kind} & {"struct", "interface"}:
+            self.error(f"structs cannot be used with '{op}'; use their fields")      # (arrays of them too)
             return
         if op in ("==", "/=", "<", "<=", ">", ">="):
             def category(t):
@@ -1969,8 +1969,8 @@ class Checker:
             if op == "+" and lt.kind == "string" and rt.kind == "string":
                 return
             for t in (lt, rt):
-                if t.kind in ("record", "interface"):
-                    self.error(f"records cannot be used with '{op}'; use their fields")
+                if t.kind in ("struct", "interface"):
+                    self.error(f"structs cannot be used with '{op}'; use their fields")
                     return
                 if t.kind in ("string", "logical", "file"):
                     self.error(f"operator '{op}' needs numbers, got {t.kind}")
@@ -1980,11 +1980,11 @@ class Checker:
                 self.error(f"operator '{op}' works on integers, got {lt.kind} and {rt.kind}")
 
     def conform_problem(self, target, value):
-        """A record stored where an interface is declared, when it lacks a function the interface lists (or has it with another
+        """A struct stored where an interface is declared, when it lacks a function the interface lists (or has it with another
         signature): Boreas's words, or None."""
-        if not (target.known and value.known and target.kind == "interface" and value.kind == "record" and target.rank == value.rank >= 0):
+        if not (target.known and value.known and target.kind == "interface" and value.kind == "struct" and target.rank == value.rank >= 0):
             return None
-        idef, rdef = self.scope.interfaces.get(target.name), self.record_def(value.name)
+        idef, rdef = self.scope.interfaces.get(target.name), self.struct_def(value.name)
         if idef is None or rdef is None:
             return None
         from .values import conformance
@@ -2071,7 +2071,7 @@ class Checker:
         (None when there is none, as for a function's result): then a narrowing without a conversion is a problem too."""
         if node is not False:
             problem = self.assign_problem(target, value)
-            if not problem and target.optional and target.kind == "record" and value.kind == "record" and value.rank == 0:
+            if not problem and target.optional and target.kind == "struct" and value.kind == "struct" and value.rank == 0:
                 problem = self.assign_problem(target.unwrapped(), value.unwrapped())
             return problem or self.narrowing_problem(target, value, node) or self.division_problem(target, value, node)
         simple = T.NUMBERS + ("string", "logical")
@@ -2079,36 +2079,36 @@ class Checker:
             return f"cannot assign null to {target.name} (an interface value cannot be optional)"
         if value.known and value.kind == "null" and self.plain(target):
             typ = target.kind if target.kind in T.SCALAR_KINDS else \
-                self.record_def(target.name).name if target.kind == "record" and self.record_def(target.name) else None
+                self.struct_def(target.name).name if target.kind == "struct" and self.struct_def(target.name) else None
             return f"cannot assign null to {typ} (declare it '{typ}?' to allow null)" if typ else None
         if self.plain(target) and self.plain(value) and "file" in (target.kind, value.kind) and target.kind != value.kind \
                 and target.kind in T.SCALAR_KINDS and value.kind in T.SCALAR_KINDS:
             return f"cannot assign {value.kind} to {target.kind}"
-        if self.plain(target) and self.plain(value) and "record" in (target.kind, value.kind) or \
+        if self.plain(target) and self.plain(value) and "struct" in (target.kind, value.kind) or \
                 self.plain(target) and target.kind == "interface" and self.plain(value) and value.kind in T.SCALAR_KINDS:
             def shown(t):                                   # how type_of (values.py) names it
-                if t.kind == "record":
-                    rdef = self.record_def(t.name)
+                if t.kind == "struct":
+                    rdef = self.struct_def(t.name)
                     return rdef.name if rdef is not None else None
                 return t.kind if t.kind in T.SCALAR_KINDS else None
-            if target.kind == "record" and value.kind == "interface" and self.record_def(target.name) is not None:
-                name = self.record_def(target.name).name
-                return f"cannot assign a {value.name} to {name}: it may be another record; test it first (if x is {name} as y then)"
+            if target.kind == "struct" and value.kind == "interface" and self.struct_def(target.name) is not None:
+                name = self.struct_def(target.name).name
+                return f"cannot assign a {value.name} to {name}: it may be another struct; test it first (if x is {name} as y then)"
             if target.kind == "interface" or value.kind == "interface":
                 return f"cannot assign {value.kind} to {target.name}" if value.kind in T.SCALAR_KINDS else None
             a, b = shown(target), shown(value)
-            if a is None or b is None or (target.kind == value.kind == "record"
-                                          and self.record_def(target.name) is self.record_def(value.name)):
+            if a is None or b is None or (target.kind == value.kind == "struct"
+                                          and self.struct_def(target.name) is self.struct_def(value.name)):
                 return None
             return f"cannot assign {b} to {a}"
         if target.known and value.known and target.rank == value.rank > 0 and (
-                target.kind in ("record", "interface") and value.kind in T.SCALAR_KINDS or target.kind in T.SCALAR_KINDS and value.kind in ("record", "interface")):
+                target.kind in ("struct", "interface") and value.kind in T.SCALAR_KINDS or target.kind in T.SCALAR_KINDS and value.kind in ("struct", "interface")):
             return f"cannot assign {value.name or value.kind} to {target.name or target.kind}"
-        if target.known and value.known and target.kind == value.kind == "record" and target.rank == value.rank > 0:
-            a, b = self.record_def(target.name), self.record_def(value.name)
+        if target.known and value.known and target.kind == value.kind == "struct" and target.rank == value.rank > 0:
+            a, b = self.struct_def(target.name), self.struct_def(value.name)
             return f"cannot assign {b.name} to {a.name}" if a is not None and b is not None and a is not b else None
-        if target.known and value.known and target.kind == "record" and value.kind == "interface" and target.rank == value.rank > 0:
-            return f"cannot assign an array of {value.name} to an array of {target.name}: an element may be another record"
+        if target.known and value.known and target.kind == "struct" and value.kind == "interface" and target.rank == value.rank > 0:
+            return f"cannot assign an array of {value.name} to an array of {target.name}: an element may be another struct"
         if not (target.known and value.known) or target.kind not in simple or value.kind not in simple:
             return None
         if target.rank == 0 and value.rank > 0:
@@ -2129,7 +2129,7 @@ class Checker:
     WIDTH = {"int8": 0, "int16": 1, "int32": 2, "int": 3, "real32": 4, "real": 5, "complex": 6}
 
     def convert(self, node, target, literal=False):
-        """Record that the number `node` (a single value or an array) is converted to `target` where it is used: the
+        """Struct that the number `node` (a single value or an array) is converted to `target` where it is used: the
         emitter reads this. A narrowing (an `int` stored in an `int32`) is checked against the value when it happens, so it
         is not recorded, except for a literal next to an int32, which is an int32 from the start."""
         t = self.types.get(id(node))
@@ -2202,7 +2202,7 @@ class Checker:
             return
         hint = ""
         if isinstance(base, Var) and base.name in getattr(self, "select_names", ()):     # case default of a select type
-            hint = f"; in this case '{base.name}' may be any {bt.name}, so give the record a case of its own to use the rest of it"
+            hint = f"; in this case '{base.name}' may be any {bt.name}, so give the struct a case of its own to use the rest of it"
         if not is_call:
             self.error(f"'{name}' is not available through {bt.name}: a value of an interface type has only the functions it lists{hint}", node)
         elif name not in owner.functions:
@@ -2419,8 +2419,8 @@ class Checker:
             self.error(f"'{s.name}' is a function; use it in an expression", s)
         if isinstance(s, Call) and s.receiver is not None:
             rt = self.types.get(id(s.receiver))
-            if rt is not None and self.plain(rt) and rt.kind == "record":
-                rdef = self.record_def(rt.name)
+            if rt is not None and self.plain(rt) and rt.kind == "struct":
+                rdef = self.struct_def(rt.name)
                 f = rdef.functions.get(s.name) if rdef is not None else None
                 if f is not None and not f.is_sub:
                     self.error(f"'{s.name}' is a function; use it in an expression", s)
@@ -2454,16 +2454,16 @@ class Checker:
             self.check_alias(s, env)
             rt = self.types.get(id(s.receiver)) if s.receiver is not None else None
             if rt is not None and rt.known and not rt.optional and rt.kind != "interface":
-                if rt.rank == 0 and rt.kind == "record":
-                    rdef = self.record_def(rt.name)
+                if rt.rank == 0 and rt.kind == "struct":
+                    rdef = self.struct_def(rt.name)
                     if rdef is not None and s.name not in rdef.functions:
-                        self.error(f"record {rdef.name} has no function '{s.name}'", s)
+                        self.error(f"struct {rdef.name} has no function '{s.name}'", s)
                 elif rt.rank > 0 or rt.kind in T.SCALAR_KINDS or rt.kind in ("map", "set"):
                     self.error(f"a {'array' if rt.rank > 0 else rt.kind} has no function '{s.name}'", s)
             if rt is not None and rt.known and rt.kind == "interface" and rt.rank == 0 and self.plain_place(s.receiver):
                 self.interface_use(s.receiver, rt, s.name, True, s)
-            if rt is not None and rt.known and rt.kind == "record" and rt.rank == 0 and s.receiver_mark and self.write_name(s.receiver):
-                rdef = self.record_def(rt.name)
+            if rt is not None and rt.known and rt.kind == "struct" and rt.rank == 0 and s.receiver_mark and self.write_name(s.receiver):
+                rdef = self.struct_def(rt.name)
                 f = rdef.functions.get(s.name) if rdef is not None else None
                 if f is not None and f.is_sub and f.params and f.params[0][2] in ("out", "inout"):
                     kind = self.fixed.get(root_name(s.receiver))
@@ -2473,7 +2473,7 @@ class Checker:
         if isinstance(s, Decl) and not isinstance(s.type, (MapType, SetType)):
             from .values import DEFAULTS, base_type
             base = base_type(s.type)
-            if base not in DEFAULTS and base not in self.scope.records and base not in self.scope.interfaces:
+            if base not in DEFAULTS and base not in self.scope.structs and base not in self.scope.interfaces:
                 self.error(f"unknown type '{base}'", s)                   # Boreas's own words when the declaration runs
             elif base in self.scope.interfaces and base not in DEFAULTS:
                 if s.type != base:
@@ -2482,7 +2482,7 @@ class Checker:
                 and isinstance(s.target.base, Apply) and not s.target.base.bracket and s.target.base.name not in env \
                 and s.target.base.name in self.scope.funcs:
             bt = self.type_of_node(s.target.base)
-            if bt.known and bt.rank == 0 and bt.kind == "record":
+            if bt.known and bt.rank == 0 and bt.kind == "struct":
                 return self.error("cannot assign to a field of a computed value", s)
         if isinstance(s, Assign):
             self.convert(s.value, self.type_of_node(s.target))
@@ -2538,14 +2538,14 @@ class Checker:
             self.check_procedure_values(s.name, s.args, s)
         elif isinstance(s, Call) and s.receiver is not None:
             rt = self.type_of_node(s.receiver)
-            owner = None if not rt.known or rt.rank != 0 else self.record_def(rt.name) if rt.kind == "record" else \
+            owner = None if not rt.known or rt.rank != 0 else self.struct_def(rt.name) if rt.kind == "struct" else \
                 self.scope.interfaces.get(rt.name) if rt.kind == "interface" else None
             f = owner.functions.get(s.name) if owner is not None else None
             if f is not None:
                 self.check_values(f, s.args, s)
 
     def check_values(self, f, args, node):
-        """A call `x.f(...)` of a record's or an interface's function: each value goes into its parameter as in any other call."""
+        """A call `x.f(...)` of a struct's or an interface's function: each value goes into its parameter as in any other call."""
         if len(args) <= len(f.params) - 1:
             scope = self.linked.scopes.get(id(f), self.scope)
             self.check_passed([(typ, intent, f"argument '{pname}'", pname) for typ, pname, intent in f.params[1:]], args, scope, node, f)
@@ -2569,14 +2569,14 @@ class Checker:
 
     def changed_problem(self, who, a, ptype, atype):
         """Why the variable `a` cannot be passed to an `out` or `inout` parameter of type `ptype`, or None: it must have exactly
-        that type (a record's variable may also go where an interface it fits is declared). An optional one that was tested is
+        that type (a struct's variable may also go where an interface it fits is declared). An optional one that was tested is
         no exception: the procedure works on the variable itself."""
         if not isinstance(a, (Var, Apply, FieldAccess)) or not (ptype.known and atype.known) or min(ptype.rank, atype.rank) < 0 \
-                or not ({ptype.kind, atype.kind} <= {*T.SCALAR_KINDS, "record", "interface"}) or ptype.optional:
+                or not ({ptype.kind, atype.kind} <= {*T.SCALAR_KINDS, "struct", "interface"}) or ptype.optional:
             return None
         from .printer import expr as text
-        if ptype.kind == "interface" and atype.kind == "record" and ptype.rank == atype.rank == 0 and not atype.optional:
-            rdef, idef = self.record_def(atype.name), self.scope.interfaces.get(ptype.name)
+        if ptype.kind == "interface" and atype.kind == "struct" and ptype.rank == atype.rank == 0 and not atype.optional:
+            rdef, idef = self.struct_def(atype.name), self.scope.interfaces.get(ptype.name)
             if rdef is None or idef is None:
                 return None
             from .values import conformance

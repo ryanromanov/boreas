@@ -180,10 +180,10 @@ class ParseTests(unittest.TestCase):
 
     def test_parameters_results_and_fields_parse(self):
         parse("function f(map[string, int] :: m, set[int] :: s) -> map[string, int]\n  return m\nend function\n"
-              "record r\n  set[string] :: tags\nend record\nprogram t\nend program\n")
+              "struct r\n  set[string] :: tags\nend struct\nprogram t\nend program\n")
 
     def test_a_field_has_no_default_and_no_optional(self):
-        self.refused("record r\n  map[string, int] :: m = x\nend record\nprogram t\nend program\n", "starts empty")
+        self.refused("struct r\n  map[string, int] :: m = x\nend struct\nprogram t\nend program\n", "starts empty")
         self.refused("function f(map[string, int]? :: m) -> int\n  return 1\nend function\nprogram t\nend program\n",
                      "optional map is not supported")
 
@@ -200,7 +200,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(show("  int :: map = 3\n  int :: set = 4\n  println(map + set)", ""), ["7"])
 
     def test_an_array_of_a_record_called_map_still_works(self):
-        src = "record map\n  int :: a = 1\nend record\nprogram t\n  map[3] :: x\n  println(size(x))\nend program\n"
+        src = "struct map\n  int :: a = 1\nend struct\nprogram t\n  map[3] :: x\n  println(size(x))\nend program\n"
         self.assertEqual(run_bor(src), ["3"])
 
     def test_inside_functions_and_record_functions(self):
@@ -242,11 +242,11 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(run_bor(src), ["2"])
 
 
-BOOK = """record book
+BOOK = """struct book
   int :: pages = 1
   map[string, int] :: stock
   set[string] :: tags
-end record
+end struct
 """
 
 
@@ -410,10 +410,10 @@ class FieldTests(unittest.TestCase):
             run_with(BOOK, '  book :: b\n  b.tags["x"] = 1')
 
     def test_a_record_function_can_use_its_collection(self):
-        src = ("record counter\n  map[string, int] :: n\n\n  function total(self) -> int\n    int :: t = 0\n"
+        src = ("struct counter\n  map[string, int] :: n\n\n  function total(self) -> int\n    int :: t = 0\n"
                "    allocatable string[] :: ks\n    int :: i\n    ks = keys(self.n)\n    do i = 1, size(ks)\n"
                "      t = t + self.n[ks[i]]\n    end do\n    return t\n  end function\n\n"
-               "  subroutine bump(inout self, string :: k)\n    @self.n[k] = (get(self.n, k) ?? 0) + 1\n  end subroutine\nend record\n")
+               "  subroutine bump(inout self, string :: k)\n    @self.n[k] = (get(self.n, k) ?? 0) + 1\n  end subroutine\nend struct\n")
         out = run_bor(src + 'program t\n  counter :: c\n  call @c.bump("a")\n  call @c.bump("a")\n  call @c.bump("b")\n  println(c.total(), c.n)\nend program\n')
         self.assertEqual(out, ["3 {a: 2, b: 1}"])
 

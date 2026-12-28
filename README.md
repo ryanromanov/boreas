@@ -48,7 +48,7 @@ Each variable is declared on its own line, with an optional initial value:
     real[3] :: v = [1.0, 2.0, 3.0]
 
 A variable you don't give a value starts at its type's default: `0` for `int`, `0.0` for `real`,
-`0.0 + 0.0i` for `complex`, `false` for `logical` and `""` for `string`. Arrays and records start that way element by element
+`0.0 + 0.0i` for `complex`, `false` for `logical` and `""` for `string`. Arrays and structs start that way element by element
 and field by field. The one exception is an `out` parameter, which starts with no value: producing
 it is the subroutine's job, so reading it first, or never assigning it, is an error.
 
@@ -97,12 +97,14 @@ by their size:
 - **`integer` is now `int`.** Older programs that say `integer :: n` get an error that names the new spellings;
   `python3 tools/rename_integer.py FILE...` rewrites them (`--int32` keeps the old 32-bit meaning, for a program
   that relied on it, such as a hash that wraps).
+- **`record` is now `struct`.** Older programs that say `record point` get an error that names the new word;
+  `python3 tools/rename_record.py FILE...` rewrites them. `record` is an ordinary name now.
 - **Mixing widths widens** to the bigger one; an integer next to a real gives that real. Storing goes the same
   way: a value goes quietly into a kind at least as wide (`int8` into `int`, `real32` into `real`). Storing into a
   narrower one needs the conversion written out, as in Go and Swift, so the place where a value might not fit, or is
   rounded, shows: `int8 :: b = int8(n)` for an `int` `n`, `real32 :: s = real32(x)` for a `real` `x` ("cannot assign
   int to int8 without a conversion: write int8(n)" otherwise, before the program runs). An argument follows the same rule however the procedure is called: `f(n)`, a
-  record's or an interface's `a.f(n)`, or a procedure parameter. The conversion checks the
+  struct's or an interface's `a.f(n)`, or a procedure parameter. The conversion checks the
   value: `int8(300)` stops with "does not fit in int8". Number literals need none (`int8 :: b = 100`,
   `real32 :: s = 0.1`, `[1, 2, 3]`), nor do `nan()` and `infinity()`; a value that may be missing, stored in an
   optional variable (`int32? :: k = to_integer(s)`), is checked only when it is stored. A real never goes into an integer without
@@ -316,7 +318,7 @@ there is no literal syntax (`cmplx(re)` or an integer or real value widens when 
 
 Arrays are indexed, declared and allocated with square brackets; parentheses only mean a call or grouping:
 `a[i]`, `m[i, j]`, `a[2:5]`, `real[3] :: v`, `allocate g[n, 2]`, `allocatable real[,] :: m` (a comma for each
-dimension after the first), `t.tags[2]` for a record's array field, and `s[2:3]` for part of a string. A
+dimension after the first), `t.tags[2]` for a struct's array field, and `s[2:3]` for part of a string. A
 parameter says its rank: `real[,] :: m` is a two-dimensional array, `real[] :: v` a one-dimensional one, and
 `real :: x` one number; the rank is checked when the call is made, and callback signatures use the same forms
 (`function(real[]) -> real`). The older Fortran-style spellings (`a(i)`, `real :: v(3)`, `allocate g(n)`,
@@ -569,7 +571,7 @@ place it goes to: a variable, a parameter, a result, a map's entry, or the array
     names = []
     names = [names, "ann"]          ! one longer; size(names) is 1
 
-The elements can be records, or values of an interface, so a program need not know how many there will be:
+The elements can be structs, or values of an interface, so a program need not know how many there will be:
 
     allocatable city[] :: cities
     cities = []
@@ -578,7 +580,7 @@ The elements can be records, or values of an interface, so a program need not kn
     allocatable figure[] :: figures           ! circles and boxes, say
     figures = [circle(1.0), box(2.0, 3.0)]
 
-`allocate cities[100]` makes 100 records with their default values; the elements of an array of an interface start unassigned.
+`allocate cities[100]` makes 100 structs with their default values; the elements of an array of an interface start unassigned.
 Every `a = [a, x]` copies the whole array: for many thousands of elements, `allocate` the size once instead.
 
 A module can hold an allocatable array too (`public allocatable int[] :: data`). Because every
@@ -604,19 +606,19 @@ the result (a comma for each extra dimension: `[,]` is two dimensions) and `retu
     f = frequencies(8)              ! allocates f, as with split
     println(sum(frequencies(4)))
 
-Any element type works (numbers, complex, strings, records), and each element is converted to it
+Any element type works (numbers, complex, strings, structs), and each element is converted to it
 (`return [1, 2]` from a `-> real[]` function gives reals). The rank has to match, and the array
 returned must be allocated. Procedure signatures (`function(real) -> real`) cannot return arrays yet.
 
-## Records
+## Structs
 
-A record groups named fields. Records are defined at the top level or inside a module, one
+A struct groups named fields. Structs are defined at the top level or inside a module, one
 field per line, with no default values:
 
-    record point
+    struct point
       real :: x
       real :: y
-    end record
+    end struct
 
     point :: p = point(1.0, 2.0)           ! all fields, in order
     point :: q = point(y = 2.0, x = 1.0)   ! or by name, in any order
@@ -624,45 +626,45 @@ field per line, with no default values:
     p.x = 3.0
     println(p.x + q.y, p)
 
-- A record is a value: assigning one, passing it, or returning it copies it, so two variables never
-  share fields. Records can hold other records and fixed-size array fields (`int[3] :: tags` or `real[2, 2] :: g`,
-  with a literal size), and you can make arrays of records (`point[10] :: pts`).
-  An array holds one type of record: `[circle(1.0), square(2.0)]` is allowed only where an array of an interface both
+- A struct is a value: assigning one, passing it, or returning it copies it, so two variables never
+  share fields. Structs can hold other structs and fixed-size array fields (`int[3] :: tags` or `real[2, 2] :: g`,
+  with a literal size), and you can make arrays of structs (`point[10] :: pts`).
+  An array holds one type of struct: `[circle(1.0), square(2.0)]` is allowed only where an array of an interface both
   fit is wanted (`shape[2] :: s = [circle(1.0), square(2.0)]`), and is an error reported before running anywhere else.
   The same goes for any items of different types: `[1, "a"]` is an error, while `[1, 2.5]` is an array of reals.
-- Fields start at their type's default value (see Declarations), nested records and array fields
+- Fields start at their type's default value (see Declarations), nested structs and array fields
   included, so `point :: p` is a usable zero point. A field may declare its own default with a
   constant expression (literals, `const` names from the same module, arithmetic, array literals,
-  record constructors, and built-in functions such as `sqrt`; not variables or your own functions):
+  struct constructors, and built-in functions such as `sqrt`; not variables or your own functions):
 
-      record config
+      struct config
         int :: count = 5
         real :: scale = 1.0
         logical :: verbose
-      end record
+      end struct
 
       config :: c                    ! count = 5, scale = 1.0, verbose = false
       config :: d = config(scale = 2.5)
 
   A constructor overrides defaults, and fields it leaves out keep them.
-- `const point :: origin = point(0.0, 0.0)` makes a read-only record. Writing a field of a `const`
-  record or an `in` parameter is an error.
+- `const point :: origin = point(0.0, 0.0)` makes a read-only struct. Writing a field of a `const`
+  struct or an `in` parameter is an error.
 - A write to a field of an `out` or `inout` parameter needs `@`, like any write the caller sees:
-  `@p.x = p.x + dx`. An `out` record parameter starts with no values, except for fields that
+  `@p.x = p.x + dx`. An `out` struct parameter starts with no values, except for fields that
   declare a default, and must have every field assigned before the subroutine returns. Reading one before that, or an array field while any element
-  that is read has no value, is an error. Two fields of one record may be passed as separate `out`/`inout` arguments;
-  the same field twice (or a record and one of its fields) is an aliasing error. Elements of one array may be passed in the same way:
+  that is read has no value, is an error. Two fields of one struct may be passed as separate `out`/`inout` arguments;
+  the same field twice (or a struct and one of its fields) is an aliasing error. Elements of one array may be passed in the same way:
   `call bump(@a[i], @a[j].x)` is an error only when `i` and `j` are equal, which is checked when the call runs.
-- Records cannot be compared or used in arithmetic (compare the fields) and cannot be `select` subjects.
-  An array of them can be `allocatable` (see Allocatable arrays), but a field of a record cannot. In a module, a
-  record is private unless marked `public`, and is imported by name: `use geometry: point`. See `examples/records.bor`.
+- Structs cannot be compared or used in arithmetic (compare the fields) and cannot be `select` subjects.
+  An array of them can be `allocatable` (see Allocatable arrays), but a field of a struct cannot. In a module, a
+  struct is private unless marked `public`, and is imported by name: `use geometry: point`. See `examples/structs.bor`.
 
-## Functions in records, interfaces and `select type`
+## Functions in structs, interfaces and `select type`
 
-A record can hold the functions that work on it. The first parameter is `self`, which has the record's type; write
-`inout self` for a subroutine that changes the record. Call them with a dot:
+A struct can hold the functions that work on it. The first parameter is `self`, which has the struct's type; write
+`inout self` for a subroutine that changes the struct. Call them with a dot:
 
-    record circle
+    struct circle
       real :: r = 1.0
 
       function area(self) -> real
@@ -672,31 +674,31 @@ A record can hold the functions that work on it. The first parameter is `self`, 
       subroutine grow(inout self, real :: factor)
         @self.r = self.r * factor
       end subroutine
-    end record
+    end struct
 
     circle :: c = circle(r = 2.0)
     println(c.area())
     call @c.grow(2.0)              ! c.r is now 4.0
 
-A function in a record is an ordinary function otherwise: the same parameter modes, `@` rules and `const`
-checks apply (`call @c.grow(2.0)` on a `const` record is an error). Two records can both have an `area`. A function
-and a field of one record cannot share a name, and a function can only be declared inside its record.
+A function in a struct is an ordinary function otherwise: the same parameter modes, `@` rules and `const`
+checks apply (`call @c.grow(2.0)` on a `const` struct is an error). Two structs can both have an `area`. A function
+and a field of one struct cannot share a name, and a function can only be declared inside its struct.
 
 An **interface** lists the functions a caller needs, with `self` standing for the value passed. A variable, array
-element, parameter or result whose type is an interface can hold any record that has those functions, and a call
-runs the function of the record it holds:
+element, parameter or result whose type is an interface can hold any struct that has those functions, and a call
+runs the function of the struct it holds:
 
     interface figure
       function area(self) -> real
     end interface
 
-    record rect is figure          ! `is` is optional; when written it is checked
+    struct rect is figure          ! `is` is optional; when written it is checked
       real :: w = 1.0
       real :: h = 1.0
       function area(self) -> real
         return self.w * self.h
       end function
-    end record
+    end struct
 
     subroutine report(figure :: f)
       println(f.area())
@@ -707,26 +709,26 @@ runs the function of the record it holds:
     all[2] = rect(w = 3.0, h = 4.0)
     call report(all[2])
 
-- A record fits an interface if it has every listed function with the same parameters (not counting `self`), modes
-  and result type. It may have more. `record rect is figure` says so out loud and is checked when the program loads;
+- A struct fits an interface if it has every listed function with the same parameters (not counting `self`), modes
+  and result type. It may have more. `struct rect is figure` says so out loud and is checked when the program loads;
   without it the check happens when a value is assigned or passed.
 - Only the listed functions are available through an interface value (a variable, element, parameter or function
   result), and its fields are not (`f.w` is an error). If you need a value, add a function that returns it.
-  `println` of an interface value still shows the whole record.
-- An interface value is a copy, like any record. An element that was never assigned cannot be used.
-- Assigning an interface value to a variable of a record type works when it holds that record right now, and is an
+  `println` of an interface value still shows the whole struct.
+- An interface value is a copy, like any struct. An element that was never assigned cannot be used.
+- Assigning an interface value to a variable of a struct type works when it holds that struct right now, and is an
   error when it holds another; `select type` is the way to ask first.
-- A variable of a record type can be passed to an `inout` or `out` parameter of an interface type (as Fortran allows
-  for `class(shape), intent(inout)`). The routine can change the record, or put in a new one of the same kind, but it
+- A variable of a struct type can be passed to an `inout` or `out` parameter of an interface type (as Fortran allows
+  for `class(shape), intent(inout)`). The routine can change the struct, or put in a new one of the same kind, but it
   is an error if it puts in a different kind (a `rect` into a `circle` variable).
-- A record field can have an interface type (`figure :: highlight`, `figure[2] :: items`). It starts unassigned,
+- A struct field can have an interface type (`figure :: highlight`, `figure[2] :: items`). It starts unassigned,
   and using it before it is set is an error, as for an interface variable. Only the interface's functions are
   available through it (`sc.items[1].area()`). See `examples/scene.bor`.
-- An interface cannot be named like a built-in (`shape` is one) or a record. Not supported yet:
+- An interface cannot be named like a built-in (`shape` is one) or a struct. Not supported yet:
   optional interface values (`figure?`).
 - Interfaces are exported and imported by name from a module (`public interface figure`, `use shapes: figure`).
 
-`select type` finds out which record an interface value holds:
+`select type` finds out which struct an interface value holds:
 
     select type all[2] as p
       case rect
@@ -737,22 +739,22 @@ runs the function of the record it holds:
         println("something else")
     end select
 
-`case default` is required, because a new record can fit an interface at any time. The default may be empty. A case
-that names a record matches exactly that record. A case that names an interface matches any record that fits it, and
+`case default` is required, because a new struct can fit an interface at any time. The default may be empty. A case
+that names a struct matches exactly that struct. A case that names an interface matches any struct that fits it, and
 inside it `p` has only that interface's functions:
 
     select type all[2] as p
       case circle                 ! a circle always takes this case
         println("radius", p.r)
-      case sized                  ! any other record with sized's functions
+      case sized                  ! any other struct with sized's functions
         println("area", p.area())
       case default
         println("something else")
     end select
 
-Record cases come first, then the first interface case that fits. In the default case `p` has the interface's type, so
+Struct cases come first, then the first interface case that fits. In the default case `p` has the interface's type, so
 it too has only the interface's functions: `p.r` there is an error before the program runs, even if the value happens to
-be a circle when it runs (give the record a case of its own). `p` is a
+be a circle when it runs (give the struct a case of its own). `p` is a
 copy: write it back (`all[2] = p`) to change the original. `break`, `exit` and `cycle` work as in `select case`.
 
 To test for one type, an `if` can ask directly:
@@ -760,7 +762,7 @@ To test for one type, an `if` can ask directly:
     if all[2] is rect as r then
       println("width", r.w)         ! r is a copy of the value, as a rect
     else if all[2] is sized as s then
-      println("area", s.area())     ! an interface name matches any record that fits it
+      println("area", s.area())     ! an interface name matches any struct that fits it
     else
       println("something else")
     end if
@@ -772,7 +774,7 @@ so variables with those names still work.
 
 ## Optional values
 
-A plain `int`, `real`, `logical`, `string` or record always holds a value. Add `?` to the type
+A plain `int`, `real`, `logical`, `string` or struct always holds a value. Add `?` to the type
 and the variable may instead be absent (`null`):
 
     int? :: n                       ! starts as null
@@ -802,21 +804,21 @@ and the variable may instead be absent (`null`):
       println(k + 1)                       ! fine: without a value the procedure has already returned
 
   So are `n /= null`, `n == 4`, `need(n)` and storing a plain value (`n = 4`), until `n` is set to something that may be
-  missing. This works for variables and parameters. A record's field and a module's variable are not remembered:
+  missing. This works for variables and parameters. A struct's field and a module's variable are not remembered:
   copy one into a variable and test that, or write `need(p.home).city`.
   A tested `string?` can be cut up too (`s[1:2]`, `s[i] = "x"`).
 - `??` is the loosest operator (`n ?? 0 + 1` is `n ?? (0 + 1)`), chains left to right, and only evaluates its right side
   when the left is null. A number on the right takes the kind of the optional on the left: `real32? :: x` with `x ?? 0.5`
   is a `real32`. Both sides are single values or both are arrays: `n ?? v` with an array `v` is an error.
 - `need(x)` is the value of `x`, and stops the program when there is none (`need(): there is no value (null)`):
-  `n = need(to_integer(s))`. It also reaches a field of an optional record, `need(p.home).city`. It takes a
+  `n = need(to_integer(s))`. It also reaches a field of an optional struct, `need(p.home).city`. It takes a
   single value, not an array, a map or a set. A function or variable of your own called `need` wins over it.
 - `in` parameters may be optional, and such arguments can be left off the end of a call
   (`step_or()` for `function step_or(int? :: step)`); they arrive as `null`. Only trailing ones can be left
   off; to skip one in the middle, pass `null`.
 - A function may return `-> int?` to say "no result" (`return null`).
-- Record fields can be optional (`address? :: home`); they start as `null`. To read a field
-  of one, write `need(p.home).city`; storing in one (`p.home.city = "Bergen"`) stops when `p.home` is null. A record still
+- Struct fields can be optional (`address? :: home`); they start as `null`. To read a field
+  of one, write `need(p.home).city`; storing in one (`p.home.city = "Bergen"`) stops when `p.home` is null. A struct still
   cannot contain itself, even optionally.
 - An array never holds null, so `null`, or an item that may be missing, is refused in an array literal (`[k, 1]`), except one
   that is printed directly (`println([k, 1])` writes `[null, 1]`). To keep track of missing values in an array,
@@ -865,17 +867,17 @@ width) or strings, and a map's values are single values (numbers, strings, logic
   `map[string, real]`): with an `int` variable `n`, a `map[string, int8]` takes `{"a": int8(n)}`, not `{"a": n}`. It works wherever a value is stored: an assignment, an argument, a result, a map value
   (`groups["fruit"] = {"apple", "pear"}`, or nested, `{"fruit": {"apple"}, "none": {}}`) and a comparison
   (`age == {}`). A key or member listed twice is an error. A literal on its own, like `println({"a": 1})`, shows
-  as written. A record field cannot have one as a default (it starts empty).
+  as written. A struct field cannot have one as a default (it starts empty).
 - Keys and members have the declared type too. In a `map[int8, int] :: q`, a number written out just works (`q[3]`) if it
   fits, an `int` variable is converted by name (`q[int8(n)]`), and a narrower one widens by itself. The same goes for
   `has`, `get`, `add` and `remove`. Reals, complex numbers and logicals cannot be keys.
 - `add` and `remove` are subroutines built in, so they are called with `call`, and mark the collection they change, like `call swap(@x, @y)`. `map` and
   `set` are not reserved: they are types only before `[` and a type name, so variables called `map` still work.
-- A map or set can be a parameter, a function result and a record field, as well as a local variable. A
+- A map or set can be a parameter, a function result and a struct field, as well as a local variable. A
   parameter is read-only by default (`in`) and is not copied (a module variable is, when it is given to a subroutine); `inout` changes the caller's map (`@m[k] = v`, or
   `call add(@m, k)`), and an `out` one starts empty. A result is copied into the variable it is assigned to. A
-  record field starts empty and is used like a variable (`b.stock["pen"] = 3`, `call add(@b.tags, "x")`);
-  copying a record copies its maps and sets too. They also work in a callback's signature
+  struct field starts empty and is used like a variable (`b.stock["pen"] = 3`, `call add(@b.tags, "x")`);
+  copying a struct copies its maps and sets too. They also work in a callback's signature
   (`function(map[string, int]) -> int :: f`).
 - One entry of a map can be passed to an `inout` or `out` parameter: `call bump(@count[w])` changes that entry
   (`inout` needs the key to exist; `out` creates it). Two entries with different keys are fine in one call; the
@@ -917,7 +919,7 @@ Which to use:
 
 - To hand back new values, write a function with results (see "Functions with several results" below):
   `(q, r) = divmod(17, 5)`.
-- To change something that already has a value (swap, sort, update a record), use `inout`.
+- To change something that already has a value (swap, sort, update a struct), use `inout`.
 - Use `out` when the caller owns the storage, such as an output array it already has, and for converted
   Fortran, where `intent(out)` is everywhere.
 
@@ -939,7 +941,7 @@ the call does not have to open `swap` to find out. An argument for an `out` / `i
 `@`, and no other argument may; a module variable's writes carry the same mark. Using `@` on anything else,
 or leaving it off, is an error (`boreas check` finds these without running). `call` stays on every call
 statement: a subroutine can also print, change a module variable or stop the program, none of which shows in
-its arguments. (The old keyword `update` is an error that points to `@`.) For a record's function the record
+its arguments. (The old keyword `update` is an error that points to `@`.) For a struct's function the struct
 is the first argument, so it is marked when the function changes it: `call @c.grow(2.0)`.
 Parameters default to `in` and cannot be assigned. An `in` parameter keeps the value it was given, also when the
 subroutine changes the module variable it came from. Functions only take
@@ -966,13 +968,13 @@ unpack them at the call:
   an argument, or a call on its own line are errors that tell you to unpack. It needs exactly as many targets
   as the function has results, and the same variable cannot appear twice. `boreas check` and the editor report
   these mistakes without running the program (for a plain call of a function it can see; a call on a
-  record or through a callback is only checked when it runs).
+  struct or through a callback is only checked when it runs).
 - Each result is converted to its declared type, as for a single result, and then assigned like any
   assignment (an array result into an `allocatable` target allocates it).
 - A target the caller sees (an `out` / `inout` parameter or a module variable) carries its own `@`, exactly
   as a single assignment does: `(@quotient, rest) = divmod(n, 5)`. A function cannot write a module variable.
-- Results can be any type: numbers, strings, records, arrays (`-> (real[] :: values, int :: n)`) or optional
-  (`int?`). They work for functions in records and in interfaces (a record fits when the result types
+- Results can be any type: numbers, strings, structs, arrays (`-> (real[] :: values, int :: n)`) or optional
+  (`int?`). They work for functions in structs and in interfaces (a struct fits when the result types
   match in order, names aside): `(lo, hi) = s.bounds()`.
 - A callback's signature can list several results too (see Procedure parameters below). Not supported:
   `return g()` to pass on another function's results, and subroutines (which keep `out` / `inout`). See
@@ -1069,7 +1071,7 @@ listed, and a change in either file is seen the next time.
 
 ### Types of the same name
 
-Two modules may each have a record or an interface of the same name. They are different types: a `point` of one module cannot be stored
+Two modules may each have a struct or an interface of the same name. They are different types: a `point` of one module cannot be stored
 in, or passed as, a `point` of the other, and mixing them up is an error reported before running.
 
 ### Module variables
@@ -1103,7 +1105,7 @@ A module's variables and constants get their starting values when the program st
 written (the modules a module uses come first). A starting value can call a function (`public int :: limit = read_limit()`) and can ask
 about the run (`argument(1)`, `read_line()`, `exists("a.txt")`, `random()`); building or checking the program does not run any of these.
 A function called for a starting value that uses a variable without one yet is an error reported before running. So is a constant whose
-value comes from such a call (`public const int :: limit = f(2)`), or from a variable, as a `case` value or in the default of a record's
+value comes from such a call (`public const int :: limit = f(2)`), or from a variable, as a `case` value or in the default of a struct's
 field: those must be known before the program runs.
 
 ## Compiling to a native program
@@ -1114,23 +1116,23 @@ field: those must be known before the program runs.
 The compiler handles the numeric core of the language so far: `int`, `int32`, `real`, `real32` and `logical` values and arrays of
 them (up to three dimensions, element by element or whole: `a = b * 2.0 + c`, bounds checked), `if`, `do`, `do while`,
 `exit`, `cycle`, `stop`, `return`, `print` and `println`, and functions and subroutines whose parameters are single
-values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); allocatable arrays, of records too (`allocate`, `deallocate`,
+values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); allocatable arrays, of structs too (`allocate`, `deallocate`,
 `allocated`, and `a = <array>` resizing them); array sections (`a[2:4]`, `m[:, 1]`, `a[8:1:-2]`, read and assigned, and as
 `in` arguments); also `size`, `maxval`, `minval`, `sum`, `product`,
 `dot_product` and `matmul` (arrays of whole numbers and reals, also of two kinds), the inverse and hyperbolic trigonometric functions, `atan2`,
 `erf`, `floor`, `ceiling`, `nint`, `aint`, `anint`, `sign`, `modulo`, `dim`, `int32`, `int64`, `real64`, `huge`, `epsilon`, `tiny`,
 and `reshape` (with the shape written out), `transpose`, `flatten`, `shape`, `merge`, `any`, `all`, `count`, `maxloc`,
-`minloc` (of vectors and matrices), `findloc`, `pack`, `spread`, `lbound`, `ubound` and `norm2` (added exactly, also of a `real32` array); the bit functions (`iand`, `ishft`, `btest`, `popcnt`, ... on whole numbers of every width), `to_integer`, `to_real` and `to_logical`, `nan`, `infinity`, `isnan` and `isinf` (also of an array, element by element); and records whose fields are numbers, logicals, text or other records (defaults, constructors with
+`minloc` (of vectors and matrices), `findloc`, `pack`, `spread`, `lbound`, `ubound` and `norm2` (added exactly, also of a `real32` array); the bit functions (`iand`, `ishft`, `btest`, `popcnt`, ... on whole numbers of every width), `to_integer`, `to_real` and `to_logical`, `nan`, `infinity`, `isnan` and `isinf` (also of an array, element by element); and structs whose fields are numbers, logicals, text or other structs (defaults, constructors with
 positional or named values, `p.x = ...`, `a.b.c`, printing, as `in` or `inout` parameters and as function results, as `out`
-parameters of a subroutine (assigned field by field, `@p.x = ...`, or whole; a field that is a record is assigned through
+parameters of a subroutine (assigned field by field, `@p.x = ...`, or whole; a field that is a struct is assigned through
 its own fields, `@p.home.city = ...`, or whole, and read whole only after statements of the body itself (not inside an `if`
-or a loop) have assigned all of its fields; the fields of a record field with a default can be read and assigned, `p.fin.y`;
+or a loop) have assigned all of its fields; the fields of a struct field with a default can be read and assigned, `p.fin.y`;
 an array field needs a default), and a
-record's own functions: `x.area()`, `call @x.grow(2)`; a call on a record or interface variable that cannot be made, such as one of no such function, of a subroutine or with the wrong number of arguments, stops there with its message). Text (ASCII only): `string` variables, parameters and results, `+`, the
+struct's own functions: `x.area()`, `call @x.grow(2)`; a call on a struct or interface variable that cannot be made, such as one of no such function, of a subroutine or with the wrong number of arguments, stops there with its message). Text (ASCII only): `string` variables, parameters and results, `+`, the
 comparisons, `s[i]`, `s[lo:hi]` (also assigned: `s[i] = "x"`, `s[lo:hi] = t`; of a `string?` too, once it is tested), `len`, `len_trim`, `trim`, `upper`, `lower`, `repeat`, `index`, `contains`, `starts_with`,
 `ends_with`, `scan`, `verify`, `replace`, `adjustl`, `adjustr`, `iachar`, and the formatting functions `text`, `tf`, `right`, `left`, `fixed`, `scientific` and `general` (with the
-`"fortran"` style; `text` also takes a complex number, an array, a record, a map or a set, written as `println` writes them). A map or set literal can stand alone (`size({"a", "b"})`, `has({"a": 1}, k)`, `println({"a": 1, "b": 2.5})`): its keys are all whole numbers or all text and its values all of one type, with numbers widened as in an array literal. Fixed-size arrays of records and of interface values (one to three dimensions: elements, `a[i].x`, sections, whole-array copies, literals, `do p in a`, `in` and `inout` parameters, results, `size`) work too. A program runs on a stack of 512 MB: one whose records or calls need more stops with a message. `select case` (statement and expression) works on whole numbers, text and logicals with literal case values; the arms of the expression may be of any type: all single values or all arrays of one rank, with `null` beside single values, and records of several types where an interface value is stored. Records may have fixed-size array fields (`real[3] :: v`, `string[3] :: names`, `figure[2] :: items`, and matrices of numbers, logicals or texts: `real[2, 3] :: g`; numbers, logicals and texts can also be read, assigned, given to a constructor and passed as a whole array, and an array field of records or interface values can be assigned or given to a constructor whole, and a section such as `x.v[1:2]` or `x.g[1, :]` can be read, assigned and passed, also as `inout` or `out`) and interface-typed fields. Modules work: constants and variables of numbers, logicals and text (a variable is written with `@`), public and private procedures, records and interfaces, and `use` at the top of the program or inside a procedure; module variables may also be optional (`public int? :: limit`), arrays (fixed or `allocatable`), maps, sets and complex numbers, records of any fields the compiler handles (also of a record the module keeps to itself: `use bank: main`, then `main.total`), interface values, and fixed arrays of records, interface values or texts. Complex numbers work with Python's own arithmetic (`+ - * / **` and `==`, mixed with whole numbers and reals; `abs`, `real`, `aimag`, `conjg`, `cmplx`; `sum`, `product`, `dot_product` and `matmul`, also beside an array of whole numbers or reals; `transpose`, `pack`, `merge`, `spread`, `cshift`, `findloc` and the other functions that move elements or look for them), as scalars, array elements, record fields, parameters and results; `sqrt`, `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh` of a complex number or array use CPython's own cmath code. `select case` values may be constants (`case limit`, `case lo:hi`); a field default may be any constant expression, also of a complex field (`complex :: amp = cmplx(1.0, 0.0)`) or of a field that is a record, an optional record, an interface value or a fixed array of texts, records or interface values (`point[2] :: pts = [point(1.0), point(2.0)]`); `maxloc`, `minloc` and `findloc` take `dim` and `back`; `sum`, `product`, `maxval`, `minval`, `count`, `any` and `all` take `dim` (one answer for each line along it). A section of numbers, logicals or texts can be passed as `inout` or `out` (`call swap(@a[1:9:2], @a[2:10:2])`, `@m[2, :]`, `@g["k"][2:3]` of a map's array entry): a copy, written back after the call; two sections of one array, or of one array field of a record (`call two(@x.v[1:2], @x.v[3:4])`), may be passed together, and two that share an element are an error. An element passed as `inout` or `out` may also go beside an `in` element of the same array (`call two(@a[1], a[2])`; the same element is an error when it runs). `mod`, `modulo`, `sign`, `dim`, `atan2`, `hypot` and the bit functions work element by element on arrays of one rank, with single values beside them (`mod(v, 7)`, `iand(v, mask)`). Array literals may hold generators and arrays (`[i * i do i = 1, n]`, `[x, (0.0 do k = 1, 2)]`, `[(k, -k do k = 1, 3)]`, nested ones) of numbers of any kind, logicals and texts (`names = [names, "x"]`). `[]` works wherever its kind is known from the place it goes to (stored, passed, returned, in a map, beside another array: `a == []`, `[a, []]`). `where mask then ... elsewhere ... end where` works (nested, on whole arrays or sections of numbers, logicals and texts, with any expression that works elsewhere). The Bessel functions (`bessel_j0` ... `bessel_yn`, of single values), `exists`, `argument_count` and `argument(i)` (from 1) work. Procedure parameters (callbacks) work: pass the name of a function or subroutine whose signature is exactly the parameter's (numbers, text, arrays, maps, sets, records, several results), call it inside, or pass it on (anything else, such as a procedure of another signature, a variable or a built-in, stops with a message when the call gets there). Functions may return an array of numbers, logicals or texts (`-> real[]`, `-> int[,]`; the value must have that rank) or a one-dimensional array of records (`-> point[]`); an interface's functions may return arrays of numbers, logicals or texts. Functions with several results work (`(q, r) = divmod(a, b)`, `(q, _) = ...`, targets such as `x`, `a[i]`, `@out`): numbers, logicals, text, records, optional values and arrays of numbers, logicals or texts, from plain functions and from a record's or an interface's functions (`(lo, hi) = s.bounds()`), and from a procedure parameter (`function(int) -> (string, string) :: f`). Maps and sets with whole-number (`int8` to `int`) or text keys (`map[string, int]`, `set[int32]`, `map[int, logical]`, ...; a map's values may be numbers of any kind, `int8` to `complex`, logicals or texts) work as local variables and `in`, `inout` and `out` parameters: `m[k]`, `m[k] = v`, `has`, `get`, `size`, `keys` and `values` (of whole-number keys and non-text values), `call add` and `call remove`, literals, copies, `==`, `do key, value in m` and `do x in a` (also over a literal, `do k in {"u", "v"}`; the loop walks a copy, so the body may change the collection and the sets and arrays in it), printed and walked in the order the keys were added; they also work as fields of a record (empty at first, copied and printed with it, given to a constructor or left out of it, `book(2, m)`; `r.m[k]`, `r.m[k][i]` and `r.m[k][lo:hi]` of an array in the map (read, assigned and passed as `inout` or `out`), `has(r.m, k)`, `call add(@r.m, x)`, `do k in r.m`; also of an element of an array of records, `shelf[i].stock[k] = 1`); a map's values may be sets, arrays of numbers of any kind, logicals or texts of one to three dimensions (`map[string, set[string]]`, `map[string, int8[]]`, `map[string, real[,]]`, `map[int, string[]]`: `g[k]` is changed in place with `call add(@g[k], x)` and `m[k][i] = v` (`m[k][i, j]` of a matrix), `m[k][lo:hi]` or `m[k][1, :]` read, assigned or passed as a section, stored and read as copies (an array of a narrower kind is converted: `int8[]` in a map of `int[]`, whole numbers in one of reals), written in a literal (`{"a": {"x"}, "b": [1, 2]}`), `get(m, k) ?? fallback` gives a copy of either, and `get(m, k)` alone can be printed or compared with `null`; a second subscript that is a mistake (`a[1][2]` of an array, `m[k][1]` of a map of single values or sets, an entry of another rank) stops there with its message); an entry (`m[k]`, `r.m[k]`) or an element of an array entry (`m[k][i]`) can be passed as an `inout` or `out` argument (`call bump(@m[k])`; a set entry as `out` starts empty and is put in the map after the call), also two entries of one map or elements of its array entries (`call two(@m[k][1], @m[k][2])`; the same key, or the same element, is an error), and functions may return a map or a set; `do key, value in m` over such a map works on a variable, a parameter, a field or a module's map (then with no call of a procedure in the loop), into a set or an array, when the body does not change a set or array of the map from inside (replacing or removing entries is fine); maps and sets may be `const` (`const set[string] :: seen = {"a"}`), and so may a text, a record (`const point :: origin = point(0.0, 0.0)`), a fixed array of records or texts, and an interface value; `==` of maps of arrays works (the same keys, each with an array of the same shape and elements). Arrays of text (one to three dimensions, `string[2, 3] :: grid`, fixed-size or `allocatable`; also from `split`, `fields` and `keys`) work: elements, sections (`a[2:3]`, `a[::2] = "z"`, `grid[1, :]`), literals (`["a", "b"; "c", "d"]`), `join` (of one dimension), `size`, `shape`, `lbound`, `ubound`, `maxloc`, `minloc`, `findloc`, `cshift`, `pack`, `merge`, `reshape`, `flatten`, `transpose` and `spread`, a function of single texts applied to each element, `in` parameters, `+` and the comparisons with a text or another array of texts (`names + "!"`, `names == "ann"`), and one text filling a whole array or a section (`a = ""`); an array of texts may also be an `inout` or `out` parameter. Optional values (`int? :: n`, `address? :: home`, `null`, `present()`, `??`, `==` and `/=` against `null`, optional `in` parameters that may be left off, `-> int?` results, optional fields, with defaults of numbers, logicals and text) work for numbers (complex ones too), logicals, text and records; an optional value that surely holds one (tested, or just stored) can be used where a plain one is needed (in arithmetic and `and`/`or`, joined to text, as a subscript, a map or set key (`m[t]`, `has(s, t)`, `call add(@s, t)`, `{t: 1}`, `{t}`), an item of an array literal that is stored in an array or printed (`a = [k, 1]`; printed directly, an absent one shows as `null`), an end of a text slice (`w[k:k + 1]`), a condition, a `do` bound or a `select case` subject, and given to `min`, `max`, `text`, `achar`, `iachar` and any argument of the maths, text, bit and formatting functions, such as `mod(k, 3)`, `left(s, k)` or `split(s, sep)`); an optional number can be stored in an optional of another kind (`real? :: r = q`), converted as a plain one is; and an optional may stand next to an array (`v + k` once `k` is tested, `v == k` always). Interfaces work for variables, `in` and `inout` parameters, results and fixed arrays (also given an array literal of records that fit, `ss = [circle(1.0), square(2.0)]`, or a whole copy) (`f.area()`, `call @f.grow(2)`, `select type` and `x is circle as c` on a variable, an element or a function's result; also on a record, whose case is known, and on a number, text or array, which stops with a message). A file that may be absent (`file? :: f = try_open(name, "read")`) works with `present`, `== null`, `??`, printing, and storing it in a plain `file` once tested. A program that uses anything else (...) is refused as a
-whole, with a message that names the construct and its line ("not supported by the compiler yet: field 's' of record
+`"fortran"` style; `text` also takes a complex number, an array, a struct, a map or a set, written as `println` writes them). A map or set literal can stand alone (`size({"a", "b"})`, `has({"a": 1}, k)`, `println({"a": 1, "b": 2.5})`): its keys are all whole numbers or all text and its values all of one type, with numbers widened as in an array literal. Fixed-size arrays of structs and of interface values (one to three dimensions: elements, `a[i].x`, sections, whole-array copies, literals, `do p in a`, `in` and `inout` parameters, results, `size`) work too. A program runs on a stack of 512 MB: one whose structs or calls need more stops with a message. `select case` (statement and expression) works on whole numbers, text and logicals with literal case values; the arms of the expression may be of any type: all single values or all arrays of one rank, with `null` beside single values, and structs of several types where an interface value is stored. Structs may have fixed-size array fields (`real[3] :: v`, `string[3] :: names`, `figure[2] :: items`, and matrices of numbers, logicals or texts: `real[2, 3] :: g`; numbers, logicals and texts can also be read, assigned, given to a constructor and passed as a whole array, and an array field of structs or interface values can be assigned or given to a constructor whole, and a section such as `x.v[1:2]` or `x.g[1, :]` can be read, assigned and passed, also as `inout` or `out`) and interface-typed fields. Modules work: constants and variables of numbers, logicals and text (a variable is written with `@`), public and private procedures, structs and interfaces, and `use` at the top of the program or inside a procedure; module variables may also be optional (`public int? :: limit`), arrays (fixed or `allocatable`), maps, sets and complex numbers, structs of any fields the compiler handles (also of a struct the module keeps to itself: `use bank: main`, then `main.total`), interface values, and fixed arrays of structs, interface values or texts. Complex numbers work with Python's own arithmetic (`+ - * / **` and `==`, mixed with whole numbers and reals; `abs`, `real`, `aimag`, `conjg`, `cmplx`; `sum`, `product`, `dot_product` and `matmul`, also beside an array of whole numbers or reals; `transpose`, `pack`, `merge`, `spread`, `cshift`, `findloc` and the other functions that move elements or look for them), as scalars, array elements, struct fields, parameters and results; `sqrt`, `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh` of a complex number or array use CPython's own cmath code. `select case` values may be constants (`case limit`, `case lo:hi`); a field default may be any constant expression, also of a complex field (`complex :: amp = cmplx(1.0, 0.0)`) or of a field that is a struct, an optional struct, an interface value or a fixed array of texts, structs or interface values (`point[2] :: pts = [point(1.0), point(2.0)]`); `maxloc`, `minloc` and `findloc` take `dim` and `back`; `sum`, `product`, `maxval`, `minval`, `count`, `any` and `all` take `dim` (one answer for each line along it). A section of numbers, logicals or texts can be passed as `inout` or `out` (`call swap(@a[1:9:2], @a[2:10:2])`, `@m[2, :]`, `@g["k"][2:3]` of a map's array entry): a copy, written back after the call; two sections of one array, or of one array field of a struct (`call two(@x.v[1:2], @x.v[3:4])`), may be passed together, and two that share an element are an error. An element passed as `inout` or `out` may also go beside an `in` element of the same array (`call two(@a[1], a[2])`; the same element is an error when it runs). `mod`, `modulo`, `sign`, `dim`, `atan2`, `hypot` and the bit functions work element by element on arrays of one rank, with single values beside them (`mod(v, 7)`, `iand(v, mask)`). Array literals may hold generators and arrays (`[i * i do i = 1, n]`, `[x, (0.0 do k = 1, 2)]`, `[(k, -k do k = 1, 3)]`, nested ones) of numbers of any kind, logicals and texts (`names = [names, "x"]`). `[]` works wherever its kind is known from the place it goes to (stored, passed, returned, in a map, beside another array: `a == []`, `[a, []]`). `where mask then ... elsewhere ... end where` works (nested, on whole arrays or sections of numbers, logicals and texts, with any expression that works elsewhere). The Bessel functions (`bessel_j0` ... `bessel_yn`, of single values), `exists`, `argument_count` and `argument(i)` (from 1) work. Procedure parameters (callbacks) work: pass the name of a function or subroutine whose signature is exactly the parameter's (numbers, text, arrays, maps, sets, structs, several results), call it inside, or pass it on (anything else, such as a procedure of another signature, a variable or a built-in, stops with a message when the call gets there). Functions may return an array of numbers, logicals or texts (`-> real[]`, `-> int[,]`; the value must have that rank) or a one-dimensional array of structs (`-> point[]`); an interface's functions may return arrays of numbers, logicals or texts. Functions with several results work (`(q, r) = divmod(a, b)`, `(q, _) = ...`, targets such as `x`, `a[i]`, `@out`): numbers, logicals, text, structs, optional values and arrays of numbers, logicals or texts, from plain functions and from a struct's or an interface's functions (`(lo, hi) = s.bounds()`), and from a procedure parameter (`function(int) -> (string, string) :: f`). Maps and sets with whole-number (`int8` to `int`) or text keys (`map[string, int]`, `set[int32]`, `map[int, logical]`, ...; a map's values may be numbers of any kind, `int8` to `complex`, logicals or texts) work as local variables and `in`, `inout` and `out` parameters: `m[k]`, `m[k] = v`, `has`, `get`, `size`, `keys` and `values` (of whole-number keys and non-text values), `call add` and `call remove`, literals, copies, `==`, `do key, value in m` and `do x in a` (also over a literal, `do k in {"u", "v"}`; the loop walks a copy, so the body may change the collection and the sets and arrays in it), printed and walked in the order the keys were added; they also work as fields of a struct (empty at first, copied and printed with it, given to a constructor or left out of it, `book(2, m)`; `r.m[k]`, `r.m[k][i]` and `r.m[k][lo:hi]` of an array in the map (read, assigned and passed as `inout` or `out`), `has(r.m, k)`, `call add(@r.m, x)`, `do k in r.m`; also of an element of an array of structs, `shelf[i].stock[k] = 1`); a map's values may be sets, arrays of numbers of any kind, logicals or texts of one to three dimensions (`map[string, set[string]]`, `map[string, int8[]]`, `map[string, real[,]]`, `map[int, string[]]`: `g[k]` is changed in place with `call add(@g[k], x)` and `m[k][i] = v` (`m[k][i, j]` of a matrix), `m[k][lo:hi]` or `m[k][1, :]` read, assigned or passed as a section, stored and read as copies (an array of a narrower kind is converted: `int8[]` in a map of `int[]`, whole numbers in one of reals), written in a literal (`{"a": {"x"}, "b": [1, 2]}`), `get(m, k) ?? fallback` gives a copy of either, and `get(m, k)` alone can be printed or compared with `null`; a second subscript that is a mistake (`a[1][2]` of an array, `m[k][1]` of a map of single values or sets, an entry of another rank) stops there with its message); an entry (`m[k]`, `r.m[k]`) or an element of an array entry (`m[k][i]`) can be passed as an `inout` or `out` argument (`call bump(@m[k])`; a set entry as `out` starts empty and is put in the map after the call), also two entries of one map or elements of its array entries (`call two(@m[k][1], @m[k][2])`; the same key, or the same element, is an error), and functions may return a map or a set; `do key, value in m` over such a map works on a variable, a parameter, a field or a module's map (then with no call of a procedure in the loop), into a set or an array, when the body does not change a set or array of the map from inside (replacing or removing entries is fine); maps and sets may be `const` (`const set[string] :: seen = {"a"}`), and so may a text, a struct (`const point :: origin = point(0.0, 0.0)`), a fixed array of structs or texts, and an interface value; `==` of maps of arrays works (the same keys, each with an array of the same shape and elements). Arrays of text (one to three dimensions, `string[2, 3] :: grid`, fixed-size or `allocatable`; also from `split`, `fields` and `keys`) work: elements, sections (`a[2:3]`, `a[::2] = "z"`, `grid[1, :]`), literals (`["a", "b"; "c", "d"]`), `join` (of one dimension), `size`, `shape`, `lbound`, `ubound`, `maxloc`, `minloc`, `findloc`, `cshift`, `pack`, `merge`, `reshape`, `flatten`, `transpose` and `spread`, a function of single texts applied to each element, `in` parameters, `+` and the comparisons with a text or another array of texts (`names + "!"`, `names == "ann"`), and one text filling a whole array or a section (`a = ""`); an array of texts may also be an `inout` or `out` parameter. Optional values (`int? :: n`, `address? :: home`, `null`, `present()`, `??`, `==` and `/=` against `null`, optional `in` parameters that may be left off, `-> int?` results, optional fields, with defaults of numbers, logicals and text) work for numbers (complex ones too), logicals, text and structs; an optional value that surely holds one (tested, or just stored) can be used where a plain one is needed (in arithmetic and `and`/`or`, joined to text, as a subscript, a map or set key (`m[t]`, `has(s, t)`, `call add(@s, t)`, `{t: 1}`, `{t}`), an item of an array literal that is stored in an array or printed (`a = [k, 1]`; printed directly, an absent one shows as `null`), an end of a text slice (`w[k:k + 1]`), a condition, a `do` bound or a `select case` subject, and given to `min`, `max`, `text`, `achar`, `iachar` and any argument of the maths, text, bit and formatting functions, such as `mod(k, 3)`, `left(s, k)` or `split(s, sep)`); an optional number can be stored in an optional of another kind (`real? :: r = q`), converted as a plain one is; and an optional may stand next to an array (`v + k` once `k` is tested, `v == k` always). Interfaces work for variables, `in` and `inout` parameters, results and fixed arrays (also given an array literal of structs that fit, `ss = [circle(1.0), square(2.0)]`, or a whole copy) (`f.area()`, `call @f.grow(2)`, `select type` and `x is circle as c` on a variable, an element or a function's result; also on a struct, whose case is known, and on a number, text or array, which stops with a message). A file that may be absent (`file? :: f = try_open(name, "read")`) works with `present`, `== null`, `??`, printing, and storing it in a plain `file` once tested. A program that uses anything else (...) is refused as a
+whole, with a message that names the construct and its line ("not supported by the compiler yet: field 's' of struct
 'p' (string[2]) (line 3)"). Nothing is ever
 compiled halfway.
 
@@ -1164,13 +1166,13 @@ several results (outside an unpacking, or with the wrong number of targets). A s
 stops the check, so it is reported alone. It also reports mistakes of type it is sure of:
 `cannot assign real to int`, `operator '+' needs numbers, got string`, `cannot compare int with string using '<'`,
 `condition must be logical, got int`, `array index must be integer`, a call with the wrong number of arguments or an
-argument of the wrong type, a result of the wrong type, and a field a record does not have. It also reports, before
+argument of the wrong type, a result of the wrong type, and a field a struct does not have. It also reports, before
 anything runs, a write into a constant or an `in` parameter (assigning to it, passing it as `out` or `inout`, `add` and
 `remove` on it), a whole variable passed as `out` or `inout` and again in the same call, an optional variable passed as `out` or `inout`, a field or function that an
-interface does not list, a record that does not fit the interface it is stored in, and a `do ... in` loop with the wrong
+interface does not list, a struct that does not fit the interface it is stored in, and a `do ... in` loop with the wrong
 number of variables, a built-in given the wrong number of arguments or a single value of a kind it never takes
-(`upper(3)`, `size(x)` for a number `x`, `max(1, "a")`, `merge(1, 2, 5)`, an array of a kind it never takes, such as `sum(flags)` of logicals or `count(v)` of numbers, also when the array is empty; a complex number for one that takes none, such as `floor(z)` or `max(z, w)`), an argument a built-in never accepts (`iand(1.0, 2)`, `hypot()`, `cshift(v, 1.5)`, a mask of numbers for `pack`, `back=` that is not a logical, a `dim` written out beyond the array's dimensions, a negative or array width or count written out, a `scientific` style other than "fortran"), `stop` with a code that is not a whole number, `where` on something other than an array of logicals, a generator, section or text index that is not a whole number, and a wrapping operator (`+%`, `-%`, `*%`) on reals; and a record or interface used in a way it never allows: a constructor given too few or too many values, a field name it does not have or a value its field cannot hold (`point(z = 1.0)`, `point("a", 2.0)`), the wrong record or a number where a record or interface is wanted, an operator on records (`p == q`, `-p`), a field of a number or of a whole array, a field set on a function's result, a set field indexed like a map, a subroutine the record does not have (`call c.shrink()`), and an interface declared optional; and a name used in a way it never allows: an `@` mark on a plain variable or missing on an out or inout parameter or a module variable, a name declared again (a parameter, an imported name, a variable of the same block or one around it), a variable used before its declaration or outside the block that declares it, allocate or `allocated()` of an array that is not allocatable, `return 1` in a subroutine or a bare `return` in a function, a procedure parameter used as a value, a map loop variable that cannot hold the key or value, `call` of a function or a subroutine used in an expression, a value written out passed as out or inout, `sqrt[x]` or named arguments to a function, a function that returns an array or several results applied to each element of an array, and a constant array as a case value; and an array of the wrong rank, or a single value where an array is declared, given as an argument, returned, or stored in a map of arrays (`total([1.0, 2.0])` for a `real[,]` parameter, `return 5` from a function declared `-> int[]`), and an array inside an array literal (`[m, 5]` with `m` a matrix) or inside a matrix literal, and a
-`select case` on a real or an array, or with a case value of another type or a name that is not a constant, and maps and sets used as something they are not (an operator or comparison on one, a key or member of the wrong kind, indexing a set, `add` on a map, a set stored in a map, a map literal with wrong keys or values, `values()` of a map of sets, the wrong map or set stored in a record's field or returned, an array, record or `null` as a key or member, a member of the wrong kind added to a map's entry); `null` stored where it cannot be held (`int :: n = null`, `return null` from a function declared `-> int`); a file stored as another kind, or another kind as a file; a result unpacked into a variable that cannot hold it (`(a, b) = f()` with real results and int variables); a loop variable that cannot hold what the loop gives it, or is narrower than it (`do x in v` with an `int8 :: x` and an `int[]`); two sides of `??` of different types, and `null` written on either side of it; an interface value stored in a record variable (test it with `is` first); a second subscript on something that is not a map of arrays (`v[1][2]`); a map or set literal standing alone whose keys or values are of different types; a module variable passed as `out` or `inout` to a procedure that also uses the variable itself, directly or through what it calls (the parameter is a value of its own until the call ends, so the two would differ); one name declared with two types in different blocks of a procedure; and a `select` expression whose arms are of different kinds (`case 1 -> n` beside `case default -> "x"`), even when the odd arm never runs; and a function that can reach its end without returning, as in Go: its last statement must be a `return` or `stop`, an `if` with an
+(`upper(3)`, `size(x)` for a number `x`, `max(1, "a")`, `merge(1, 2, 5)`, an array of a kind it never takes, such as `sum(flags)` of logicals or `count(v)` of numbers, also when the array is empty; a complex number for one that takes none, such as `floor(z)` or `max(z, w)`), an argument a built-in never accepts (`iand(1.0, 2)`, `hypot()`, `cshift(v, 1.5)`, a mask of numbers for `pack`, `back=` that is not a logical, a `dim` written out beyond the array's dimensions, a negative or array width or count written out, a `scientific` style other than "fortran"), `stop` with a code that is not a whole number, `where` on something other than an array of logicals, a generator, section or text index that is not a whole number, and a wrapping operator (`+%`, `-%`, `*%`) on reals; and a struct or interface used in a way it never allows: a constructor given too few or too many values, a field name it does not have or a value its field cannot hold (`point(z = 1.0)`, `point("a", 2.0)`), the wrong struct or a number where a struct or interface is wanted, an operator on structs (`p == q`, `-p`), a field of a number or of a whole array, a field set on a function's result, a set field indexed like a map, a subroutine the struct does not have (`call c.shrink()`), and an interface declared optional; and a name used in a way it never allows: an `@` mark on a plain variable or missing on an out or inout parameter or a module variable, a name declared again (a parameter, an imported name, a variable of the same block or one around it), a variable used before its declaration or outside the block that declares it, allocate or `allocated()` of an array that is not allocatable, `return 1` in a subroutine or a bare `return` in a function, a procedure parameter used as a value, a map loop variable that cannot hold the key or value, `call` of a function or a subroutine used in an expression, a value written out passed as out or inout, `sqrt[x]` or named arguments to a function, a function that returns an array or several results applied to each element of an array, and a constant array as a case value; and an array of the wrong rank, or a single value where an array is declared, given as an argument, returned, or stored in a map of arrays (`total([1.0, 2.0])` for a `real[,]` parameter, `return 5` from a function declared `-> int[]`), and an array inside an array literal (`[m, 5]` with `m` a matrix) or inside a matrix literal, and a
+`select case` on a real or an array, or with a case value of another type or a name that is not a constant, and maps and sets used as something they are not (an operator or comparison on one, a key or member of the wrong kind, indexing a set, `add` on a map, a set stored in a map, a map literal with wrong keys or values, `values()` of a map of sets, the wrong map or set stored in a struct's field or returned, an array, struct or `null` as a key or member, a member of the wrong kind added to a map's entry); `null` stored where it cannot be held (`int :: n = null`, `return null` from a function declared `-> int`); a file stored as another kind, or another kind as a file; a result unpacked into a variable that cannot hold it (`(a, b) = f()` with real results and int variables); a loop variable that cannot hold what the loop gives it, or is narrower than it (`do x in v` with an `int8 :: x` and an `int[]`); two sides of `??` of different types, and `null` written on either side of it; an interface value stored in a struct variable (test it with `is` first); a second subscript on something that is not a map of arrays (`v[1][2]`); a map or set literal standing alone whose keys or values are of different types; a module variable passed as `out` or `inout` to a procedure that also uses the variable itself, directly or through what it calls (the parameter is a value of its own until the call ends, so the two would differ); one name declared with two types in different blocks of a procedure; and a `select` expression whose arms are of different kinds (`case 1 -> n` beside `case default -> "x"`), even when the odd arm never runs; and a function that can reach its end without returning, as in Go: its last statement must be a `return` or `stop`, an `if` with an
 `else`, a `select case` with a `case default`, or a `do while true` loop with no `exit`, each ending that way throughout (`function f must
 return a int`, at `end function`); and a whole number stored in a narrower one, or a `real` in a `real32`, without
 the conversion written out (`int8 :: b = n`), or a division of whole numbers whose result becomes a real
@@ -1214,8 +1216,8 @@ and a line continued after `&` keeps how far it was indented past the statement'
 
 Speaks the Language Server Protocol on stdin/stdout. It reports the errors `boreas check`
 finds as diagnostics when a document is opened or changed, and suggests completions:
-keywords, types, built-ins, the names declared in the file, and record fields after `.`.
-It also answers go to definition (a name's declaration in the file, including record fields
+keywords, types, built-ins, the names declared in the file, and struct fields after `.`.
+It also answers go to definition (a name's declaration in the file, including struct fields
 and imported module names) and hover (the declaration, or "built-in function"), and formats
 a document the way `boreas fmt` does, with the indent width and tabs or spaces the editor sends.
 A mistake in another file of the program is shown at the `use` that leads to it, also when that file is open and not saved yet.
@@ -1239,19 +1241,19 @@ report on stderr. Translations that change meaning are flagged, never silent:
   dummy arguments and results become TODOs. Allocatable module variables work: `@` is added to their
   `allocate`, `deallocate` and element writes, and a function that allocates one becomes a subroutine. A whole-array assignment to an
   allocatable with no earlier `allocate` gets a note, since Fortran allocated it automatically.
-- Derived types become records, with `%` turned into `.` and `type(point)` into `point`. Component
+- Derived types become structs, with `%` turned into `.` and `type(point)` into `point`. Component
   defaults carry over (parameters are folded in unless they are module constants), constructors
   keep their positional and keyword forms, and a type defined in a program or procedure moves to
-  the top level. An `intent(out)` record that the body does not fully assign becomes `inout`.
+  the top level. An `intent(out)` struct that the body does not fully assign becomes `inout`.
   Allocatable or pointer components, generic, final or `nopass`/`pass(arg)` bindings, parameterized
   types, or array sizes that aren't constants become a TODO for the whole type, and code that uses it
   becomes TODOs too.
-- Object-oriented Fortran becomes Boreas records and interfaces (see "Functions in records, interfaces and
-  `select type`"). An extension (`extends`) is a record with its parent's components first. Each type-bound
-  procedure becomes a function inside the record, **copied into every extension that inherits it** (an
-  extension's own version replaces it), so `self` is always the record itself and dynamic dispatch picks the right
+- Object-oriented Fortran becomes Boreas structs and interfaces (see "Functions in structs, interfaces and
+  `select type`"). An extension (`extends`) is a struct with its parent's components first. Each type-bound
+  procedure becomes a function inside the struct, **copied into every extension that inherits it** (an
+  extension's own version replaces it), so `self` is always the struct itself and dynamic dispatch picks the right
   one. An abstract type, and a normal type that others extend and that is used as `class(T)`, become an interface
-  (for a normal type the record keeps its name and the interface is `T_any`); `class(T)` is that interface, and
+  (for a normal type the struct keeps its name and the interface is `T_any`); `class(T)` is that interface, and
   `x%f()` is `x.f()`. `allocate(s, source=e)` and `allocate(T :: s)` are assignments, `select type (p => x)` is
   `select type x as p` (with an empty `case default` added when Fortran has none, and `x = p` written back after a
   case that changes `p`; a select with a single `type is` and no default becomes `if x is T as p then`), and a
@@ -1264,7 +1266,7 @@ report on stderr. Translations that change meaning are flagged, never silent:
   A `final` binding is dropped with a TODO (Boreas has no destructors); the procedure stays and is not called
   automatically.
   A type that holds a `class(T), allocatable` component next to other components, or an array of the wrapper type,
-  becomes a record with a field of the interface type (`type(slot) :: items(2)` is `shape_[2] :: items`).
+  becomes a struct with a field of the interface type (`type(slot) :: items(2)` is `shape_[2] :: items`).
   `procedure, pass(c) :: add` moves the argument `c` to the front as `self` (calls do not change).
   A `select type` case that changes `p` writes it back at its end and before each `exit`, `cycle` and `return`.
   Still TODOs: `class(*)`, `nopass`, `generic` bindings, and `allocated()` and `deallocate()` of a `class(T)`
@@ -1300,7 +1302,7 @@ report on stderr. Translations that change meaning are flagged, never silent:
   `[(i*i, i=1, 4)]` is `[i * i do i = 1, 4]` (steps, nested loops and several values per step work too).
 - `character(len=n)` variables: assigning to one pads with blanks or cuts to `n` (`a = left(x, n)`; literals are
   padded in the converted source), comparisons and `select case` ignore trailing blanks (`trim(a) == "abc"`),
-  and `len(a)` becomes `n`. Lengths that are not known numbers (`len=*`), record fields and function results
+  and `len(a)` becomes `n`. Lengths that are not known numbers (`len=*`), struct fields and function results
   keep Boreas's variable-length strings, with a note.
 - Formats become string expressions. `write(*,'(A,I5,F8.3)') s, n, x` (or a labelled `format` statement,
   before or after the write) turns into `println(s + right(n, 5) + fixed(x, 3, 8))`. Translated: `A`, `Aw`,
@@ -1314,7 +1316,7 @@ report on stderr. Translations that change meaning are flagged, never silent:
   the converter says in a note. With `iostat=ios` nothing is stored unless every value is good. When `ios` is only compared with -1, 0 or 1
   (the usual retry and end-of-input checks) the variable disappears and each comparison becomes a test of the
   values (`ios /= 0` becomes `not present(ios_integer)`, `ios < 0` becomes `not present(ios_line)`); otherwise it
-  stays, with 0 for success, -1 at the end of input and 1 for a bad or missing value. Reads into arrays, sections and record fields are TODOs. `stop`,
+  stays, with 0 for success, -1 at the end of input and 1 for a bad or missing value. Reads into arrays, sections and struct fields are TODOs. `stop`,
   `stop 3` and `error stop` become `stop`, `stop 3` and `stop 1` (a final plain `stop` is dropped; a stop
   message goes to stderr in Fortran, so it is dropped with a note). `read(*,'(A)') text` reads a whole line into
   one character variable; other formatted reads are TODOs.

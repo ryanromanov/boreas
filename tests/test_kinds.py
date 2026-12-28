@@ -241,7 +241,7 @@ class Real32Tests(unittest.TestCase):
         fails(self, "  int :: n\n  n = real32(1.5)", "cannot assign real32 to int")
 
     def test_record_field_and_parameter(self):
-        extra = ("record r\n  real32 :: v = 0.1\nend record\n"
+        extra = ("struct r\n  real32 :: v = 0.1\nend struct\n"
                  "function twice(real32 :: x) -> real32\n  return x * 2.0\nend function\n")
         self.assertEqual(run("  r :: a\n  println(a.v, twice(a.v), twice(0.1))", extra), ["0.1 0.2 0.2"])
 

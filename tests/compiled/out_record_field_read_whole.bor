@@ -1,12 +1,12 @@
-! An out record field read whole once its fields are assigned, and a field read through one with a default.
-record point
+! An out struct field read whole once its fields are assigned, and a field read through one with a default.
+struct point
   real :: x = 0.0
   real :: y
-end record
-record path
+end struct
+struct path
   point :: start
   point :: fin = point(1.0, 2.0)
-end record
+end struct
 subroutine make(out path :: q)
   @q.start.y = 1.0
   println(q.start)

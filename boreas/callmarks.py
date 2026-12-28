@@ -5,24 +5,24 @@ from .parser import ProcType
 
 
 def all_procedures(unit):
-    """Every procedure in the unit: (function, owner kind) for top-level ones, module ones and record methods."""
+    """Every procedure in the unit: (function, owner kind) for top-level ones, module ones and struct methods."""
     plain, methods = {}, {}
     def add(table, f):
         table.setdefault(f.name, []).append(f)
     for f in unit.functions.values():
         add(plain, f)
-    records = list(unit.records.values())
+    structs = list(unit.structs.values())
     for mod in unit.modules.values():
         for f in mod.functions.values():
             add(plain, f)
-        records += mod.records.values()
+        structs += mod.structs.values()
         for d in mod.interfaces.values():
             for f in d.functions.values():
                 add(methods, f)
     for d in unit.interfaces.values():
         for f in d.functions.values():
             add(methods, f)
-    for r in records:
+    for r in structs:
         for f in r.functions.values():
             add(methods, f)
     return plain, methods
@@ -40,10 +40,10 @@ def bodies(unit):
     for mod in unit.modules.values():
         for f in mod.functions.values():
             yield f, f.body
-        for r in mod.records.values():
+        for r in mod.structs.values():
             for f in r.functions.values():
                 yield f, f.body
-    for r in unit.records.values():
+    for r in unit.structs.values():
         for f in r.functions.values():
             yield f, f.body
     if unit.program:

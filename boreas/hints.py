@@ -10,7 +10,7 @@ DOTTED = {"eq": "==", "ne": "/=", "lt": "<", "le": "<=", "gt": ">", "ge": ">=", 
 # Keywords people run together, and the two words Boreas wants.
 RUN_TOGETHER = {"endif": "end if", "enddo": "end do", "elseif": "else if", "elif": "else if",
                 "endfunction": "end function", "endsubroutine": "end subroutine", "endprogram": "end program",
-                "endmodule": "end module", "endselect": "end select", "endrecord": "end record",
+                "endmodule": "end module", "endselect": "end select", "endstruct": "end struct",
                 "endinterface": "end interface", "endwhere": "end where", "selectcase": "select case"}
 LOOPS = {"while": "a loop with a condition is `do while cond ... end do`",
          "for": "a counting loop is `do i = 1, n ... end do`"}

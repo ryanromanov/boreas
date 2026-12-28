@@ -272,7 +272,7 @@ def files_to_c(files, path, release):
     from .typecheck import stop_before_running
     stop_before_running(unit, linked)                          # "error: line N: ...", exit 1
     from .samename import Apart
-    apart = Apart(unit)                                        # (two modules may each have a record of one name)
+    apart = Apart(unit)                                        # (two modules may each have a struct of one name)
     if not apart.written:
         apart = None
     else:

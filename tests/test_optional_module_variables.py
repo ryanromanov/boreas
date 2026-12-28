@@ -9,13 +9,13 @@ VALUES = {"int": ("5", "7", "9"), "int8": ("5", "7", "9"), "real32": ("1.5", "2.
           "pt": ('pt(1, "x")', 'pt(2, "yy")', 'pt(3, "z")')}
 # T is the kind of the variables and V1 to V3 are values of it; `; ` ends a line.
 OPTIONAL = """module store
-  public record pt
+  public struct pt
     int :: a
     string :: s
-  end record
-  public record bag
+  end struct
+  public struct bag
     T? :: f
-  end record
+  end struct
   public T? :: g
   public T? :: h = V1
   public const T? :: c = V2
@@ -62,11 +62,11 @@ program t
   arr = V1
 """
 CHANGED = """module store
-  public record pt
+  public struct pt
     int :: a
     string :: s
     string? :: o
-  end record
+  end struct
   public string :: st = "a long text that is stored on the heap"
   public string? :: so = "another long text that is stored on the heap"
   public pt :: p = pt(1, "a third long text that is on the heap", "opt opt opt opt opt opt opt opt")
@@ -147,15 +147,15 @@ CHANGE
     print(x, y)
   end subroutine
 end module
-record r
-  string? :: o = "a record text that is long enough to be on the heap"
+struct r
+  string? :: o = "a struct text that is long enough to be on the heap"
   string :: s = "s"
   subroutine go(self, string? :: x)
     use store: wipe
     call wipe()
     print(self.s, x)
   end subroutine
-end record
+end struct
 subroutine chr(inout r :: x, string :: y)
   @x = r(null, "new")
   print(y)

@@ -6,19 +6,19 @@ from boreas.cli import check_errors
 from test_compile import boreas, same_as_saved, same_or_missing, same_or_rejected
 
 STATE = '''module st
-  public record pt
+  public struct pt
     int :: x = 1
     string :: n = "n"
-  end record
+  end struct
   public interface shp
     function area(self) -> int
   end interface
-  public record sq is shp
+  public struct sq is shp
     int :: s = 2
     function area(self) -> int
       return self.s * self.s
     end function
-  end record
+  end struct
   public function f(in int :: n) -> int
     println("in f", n)
     return n * 2
@@ -131,11 +131,11 @@ class StartingValueTests(unittest.TestCase):
         late = "is only worked out when the program runs"
         for decls, use, lines in ((["const int :: c = f(2)"], "c", select), (["int :: g = 4"], "f", ["const int :: c = f(2)", *select]),
                                   (["int :: g = 4"], "g", ["const int :: c = g", *select]),
-                                  (["const int :: g = f(2)", "record w", "  int :: x = g", "end record"], "w", ["println(w())"])):
+                                  (["const int :: g = f(2)", "struct w", "  int :: x = g", "end struct"], "w", ["println(w())"])):
             with self.subTest(decls=decls, lines=lines):
-                src = program([d for d in decls if "record" not in d and "x = g" not in d], use, *lines)
-                if "record w" in decls:
-                    src = src.replace("end module", "  public record w\n    int :: x = g\n  end record\nend module")
+                src = program([d for d in decls if "struct" not in d and "x = g" not in d], use, *lines)
+                if "struct w" in decls:
+                    src = src.replace("end module", "  public struct w\n    int :: x = g\n  end struct\nend module")
                 r = same_or_rejected(self, src)
                 self.assertEqual(r.stdout, "")
                 self.assertIn(late, r.stderr)
