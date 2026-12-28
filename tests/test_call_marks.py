@@ -20,7 +20,7 @@ end subroutine
 subroutine fill(out int :: a, int :: v)
   @a = v
 end subroutine
-record counter
+struct counter
   int :: n = 0
   subroutine grow(inout self, int :: by)
     @self.n = self.n + by
@@ -28,7 +28,7 @@ record counter
   subroutine show(self)
     println(self.n)
   end subroutine
-end record
+end struct
 '''
 
 
@@ -116,8 +116,8 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(len(changes), 1)
 
     def test_a_call_of_a_records_function_can_be_an_argument_of_a_call_that_changes_something(self):
-        src = ("record acc\n  int :: n = 0\n  function plus(self, int :: k) -> int\n    return self.n + k\n  end function\n"
-               "  subroutine add(inout self, int :: by)\n    @self.n = self.n + by\n  end subroutine\nend record\n"
+        src = ("struct acc\n  int :: n = 0\n  function plus(self, int :: k) -> int\n    return self.n + k\n  end function\n"
+               "  subroutine add(inout self, int :: by)\n    @self.n = self.n + by\n  end subroutine\nend struct\n"
                "program t\n  acc :: a\n  acc :: b\n  call @b.add(a.plus(1))\n  println(b.n)\nend program\n")
         self.assertEqual(run_bor(src), ["1"])
 

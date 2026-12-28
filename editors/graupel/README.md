@@ -2,7 +2,7 @@
 
 [Graupel](https://github.com/ryanromanov/graupel) includes the Boreas syntax (`Boreas.cotsyntax`
 here is its source): `.bor` files get highlighting, an outline of procedures, modules and
-records, `!` comments, and pressing Return after a line that opens a block (`program`,
+structs, `!` comments, and pressing Return after a line that opens a block (`program`,
 `function`, `do`, `if ... then`, `case`, and so on) indents the next line.
 
     ./install.sh

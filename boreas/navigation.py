@@ -2,8 +2,8 @@
 the document's lines rather than parsing it, so both work while the file is half-typed.
 
 A name resolves to a declaration in the procedure or program around it first, then to a top-level
-one: a procedure, record, module, or a module's variable or constant. After a dot, it resolves to
-a field of the record that the value before the dot has."""
+one: a procedure, struct, module, or a module's variable or constant. After a dot, it resolves to
+a field of the struct that the value before the dot has."""
 import re
 
 from .completion import (CHAIN_RE, FUNCTION, MODULE, STRING_RE, STRUCT, VARIABLE, code_part, declarations,
@@ -34,10 +34,10 @@ def masked(line):
 
 def name_column(line, name, kind):
     """Where `name` is declared in `line` (a Python index): after `::` for a variable or field,
-    after the keyword for a procedure, record or module."""
+    after the keyword for a procedure, struct or module."""
     code = masked(line)
     word = re.escape(name)
-    patterns = [rf"\b(?:function|subroutine|record|module)\s+({word})\b", rf"::\s*({word})\b", rf"\b({word})\b"]
+    patterns = [rf"\b(?:function|subroutine|struct|module)\s+({word})\b", rf"::\s*({word})\b", rf"\b({word})\b"]
     for pattern in patterns:
         if m := re.search(pattern, code, re.I):
             return m.start(1)
@@ -61,32 +61,32 @@ def resolve(src, line, character):
     if in_string(text[:start]) or "!" in STRING_RE.sub('""', text[:start]):   # in a string or a comment
         return None
     key = word.lower()
-    found, records = declarations(lines)
+    found, structs = declarations(lines)
     scope = enclosing_scope(lines, line)
     result = {"start": start, "end": end, "word": word}
 
-    if m := CHAIN_RE.search(text[:start]):     # a record field after a dot
+    if m := CHAIN_RE.search(text[:start]):     # a struct field after a dot
         visible = [d for d in found if d[3] is None or d[3] == scope]
         variables = {name.lower(): detail for name, kind, detail, *_ in visible if kind == VARIABLE}
-        for name, t, row in fields(m.group(1), variables, records) or []:
+        for name, t, row in fields(m.group(1), variables, structs) or []:
             if name.lower() == key:
-                record = next(r for r, fs in records.items() if any(f[2] == row for f in fs))
+                struct = next(r for r, fs in structs.items() if any(f[2] == row for f in fs))
                 return {**result, "row": row, "column": name_column(lines[row], name, VARIABLE),
-                        "name": name, "text": f"{t} :: {name}\n(field of {record})"}
+                        "name": name, "text": f"{t} :: {name}\n(field of {struct})"}
         return None
 
     for candidates in ([d for d in found if d[3] == scope and scope is not None], [d for d in found if d[3] is None]):
         for name, kind, detail, decl_scope, row in candidates:
             if name.lower() == key:
                 return {**result, "row": row, "column": name_column(lines[row], name, kind),
-                        "name": name, "text": hover_text(lines, name, kind, detail, decl_scope, row, records)}
+                        "name": name, "text": hover_text(lines, name, kind, detail, decl_scope, row, structs)}
 
     if key in BUILTINS or key in ELEMENTAL:
         return {**result, "builtin": key}
     return None
 
 
-def hover_text(lines, name, kind, detail, scope, row, records):
+def hover_text(lines, name, kind, detail, scope, row, structs):
     """What hovering over a name shows: its declaration."""
     line = code_part(lines[row]).strip()
     if kind == FUNCTION and scope is None:                 # a procedure: its header
@@ -94,8 +94,8 @@ def hover_text(lines, name, kind, detail, scope, row, records):
     if row == scope:                                       # a parameter, declared in the header
         return f"{detail} :: {name}"
     if kind == STRUCT:
-        fields_text = "".join(f"\n  {t} :: {f}" for f, t, _ in records.get(name.lower(), []))
-        return f"record {name}{fields_text}\nend record"
+        fields_text = "".join(f"\n  {t} :: {f}" for f, t, _ in structs.get(name.lower(), []))
+        return f"struct {name}{fields_text}\nend struct"
     if kind == MODULE:
         return f"module {name}"
     return line

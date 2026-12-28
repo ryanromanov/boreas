@@ -5,10 +5,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
 from test_compile import same_as_saved
 
-DEFS = """record box
+DEFS = """struct box
   map[string, V] :: m
   int :: n = 1
-end record
+end struct
 module bank
   public const map[string, V] :: rates = {"a": L1, "b": L2}
   public map[int, V] :: seen

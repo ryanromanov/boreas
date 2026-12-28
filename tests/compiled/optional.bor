@@ -1,14 +1,14 @@
-! optional values: `?` types, null, present(), ??, optional parameters, results and record fields
-record address
+! optional values: `?` types, null, present(), ??, optional parameters, results and struct fields
+struct address
   string :: city = "x"
   int :: zip = 1
-end record
+end struct
 
-record person
+struct person
   string :: name = "n"
   address? :: home
   real? :: score
-end record
+end struct
 
 function step_or(int? :: step) -> int
   return step ?? 5

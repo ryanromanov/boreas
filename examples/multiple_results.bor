@@ -9,14 +9,14 @@ function spread(real[] :: xs) -> (real :: low, real :: high)
   return minval(xs), maxval(xs)
 end function
 
-record span
+struct span
   real :: a = 1.0
   real :: b = 4.0
 
   function bounds(self) -> (real :: lo, real :: hi)
     return min(self.a, self.b), max(self.a, self.b)
   end function
-end record
+end struct
 
 ! A target that reaches the caller carries its own `@`, as in any assignment.
 subroutine report(int :: n, out int :: quotient)

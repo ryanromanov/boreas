@@ -8,7 +8,7 @@
   {
     "kind": "container",
     "ignoreCase": true,
-    "pattern": "^[\\t ]*(module|record|program)[\\t ]+[a-z_][a-z0-9_]*",
+    "pattern": "^[\\t ]*(module|struct|program)[\\t ]+[a-z_][a-z0-9_]*",
     "template": ""
   }
 ]

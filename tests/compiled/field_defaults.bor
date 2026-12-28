@@ -1,40 +1,40 @@
-! Defaults of fields that are records, interface values, optional records and arrays of texts, records and interface
+! Defaults of fields that are structs, interface values, optional structs and arrays of texts, structs and interface
 ! values; array literals and copies stored into arrays of interface values.
 interface figure
   function area(self) -> real
 end interface
-record circle is figure
+struct circle is figure
   real :: r = 1
   string :: label = "c"
   function area(self) -> real
     return 3.0 * self.r ** 2
   end function
-end record
-record square is figure
+end struct
+struct square is figure
   real :: side
   int? :: count = 3
   function area(self) -> real
     return self.side * self.side
   end function
-end record
-record point
+end struct
+struct point
   real :: x = 1.0
   real :: y
   string? :: name = null
-end record
-record path
+end struct
+struct path
   point[2] :: pts = [point(x = 1.0), point(y = 2)]
   string[3] :: names = ["a", "b" + "c", repeat("d", 2)]
   point :: start = point(4.0, -1.0, "s")
   point? :: finish = point(name = "f")
   point? :: none = null
   string[2] :: blanks = "-"
-end record
-record scene
+end struct
+struct scene
   figure[2] :: items = [circle(), square(2.0)]
   figure :: one = square(3.0)
   path :: route
-end record
+end struct
 program p
   scene :: s
   path :: q

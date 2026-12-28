@@ -1,6 +1,6 @@
-record crew
+struct crew
   string[2] :: names
-end record
+end struct
 program p
   crew :: c
   c.names[1] = "ann"

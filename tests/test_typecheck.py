@@ -7,13 +7,13 @@ from boreas.tree import statements_in
 from boreas.typecheck import infer
 
 
-DEFS = """record point
+DEFS = """struct point
   real :: x = 0.0
   real[3] :: v = 0.0
   function norm(self) -> real
     return self.x
   end function
-end record
+end struct
 function twice(real :: x) -> real
   return x * 2.0
 end function
@@ -66,7 +66,7 @@ CASES = [
     ("m[1, :]", "real[]"), ("m[:, :]", "real[,]"), ("a[1:2]", "int[]"), ("t[1:2]", "string"), ("t[1]", "string"),
     ("w[1]", "string"), ("[1, 2, 3]", "int[]"), ("[1.0, 2.0]", "real[]"), ("[1, 2; 3, 4]", "int[,]"),
     ("[(i * 2 do i = 1, 3)]", "int[]"),
-    # records
+    # structs
     ("p.x", "real"), ("p.v", "real[]"), ("p.v[2]", "real"), ("p.norm()", "real"), ("ps[1].x", "real"),
     ("point(x = 1.0)", "point"),
     # built-in functions
@@ -112,8 +112,8 @@ class TypeOfTests(unittest.TestCase):
 
     def test_the_copy_of_a_select_type_or_is_has_the_type_of_its_own_branch(self):
         src = ("interface fig\n  function area(self) -> real\nend interface\n"
-               "record ca is fig\n  real :: r = 1.0\n  function area(self) -> real\n    return self.r\n  end function\nend record\n"
-               "record re is fig\n  real :: w = 2.0\n  function area(self) -> real\n    return self.w\n  end function\nend record\n"
+               "struct ca is fig\n  real :: r = 1.0\n  function area(self) -> real\n    return self.r\n  end function\nend struct\n"
+               "struct re is fig\n  real :: w = 2.0\n  function area(self) -> real\n    return self.w\n  end function\nend struct\n"
                "program t\n  fig :: f = ca()\n  select type f as p\n    case ca\n      println(p.r)\n    case re\n      println(p.w)\n"
                "    case default\n      println(p.area())\n  end select\n"
                "  if f is ca as x then\n    println(x.r)\n  end if\n  if f is re as x then\n    println(x.w)\n  end if\nend program\n")

@@ -1,4 +1,4 @@
-! select type and `is`: which record an interface value holds, with a copy of it inside the branch
+! select type and `is`: which struct an interface value holds, with a copy of it inside the branch
 interface figure
   function area(self) -> real
   function name(self) -> string
@@ -7,7 +7,7 @@ interface sized
   function area(self) -> real
 end interface
 
-record circle is figure
+struct circle is figure
   string :: label = "circle"
   real :: r = 1.0
   function area(self) -> real
@@ -16,9 +16,9 @@ record circle is figure
   function name(self) -> string
     return self.label
   end function
-end record
+end struct
 
-record rect is figure
+struct rect is figure
   real :: w = 2.0
   function area(self) -> real
     return self.w
@@ -26,7 +26,7 @@ record rect is figure
   function name(self) -> string
     return "rect"
   end function
-end record
+end struct
 
 program t
   figure[3] :: a

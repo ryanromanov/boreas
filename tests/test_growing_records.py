@@ -1,4 +1,4 @@
-"""Allocatable arrays of records and of interface values: `allocatable city[] :: cities`. What each program must print is written here."""
+"""Allocatable arrays of structs and of interface values: `allocatable city[] :: cities`. What each program must print is written here."""
 import os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cgen import c_flags
@@ -6,7 +6,7 @@ from boreas.cli import source_to_c
 from boreas.lexer import LangError
 
 DEFS = """module kept
-  public record item
+  public struct item
     int :: n = 7
     string :: s = "x"
     int[2] :: v = [1, 2]
@@ -18,7 +18,7 @@ DEFS = """module kept
     function twice(self) -> int
       return 2 * self.n
     end function
-  end record
+  end struct
   public allocatable item[] :: store
   public subroutine keep(item :: x)
     if not allocated(store) then
@@ -30,28 +30,28 @@ end module
 interface fig
   function area(self) -> int
 end interface
-record sq is fig
+struct sq is fig
   int :: a = 1
   function area(self) -> int
     return self.a * self.a
   end function
-end record
-record box is fig
+end struct
+struct box is fig
   int :: w = 1
   string :: name = "box"
   function area(self) -> int
     return self.w
   end function
-end record
-record pt
+end struct
+struct pt
   int :: x = 0
   int :: y = 5
-end record
-record line
+end struct
+struct line
   pt :: p
   pt[2] :: q
   string? :: note
-end record
+end struct
 function more(pt[] :: a, int :: k) -> pt[]
   return [a, pt(k)]
 end function
@@ -108,15 +108,15 @@ CASES = {
     "from itself": ("allocatable item[] :: a\na = [item(1, \"a\"), item(2, \"b\"), item(3, \"c\")]\na = a\na = a[3:1:-1]\nprintln(a[1].s, a[3].s)\na = a[1:2]\n"
                     "println(size(a), a[2].s)\na = [a[2], a, a[1]]\nprintln(size(a), a[1].s, a[4].s)\na[1] = a[4]\nprintln(a[1].s)\na = a[1]\nprintln(a[3].s)\n"
                     "a = a[2:1]\nprintln(size(a), allocated(a))", "c a\n2 b\n4 b c\nc\nc\n0 true\n"),
-    "one record in every element": ("allocatable pt[] :: a\nallocate a[3]\na = pt(8)\na[2:3] = pt(9)\nprintln(a[1].x, a[2].x, a[3].x)", "8 9 9\n"),
+    "one struct in every element": ("allocatable pt[] :: a\nallocate a[3]\na = pt(8)\na[2:3] = pt(9)\nprintln(a[1].x, a[2].x, a[3].x)", "8 9 9\n"),
     "functions": ("allocatable pt[] :: a\npt[1] :: b\na = more(b, 1)\na = more(a, 2)\nprintln(size(a), a[3].x)\na = upto(4)\nprintln(size(a), a[4])\na = upto(0)\n"
                   "println(size(a))\nprintln(size(more(upto(2), 7)))", "3 2\n4 pt(x=4, y=5)\n0\n3\n"),
     "inout and out": ("allocatable pt[] :: a\na = upto(2)\ncall shift(@a)\nprintln(a[1].x, a[2].x)\ncall fresh(@a)\nprintln(a)\ncall bump(@a[2], @a[1])\n"
                       "println(a)", "101 102\n[pt(x=4, y=4), pt(x=4, y=4)]\n[pt(x=5, y=4), pt(x=4, y=5)]\n"),
     "loops": ("allocatable pt[] :: a\npt :: p\nint :: t = 0\na = upto(3)\ndo p in a\n  t = t + p.x\n  a = [a, p]\nend do\nprintln(t, size(a))\n"
               "do p in a[5:]\n  println(p.x)\nend do", "6 6\n2\n3\n"),
-    "a record's own functions": ("allocatable item[] :: a\na = [item(1), item(2)]\ncall @a[2].grow()\nprintln(a[2].n, a[2].s, a[2].twice())", "3 x+ 6\n"),
-    "records in records": ("allocatable line[] :: a\nallocate a[2]\na[2].p.x = 3\na[2].q[1] = pt(6)\na[1].note = \"hi\"\na = [a[2], a[1]]\n"
+    "a struct's own functions": ("allocatable item[] :: a\na = [item(1), item(2)]\ncall @a[2].grow()\nprintln(a[2].n, a[2].s, a[2].twice())", "3 x+ 6\n"),
+    "structs in structs": ("allocatable line[] :: a\nallocate a[2]\na[2].p.x = 3\na[2].q[1] = pt(6)\na[1].note = \"hi\"\na = [a[2], a[1]]\n"
                            "println(a[1].p.x, a[1].q[1].x, a[2].note ?? \"-\", a[1].note ?? \"-\")\ncall early(1)\ncall early(2)", "3 6 hi -\na note\n"),
     "two dimensions": ("allocatable pt[,] :: g\nallocate g[2, 3]\ng[2, 3].x = 1\nprintln(shape(g), size(g, 2), g[2, 3].x, g[1, 1].x)\ng = [pt(1), pt(2)]\n",
                        "[2, 3] 3 1 0\n!line %d: 'g' has 2 dimension(s) but the value has 1"),

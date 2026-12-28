@@ -1,5 +1,5 @@
-! text in records: defaults, copies, nested records, functions that return them, text fields through inout
-record person
+! text in structs: defaults, copies, nested structs, functions that return them, text fields through inout
+struct person
   string :: name = "anon"
   int :: age = 3
   string :: tag
@@ -11,13 +11,13 @@ record person
   function older(self, int :: by) -> person
     return person(self.name + "+", self.age + by, upper(self.tag))
   end function
-end record
+end struct
 
-record team
+struct team
   person :: lead
   person :: other
   string :: title = "team"
-end record
+end struct
 
 subroutine grow(inout team :: t)
   @t.title = t.title + "!"

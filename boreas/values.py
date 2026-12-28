@@ -1,6 +1,6 @@
-"""The values Boreas programs work with (numbers of each width, text, arrays, records, maps) and the built-in functions, as Python
+"""The values Boreas programs work with (numbers of each width, text, arrays, structs, maps) and the built-in functions, as Python
 computes them. Programs are compiled (cgen.py); this is what the compiler and the checker use to work out constants, the defaults
-of record fields and starting values, and to know which names are built in."""
+of struct fields and starting values, and to know which names are built in."""
 import cmath
 import inspect
 import math
@@ -93,16 +93,16 @@ class IfaceType(str):
 
 
 def signature_text(f, name):
-    """`function(real) -> real` for a function a record or interface has (self left out)."""
+    """`function(real) -> real` for a function a struct or interface has (self left out)."""
     modes = ("" if f.params[0][2] == "in" else f"{f.params[0][2]} self; ")
     rest = ", ".join(("" if i == "in" else i + " ") + str(t) for t, _, i in f.params[1:])
     return f"{'subroutine' if f.is_sub else 'function'} {name}({modes}{rest})" + (f" -> {f.ret}" if f.ret else "")
 
 
 def conformance(rdef, idef):
-    """What keeps `rdef` (a record) from being used as `idef` (an interface): a list of problems, empty if it fits.
-    The signatures must match without `self`; a record may have more functions than the interface lists.
-    The answer is kept on the record, together with the interface, so a freed interface's id is never reused."""
+    """What keeps `rdef` (a struct) from being used as `idef` (an interface): a list of problems, empty if it fits.
+    The signatures must match without `self`; a struct may have more functions than the interface lists.
+    The answer is kept on the struct, together with the interface, so a freed interface's id is never reused."""
     cache = rdef.__dict__.setdefault("_fits", {})
     hit = cache.get(id(idef))
     if hit is None or hit[0] is not idef:
@@ -127,7 +127,7 @@ def type_of(v):
     if isinstance(v, Array): return "array"
     if isinstance(v, MapValue): return "map"
     if isinstance(v, SetValue): return "set"
-    if isinstance(v, Record): return v.rdef.name
+    if isinstance(v, Struct): return v.rdef.name
     if v is NULL: return "null"
     return "?"
 
@@ -137,7 +137,7 @@ def coerce(typ, value, what):
     smaller reals widen to a real, and a real64 rounds into a real32; everything else must match.
     Only an optional type (`integer?`) can hold null."""
     if isinstance(typ, IfaceType):
-        if not isinstance(value, Record):
+        if not isinstance(value, Struct):
             raise LangError(f"{what}: cannot assign {type_of(value)} to {typ}")
         problems = conformance(value.rdef, typ.idef)
         if problems:
@@ -147,7 +147,7 @@ def coerce(typ, value, what):
         return collection_check(typ, value, what)
     got = type_of(value)
     if got == typ:
-        return value.copy() if isinstance(value, Record) else value
+        return value.copy() if isinstance(value, Struct) else value
     if typ in INT_RANGE:
         if got in INT_RANGE:
             return make_int(typ, value, what)
@@ -176,27 +176,27 @@ def fmt_shape(shape):
     return "(" + ", ".join(str(n) for n in shape) + ")"
 
 
-# --- Records -----------------------------------------------------------
-class Record:
-    """A value of a record type. `fields` maps a field name to a variable slot
+# --- Structs -----------------------------------------------------------
+class Struct:
+    """A value of a struct type. `fields` maps a field name to a variable slot
     [type, value, is_array, intent] (a field's intent is always None; whether it may be
-    written is decided by the variable the record lives in)."""
+    written is decided by the variable the struct lives in)."""
 
     def __init__(self, rdef, fields):
         self.rdef, self.fields = rdef, fields
 
     def copy(self):
-        return Record(self.rdef, {n: [t, v.copy() if isinstance(v, (Record, Array, MapValue, SetValue)) else v, ia, None]
+        return Struct(self.rdef, {n: [t, v.copy() if isinstance(v, (Struct, Array, MapValue, SetValue)) else v, ia, None]
                                   for n, (t, v, ia, _) in self.fields.items()})
 
     def first_unassigned(self, prefix="", interfaces=True):
         """The dotted path of the first scalar field that holds no value yet, else None. With `interfaces` false a
-        field of an interface type may stay unassigned (it can be left empty in an `out` record)."""
+        field of an interface type may stay unassigned (it can be left empty in an `out` struct)."""
         for n, (t, v, _, _) in self.fields.items():
             if not interfaces and isinstance(t, IfaceType):
                 continue
             for sub in (v.data if isinstance(v, Array) else [v]):
-                if isinstance(sub, Record):
+                if isinstance(sub, Struct):
                     found = sub.first_unassigned(f"{prefix}{n}.", interfaces)
                     if found:
                         return found
@@ -363,7 +363,7 @@ class Array:
         return len(self.shape)
 
     def copy(self):
-        return Array(self.shape, [x.copy() if isinstance(x, Record) else x for x in self.data])
+        return Array(self.shape, [x.copy() if isinstance(x, Struct) else x for x in self.data])
 
     def strides(self):
         out, s = [], 1
@@ -568,7 +568,7 @@ def _merge(a, b, mask):
     """`a` where `mask` is true, else `b` (an array or a single value for each; the arrays share a shape)."""
     if not isinstance(mask, bool):
         raise LangError(f"merge(): the mask must be logical, got {type_of(mask)}")
-    if type_of(a) != type_of(b) and not (isinstance(a, Record) and isinstance(b, Record)):   # (two interface values: the checker compared them)
+    if type_of(a) != type_of(b) and not (isinstance(a, Struct) and isinstance(b, Struct)):   # (two interface values: the checker compared them)
         raise LangError(f"merge(): both values must have the same type, got {type_of(a)} and {type_of(b)}")
     return a if mask else b
 
@@ -1242,7 +1242,7 @@ def _pad(side):
         width = _count(side, "the width", width)
         if not isinstance(fill, str) or len(fill) != 1:
             raise TypeError("the padding must be a one-character string")
-        if isinstance(x, (Array, Record)) or x is NULL or isinstance(x, complex):
+        if isinstance(x, (Array, Struct)) or x is NULL or isinstance(x, complex):
             raise TypeError(f"needs text or a number, got {type_of(x) if x is not NULL else 'null'}")
         text = x if isinstance(x, str) else ("true" if x is True else "false" if x is False else
                                            shortest32(x) if type(x) is Real32 else

@@ -5,16 +5,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
 from test_compile import same_as_saved
 
-DEFS = """record box
+DEFS = """struct box
   map[int32, int] :: m
   set[int32] :: s
-end record
-record small
+end struct
+struct small
   map[string, int8] :: m
-end record
-record gbox
+end struct
+struct gbox
   map[int32, int[]] :: a
-end record
+end struct
 function loud(int :: x) -> int
   println("loud", x)
   return x

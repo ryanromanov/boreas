@@ -8,10 +8,10 @@ from test_compile import boreas, same_as_saved
 KINDS = {"int8": ("5", "-7"), "int16": ("5", "-7"), "int32": ("5", "-7"), "int": ("5", "-7"), "real32": ("0.1", "-2.5"),
          "real": ("0.1", "-2.5"), "complex": ("cmplx(1.0, 2.0)", "cmplx(0.5, 0.0)"), "logical": ("true", "false"),
          "string": ('"x"', '"yy"')}
-DEFS = """record box
+DEFS = """struct box
   map[string, V[]] :: m
   int :: n = 1
-end record
+end struct
 function make(V[] :: x) -> map[string, V[]]
   map[string, V[]] :: r
   r["q"] = x

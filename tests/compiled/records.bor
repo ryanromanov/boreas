@@ -1,15 +1,15 @@
-! records: single values with numeric, logical and record fields, defaults, constructors, nested fields, parameters
-record point
+! structs: single values with numeric, logical and struct fields, defaults, constructors, nested fields, parameters
+struct point
   real :: x
   real :: y = 2
-end record
+end struct
 
-record seg
+struct seg
   point :: a
   point :: b
   int32 :: tag = 7
   logical :: ok
-end record
+end struct
 
 function mid(seg :: s) -> point
   return point((s.a.x + s.b.x) / 2.0, (s.a.y + s.b.y) / 2.0)

@@ -51,15 +51,15 @@ class Walker:
         self.indexable = set(indexable)               # arrays and strings: written name[...], never name(...)
 
     def method(self, receiver, name):
-        """The function `name` of the record or interface a receiver was declared with, or None if unknown."""
+        """The function `name` of the struct or interface a receiver was declared with, or None if unknown."""
         if isinstance(receiver, Var) or (isinstance(receiver, Apply) and receiver.bracket):
             kind = self.types.get(receiver.name)
-            owner = self.scope.records.get(kind) or self.scope.interfaces.get(kind)
+            owner = self.scope.structs.get(kind) or self.scope.interfaces.get(kind)
             return owner.functions.get(name) if owner is not None else None
         return None
 
     def known_names(self):
-        return [*self.variables, *self.scope.funcs, *self.scope.records, *BUILTINS, *ELEMENTAL]
+        return [*self.variables, *self.scope.funcs, *self.scope.structs, *BUILTINS, *ELEMENTAL]
 
     def report(self, name, line, col, message):
         self.errors.append((line, col, message, len(name)))
@@ -77,7 +77,7 @@ class Walker:
         elif isinstance(e, Apply):
             if not e.bracket and e.name in self.indexable:
                 self.report(e.name, e.line, e.col, f"index with brackets: write {e.name}[...], not {e.name}(...)")
-            elif not (e.name in self.variables or e.name in self.scope.funcs or e.name in self.scope.records
+            elif not (e.name in self.variables or e.name in self.scope.funcs or e.name in self.scope.structs
                     or e.name in BUILTINS or e.name in ELEMENTAL or e.name in ("present", "allocated")):
                 self.report(e.name, e.line, e.col, f"unknown function or array '{e.name}'" + name_hint(e.name, self.known_names()))
             else:
@@ -98,7 +98,7 @@ class Walker:
             self.expr(e.body)
             if added:
                 self.variables.discard(e.var)
-        elif isinstance(e, FieldAccess) and e.args is not None:     # a record's function: its arguments may pass procedures
+        elif isinstance(e, FieldAccess) and e.args is not None:     # a struct's function: its arguments may pass procedures
             self.expr(e.base)
             self.arguments(e.args)
             if e.chain is not None:
@@ -116,7 +116,7 @@ class Walker:
 
     def return_of(self, e):
         """What the call `e` gives back: a type, a ResultList, or None for a subroutine; MISSING when the
-        callee is not a procedure this check can see (an array element, a record's function, a variable)."""
+        callee is not a procedure this check can see (an array element, a struct's function, a variable)."""
         if e.bracket:
             return MISSING
         if e.name in self.callbacks:                        # a procedure parameter: its signature says
@@ -168,8 +168,8 @@ class Walker:
                 added = False
                 if isinstance(cond, IsType):                  # `x is circle as c`: c exists only in this branch
                     self.expr(cond.subject)
-                    if cond.type not in self.scope.records and cond.type not in self.scope.interfaces:
-                        self.report(cond.type, cond.line, cond.col, f"no record or interface called '{cond.type}'")
+                    if cond.type not in self.scope.structs and cond.type not in self.scope.interfaces:
+                        self.report(cond.type, cond.line, cond.col, f"no struct or interface called '{cond.type}'")
                     added = cond.var is not None and cond.var not in self.variables
                     if cond.var is not None:
                         self.variables.add(cond.var)
@@ -191,16 +191,16 @@ class Walker:
             added = s.var not in self.variables
             self.variables.add(s.var)
             for case in s.cases:
-                if case.values is not None and case.values not in self.scope.records \
+                if case.values is not None and case.values not in self.scope.structs \
                         and case.values not in self.scope.interfaces:
-                    self.report(case.values, case.line, case.col, f"no record or interface called '{case.values}'")
+                    self.report(case.values, case.line, case.col, f"no struct or interface called '{case.values}'")
                 self.statements(case.body)
             if added:
                 self.variables.discard(s.var)
         elif isinstance(s, MultiAssign):
             self.unpacking(s)
         elif isinstance(s, Call):
-            if s.receiver is not None:              # a record's function: the record decides which
+            if s.receiver is not None:              # a struct's function: the struct decides which
                 self.expr(s.receiver)
                 f = self.method(s.receiver, s.name)
                 problem = mark_problem(f, s) if f is not None and f.is_sub else None
@@ -227,11 +227,11 @@ class Walker:
 
 
 def procedures_in(unit):
-    """Every function and subroutine of a linked unit: top-level ones, modules' and records'."""
+    """Every function and subroutine of a linked unit: top-level ones, modules' and structs'."""
     found = [*unit.functions.values()]
     for mod in unit.modules.values():
         found += mod.functions.values()
-    for rec in [*unit.records.values(), *(r for m in unit.modules.values() for r in m.records.values())]:
+    for rec in [*unit.structs.values(), *(r for m in unit.modules.values() for r in m.structs.values())]:
         found += rec.functions.values()
     return found
 
@@ -281,7 +281,7 @@ def unknown_types(unit, linked):
         types = header_types(f)
         for t, (line, col) in zip(types, f.type_spots or [(f.end_line, 0)] * len(types)):
             base = re.match(r"\w*", t).group() if isinstance(t, str) else ""         # (the parser has checked those of a map or set)
-            if base and base not in DEFAULTS and base not in scope.records and base not in scope.interfaces:
+            if base and base not in DEFAULTS and base not in scope.structs and base not in scope.interfaces:
                 errors.append((line, col, f"unknown type '{base}'", len(base)))
     return errors
 

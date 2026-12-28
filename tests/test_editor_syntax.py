@@ -82,7 +82,7 @@ class EditorIndentTests(unittest.TestCase):
         self.assertFalse(any(l.startswith("\t") for l in source.splitlines()))
 
     def test_blocks_indent(self):
-        for line in ["program demo", "module geometry", "record point", "public record point",
+        for line in ["program demo", "module geometry", "struct point", "public struct point",
                      "function square(real :: x) -> real", "public function f() -> int",
                      "subroutine swap(inout real :: a)", "do i = 1, n", "do while (x < 3)",
                      "outer: do i = 1, 10", "DO I = 1, N", "select case (x)", "case 1, 3", "case default",

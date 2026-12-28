@@ -39,7 +39,7 @@ static void rt_fail(int line, const char *fmt, ...) {
     exit(1);
 }
 
-/* ---- the program's own stack: records live on it, whatever their size, and a recursion may be 10000 calls deep ---- */
+/* ---- the program's own stack: structs live on it, whatever their size, and a recursion may be 10000 calls deep ---- */
 #define RT_STACK_BYTES ((size_t)512 << 20)
 #define RT_GUARD_BYTES ((size_t)64 << 20)       /* nothing may be read or written here: a frame that reaches it is out of room */
 static char *rt_stack_low = NULL;
@@ -48,7 +48,7 @@ static void rt_out_of_stack(int sig, siginfo_t *info, void *context) {
     char *at = (char *)info->si_addr;
     (void)context;
     if (at >= rt_stack_low && at < rt_stack_low + RT_GUARD_BYTES) {
-        static const char text[] = "error: the program ran out of stack space (512 MB): its records are too large, or a call nests too deeply\n";
+        static const char text[] = "error: the program ran out of stack space (512 MB): its structs are too large, or a call nests too deeply\n";
         if (ftrylockfile(stdout) == 0) fflush(stdout);         /* what was printed so far */
         if (write(2, text, sizeof text - 1) < 0) _exit(1);
         _exit(1);
@@ -769,7 +769,7 @@ static void rt_init_shape_error(const int64_t *init, int ri, const int64_t *shap
     rt_fail(line, "initializer has shape %s, '%s' has shape %s", x, name, y);
 }
 
-/* the elements of an array field of an `out` record that have values: `leaf` is the field's own bit in w[0], set once all `n` do;
+/* the elements of an array field of an `out` struct that have values: `leaf` is the field's own bit in w[0], set once all `n` do;
    w[at] counts them and the bits after it say which */
 static inline void rt_out_set(uint64_t *w, int leaf, int64_t at, int64_t i, int64_t n) {
     uint64_t bit = UINT64_C(1) << (i & 63), *word = &w[at + 1 + (i >> 6)];
@@ -781,7 +781,7 @@ static inline bool rt_out_has(const uint64_t *w, int leaf, int64_t at, int64_t i
     return (w[0] >> leaf & 1) || (w[at + 1 + (i >> 6)] >> (i & 63) & 1);
 }
 
-/* the array given for a field of a record in its constructor has the field's shape, or Boreas's message */
+/* the array given for a field of a struct in its constructor has the field's shape, or Boreas's message */
 static inline void rt_check_field_shape(const int64_t *want, int rw, const int64_t *got, int rg, const char *field, const char *rec, int line) {
     if (rt_shape_same(want, rw, got, rg)) return;
     char x[96], y[96];
@@ -2336,7 +2336,7 @@ static void rt_sbw_complex(rt_sb *b, rt_cx z, int line) {
     rt_sb_puts(b, o, line);
 }
 static void rt_sbw_string(rt_sb *b, rt_str s, int line) { rt_sb_add(b, rt_cs(s), (size_t)s.n, line); }
-/* text() of a record, a map or a set: what println writes, written to memory instead */
+/* text() of a struct, a map or a set: what println writes, written to memory instead */
 typedef struct { FILE *before, *here; char *p; size_t n; } rt_capture;
 static void rt_capture_start(rt_capture *c, int line) {
     c->before = rt_out;

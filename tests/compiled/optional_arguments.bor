@@ -1,10 +1,10 @@
 ! Optional values as map keys, in text slices, as any argument of a built-in function, in achar() and iachar(),
 ! and as defaults of optional fields.
-record counter
+struct counter
   int? :: limit = 10
   string? :: tag = "hi"
   real? :: none = null
-end record
+end struct
 program p
   string? :: t = "q"
   int? :: k = 2

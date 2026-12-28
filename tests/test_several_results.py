@@ -7,13 +7,13 @@ from test_compile import prog, same_as_saved, same_or_rejected
 DEFS = """interface shp
   function area(self) -> int
 end interface
-record sq is shp
+struct sq is shp
   int :: s = 2
   string :: n = "a name that is long enough"
   function area(self) -> int
     return self.s * self.s
   end function
-end record
+end struct
 function m1(in int :: n) -> (map[string, int], int)
   map[string, int] :: m
   m["a"] = n

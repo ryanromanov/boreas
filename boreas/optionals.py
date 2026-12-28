@@ -5,7 +5,7 @@ Runs after the type checker has worked out a procedure's types. It follows the s
 the set of variables that surely hold a value at that point. The types themselves stay as declared (the compiler reads
 from them how a value is stored). A variable is known to hold a value after `present(n)`, `n /= null` or `n == 4` was found
 true, after an early leave (`if not present(n) then return`), after `need(n)`, and after a plain value was stored in it;
-until it may have been changed again. A module variable (any call may change it) and a record's field are never known: copy
+until it may have been changed again. A module variable (any call may change it) and a struct's field are never known: copy
 them into a variable, or use `need`.
 
 Only a value whose type is known to be optional is refused, so where the checker is not sure, the run-time check remains."""
@@ -199,8 +199,8 @@ class Optionals:
                 self.key(t, args[0], known, f"the map '{name}'")
             else:
                 self.value(args, known)
-        elif name in scope.records:
-            self.construct(scope.records[name], args, known)
+        elif name in scope.structs:
+            self.construct(scope.structs[name], args, known)
         elif name in scope.funcs:
             f = scope.funcs[name]
             self.arguments(f.params, args, known, self.c.linked.scopes.get(id(f), scope))
@@ -234,16 +234,16 @@ class Optionals:
             self.into(self.c.decl_type(field, scope) if field is not None else UNKNOWN, v, known,
                       f"field '{field.name}' of {rdef.name}: " if field is not None else "")
 
-    def record_function(self, base, name):
+    def struct_function(self, base, name):
         t = self.type(base)
-        if not t.known or t.kind not in ("record", "interface"):
+        if not t.known or t.kind not in ("struct", "interface"):
             return None
-        owner = self.c.record_def(t.name) if t.kind == "record" else self.c.scope.interfaces.get(t.name)
+        owner = self.c.struct_def(t.name) if t.kind == "struct" else self.c.scope.interfaces.get(t.name)
         return owner.functions.get(name) if owner is not None else None
 
     def field_args(self, e, known):
-        if e.args is not None and not e.bracket:            # a record's function: x.area(...); the record goes first
-            f = self.record_function(e.base, e.field)
+        if e.args is not None and not e.bracket:            # a struct's function: x.area(...); the struct goes first
+            f = self.struct_function(e.base, e.field)
             if f is None:
                 for a in e.args:
                     self.visit(a, known)
@@ -413,7 +413,7 @@ class Optionals:
             self.into(t, v, known, f"function {self.c.func.name}: " if self.c.func is not None else "")
 
     def target(self, t, known, base=False):
-        """The place a store writes to: its subscripts, and the record it is a field of. (A record that is itself a field
+        """The place a store writes to: its subscripts, and the struct it is a field of. (A struct that is itself a field
         cannot be tested or taken with `need` in a place that is written, so there the run-time check remains.)"""
         if isinstance(t, FieldAccess):
             self.target(t.base, known, True)
@@ -426,7 +426,7 @@ class Optionals:
     def unpack(self, s, known):
         self.visit(s.value, known)
         f = self.c.scope.funcs.get(s.value.name) if isinstance(s.value, Apply) and s.value.name not in self.env else \
-            self.record_function(s.value.base, s.value.field) if isinstance(s.value, FieldAccess) else None
+            self.struct_function(s.value.base, s.value.field) if isinstance(s.value, FieldAccess) else None
         types = f.ret.types if f is not None and isinstance(f.ret, ResultList) and len(f.ret.types) == len(s.targets) else None
         scope = self.c.linked.scopes.get(id(f), self.c.scope) if f is not None else self.c.scope
         out = known - stored_by(s)
@@ -454,7 +454,7 @@ class Optionals:
                 self.target(s.receiver, known, True)
             else:
                 self.value(s.receiver, known)
-            f = self.record_function(s.receiver, s.name)
+            f = self.struct_function(s.receiver, s.name)
             params = f.params[1:] if f is not None else None
         elif s.name in self.c.procs:
             f, params = None, [(typ, None) for typ, _ in self.c.procs[s.name].params]

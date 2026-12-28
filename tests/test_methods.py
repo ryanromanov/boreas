@@ -6,7 +6,7 @@ from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
 
-CIRCLE = """record circle
+CIRCLE = """struct circle
   string :: label = "circle"
   real :: r = 1.0
 
@@ -25,7 +25,7 @@ CIRCLE = """record circle
   subroutine show(self)
     println(self.label, self.r)
   end subroutine
-end record
+end struct
 """
 
 
@@ -50,7 +50,7 @@ class MethodTests(unittest.TestCase):
     def test_array_elements_and_fields_can_be_receivers(self):
         body = ("  circle[2] :: all\n  all[2].r = 2.0\n  call @all[2].grow(2.0)\n  println(all[2].r, all[2].area())\n"
                 "  record_holder :: h\n  h.c.r = 3.0\n  call @h.c.grow(2.0)\n  println(h.c.r)")
-        defs = CIRCLE + "\nrecord record_holder\n  circle :: c\nend record\n"
+        defs = CIRCLE + "\nstruct record_holder\n  circle :: c\nend struct\n"
         self.assertEqual(run(body, defs), ["4.0 48.0", "6.0"])
 
     def test_the_receiver_of_a_function_is_copied_not_shared(self):
@@ -61,7 +61,7 @@ class MethodTests(unittest.TestCase):
         self.assertEqual(run("  println(make(2.0).area())", defs), ["12.0"])
 
     def test_two_records_may_use_the_same_function_name(self):
-        defs = CIRCLE + "\nrecord square\n  real :: s = 2.0\n  function area(self) -> real\n    return self.s ** 2\n  end function\nend record\n"
+        defs = CIRCLE + "\nstruct square\n  real :: s = 2.0\n  function area(self) -> real\n    return self.s ** 2\n  end function\nend struct\n"
         self.assertEqual(run("  circle :: c\n  square :: q\n  println(c.area(), q.area())", defs), ["3.0 4.0"])
 
     def test_a_function_with_a_procedure_parameter(self):
@@ -69,18 +69,18 @@ class MethodTests(unittest.TestCase):
   return 2.0 * x
 end function
 
-record box
+struct box
   real :: v = 3.0
   function apply(self, function(real) -> real :: f) -> real
     return f(self.v)
   end function
-end record
+end struct
 """
         self.assertEqual(run("  box :: b\n  println(b.apply(dbl))", defs), ["6.0"])
 
     def test_functions_in_a_module_record_travel_with_the_record(self):
-        src = ("module geometry\n  public record shape\n    real :: w = 2.0\n    function area(self) -> real\n"
-               "      return self.w * self.w\n    end function\n  end record\nend module\n\n"
+        src = ("module geometry\n  public struct shape\n    real :: w = 2.0\n    function area(self) -> real\n"
+               "      return self.w * self.w\n    end function\n  end struct\nend module\n\n"
                "program t\n  use geometry: shape\n  shape :: s\n  println(s.area())\nend program\n")
         self.assertEqual(run_bor(src), ["4.0"])
 
@@ -93,7 +93,7 @@ class MethodErrorTests(unittest.TestCase):
 
     def test_a_function_must_take_self_first(self):
         with self.assertRaises(LangError) as cm:
-            parse("record r\n  real :: x\n  function f(real :: y) -> real\n    return y\n  end function\nend record\nprogram t\nend program\n")
+            parse("struct r\n  real :: x\n  function f(real :: y) -> real\n    return y\n  end function\nend struct\nprogram t\nend program\n")
         self.assertIn("takes 'self' first", str(cm.exception))
 
     def test_names_must_be_unique(self):
@@ -102,7 +102,7 @@ class MethodErrorTests(unittest.TestCase):
                      "  function f(self) -> real\n    return 1.0\n  end function\n  real :: f\n"):
             with self.subTest(body):
                 with self.assertRaises(LangError):
-                    parse("record r\n" + body + "end record\nprogram t\nend program\n")
+                    parse("struct r\n" + body + "end struct\nprogram t\nend program\n")
 
     def test_a_record_without_that_function(self):
         self.fails("  circle :: c\n  println(c.perimeter())", "no field or function 'perimeter'")
@@ -124,14 +124,14 @@ class MethodErrorTests(unittest.TestCase):
         self.fails("  real :: x = 1.0\n  call @x.grow(2.0)", "has no function 'grow'")
 
     def test_old_array_indexing_still_gets_its_own_message(self):
-        defs = "record r\n  int[3] :: v\nend record\n"
+        defs = "struct r\n  int[3] :: v\nend struct\n"
         self.fails("  r :: a\n  println(a.v(2))", "index with brackets", defs)
 
 
 class MethodCheckAndPrintTests(unittest.TestCase):
     def test_check_finds_undeclared_names_inside_a_record_function(self):
         src = program("  circle :: c\n  println(c.area())",
-                      "record circle\n  real :: r = 1.0\n  function area(self) -> real\n    return k * self.r\n  end function\nend record\n")
+                      "struct circle\n  real :: r = 1.0\n  function area(self) -> real\n    return k * self.r\n  end function\nend struct\n")
         self.assertEqual([e[2] for e in check_errors(src)], ["'k' is not declared"])
 
     def test_check_accepts_calls_through_records(self):

@@ -63,7 +63,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(out, ["a 1", "a 2"])
 
     def test_a_field(self):
-        src = ("record shelf\n  map[string, int] :: stock\nend record\n"
+        src = ("struct shelf\n  map[string, int] :: stock\nend struct\n"
                "program t\n  shelf :: s\n  string :: k\n  int :: v\n  s.stock[\"pen\"] = 3\n"
                "  do k, v in s.stock\n    println(k, v)\n  end do\nend program\n")
         self.assertEqual(run_bor(src), ["pen 3"])

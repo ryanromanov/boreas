@@ -57,7 +57,7 @@ class LimitsExampleTests(unittest.TestCase):
                 self.assertIn("!  error: " + message, text)
 
     def test_a_record_field_has_no_default(self):
-        src = "record r\n  map[string, int] :: stock = other\nend record\nprogram t\nend program\n"
+        src = "struct r\n  map[string, int] :: stock = other\nend struct\nprogram t\nend program\n"
         with self.assertRaises(LangError) as cm:
             run_bor(src)
         self.assertIn("a map field starts empty, so it has no default value", str(cm.exception))

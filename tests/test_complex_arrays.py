@@ -10,11 +10,11 @@ DEFS = """module store
   public complex[3] :: live
   public complex[2, 2] :: mg
 end module
-record box
+struct box
   complex[3] :: a
   complex[2, 2] :: q
   complex :: z = cmplx(1.0, 0.0)
-end record
+end struct
 function same(complex[] :: x) -> complex[]
   complex[size(x)] :: r = x
   return r

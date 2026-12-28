@@ -5,7 +5,7 @@ blank lines, `&` line breaks, the spacing inside a line, and the capitalisation 
 from the first words of its statement, read with the lexer's own token rules, so text inside strings and
 comments is never mistaken for a keyword:
 
-- `program`, `module`, `record`, `interface`, and `function` / `subroutine` definitions open a block (the
+- `program`, `module`, `struct`, `interface`, and `function` / `subroutine` definitions open a block (the
   signatures listed inside an `interface` don't);
 - `if` / `else` / `end if` (always a block; `then` may follow a select expression lines later), and `do`
   (with or without a label);
@@ -138,7 +138,7 @@ def _format_lines(src, indent, tabs):
 
         # does it open a block?
         labeled_do = len(head) > 2 and kinds[0] == "ident" and head[1] == ":" and head[2] == "do"
-        if word0 in ("program", "module", "record"):
+        if word0 in ("program", "module", "struct"):
             stack.append(_Frame("block", depth))
         elif word0 == "interface":
             stack.append(_Frame("interface", depth))

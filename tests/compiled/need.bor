@@ -1,16 +1,16 @@
 ! need(x): the value of an optional, from everything that gives one.
-record address
+struct address
   string :: city
   int[2] :: no
   function shout(self) -> string
     return upper(self.city)
   end function
-end record
+end struct
 
-record person
+struct person
   string :: name
   address? :: home
-end record
+end struct
 
 function half(int :: n) -> int?
   if mod(n, 2) == 1 then

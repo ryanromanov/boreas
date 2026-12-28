@@ -13,16 +13,16 @@
       "description": "as in if x is T as c"
     },
     {
-      "begin": "(?<=\\brecord[ \\t]{1,40}[A-Za-z_][A-Za-z0-9_]{0,62}[ \\t]{1,40})is\\b",
-      "ignoreCase": true,
-      "regularExpression": true,
-      "description": "is in record r is iface"
-    },
-    {
       "begin": "(?<=\\bselect[ \\t]{1,40}type\\b[^\\n]{1,300}[ \\t])as\\b",
       "ignoreCase": true,
       "regularExpression": true,
       "description": "as in select type x as p"
+    },
+    {
+      "begin": "(?<=\\bstruct[ \\t]{1,40}[A-Za-z_][A-Za-z0-9_]{0,62}[ \\t]{1,40})is\\b",
+      "ignoreCase": true,
+      "regularExpression": true,
+      "description": "is in struct r is iface"
     },
     {
       "begin": "(?<=^[ \\t]{0,80})elsewhere(?=[ \\t]*(?:!.*)?$)",
@@ -48,7 +48,7 @@
       "regularExpression": true
     },
     {
-      "begin": "\\b(program|module|function|subroutine|record|interface|const|use|call|return|exit|cycle|print|println|if|then|else|do|while|end|select|case|default|fallthrough|break|allocate|deallocate|allocatable|public|private|and|or|not|write|writeln|stop|close)\\b",
+      "begin": "\\b(program|module|function|subroutine|struct|interface|const|use|call|return|exit|cycle|print|println|if|then|else|do|while|end|select|case|default|fallthrough|break|allocate|deallocate|allocatable|public|private|and|or|not|write|writeln|stop|close)\\b",
       "ignoreCase": true,
       "regularExpression": true
     }

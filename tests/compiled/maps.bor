@@ -15,11 +15,11 @@ subroutine tally(inout map[string, int] :: count, string :: word)
   @count[word] = (get(count, word) ?? 0) + 1
 end subroutine
 
-record shelf
+struct shelf
   string :: name = "fiction"
   map[string, int] :: stock
   set[string] :: tags
-end record
+end struct
 
 function groups() -> map[string, set[string]]
   map[string, set[string]] :: g
@@ -66,9 +66,9 @@ program maps
   println(flags, keys(flags), values(flags))
 
   shelf :: a
-  a.stock["dune"] = 3                       ! a record's maps start empty and work like variables
+  a.stock["dune"] = 3                       ! a struct's maps start empty and work like variables
   call add(@a.tags, "scifi")
-  shelf :: b = a                            ! copying the record copies its maps
+  shelf :: b = a                            ! copying the struct copies its maps
   b.stock["dune"] = 9
   println(a, b.stock["dune"], has(a.tags, "scifi"))
 

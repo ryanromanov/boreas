@@ -1,6 +1,6 @@
 """A variable belongs to the block that declares it: it is there from its declaration to the end of that block, and new each time
 the block runs. No block may declare a name an outer one already has, and nothing outside may use it: both are reported before
-the program runs. Also: a record and a field of another record of the same array, changed by one call."""
+the program runs. Also: a struct and a field of another struct of the same array, changed by one call."""
 import os
 import subprocess
 import sys
@@ -12,23 +12,23 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from boreas.cli import source_to_c
 from boreas.parser import LangError
 
-DEFS = """record pt
+DEFS = """struct pt
   real :: x = 1.0
   real :: y = 2.0
-end record
+end struct
 
-record seg
+struct seg
   pt :: a
   pt :: b
   pt[2] :: v
   string :: s = "s"
-end record
+end struct
 
-record item
+struct item
   string :: name = "none"
   int[2] :: v = 0
   map[string, int] :: m
-end record
+end struct
 
 subroutine bump(inout pt :: p, inout real :: r)
   @p.x = p.x + 10.0
@@ -62,7 +62,7 @@ RUNS = {     # name -> (body, what it prints)
                        "false\n[1, longer than that]\nfalse\n[2, longer than that]\n"),
     "maps and sets": ("do i = 1, 2\n  map[string, int] :: m\n  set[int] :: s = {i}\n  m[text(i)] = i\n  call add(@s, 9)\n  println(m, s)\nend do",
                       "{1: 1} {1, 9}\n{2: 2} {2, 9}\n"),
-    "records": ("do i = 1, 2\n  item :: it\n  println(it.name, it.v, size(it.m))\n  it.name = \"changed\"\n  it.v[1] = 3\n  it.m[\"k\"] = 1\nend do", "none [0, 0] 0\nnone [0, 0] 0\n"),
+    "structs": ("do i = 1, 2\n  item :: it\n  println(it.name, it.v, size(it.m))\n  it.name = \"changed\"\n  it.v[1] = 3\n  it.m[\"k\"] = 1\nend do", "none [0, 0] 0\nnone [0, 0] 0\n"),
     "optional values": ("do i = 1, 2\n  int? :: o\n  println(present(o))\n  o = i\nend do", "false\nfalse\n"),
     "constants": ("do i = 1, 2\n  const int :: k = i * 3\n  println(k)\nend do", "3\n6\n"),
     "a generator's own variable": ("do i = 1, 2\n  int :: k = i\n  println(k)\nend do\nint :: n\nprintln([(n * 2 do n = 1, 2)])", "1\n2\n[2, 4]\n"),
@@ -73,7 +73,7 @@ RUNS = {     # name -> (body, what it prints)
     "the same element, a field changed": ("pt[3] :: a\ni = 2\ncall bump(@a[2], @a[i].x)", "!line %d: 'a' is passed as inout and also as another argument to bump; arguments must not alias"),
     "the same, the field first": ("seg[2] :: s\ni = 1\ncall bump(@s[1].v[2], @s[i].v[2].y)", "!line %d: 's.v' is passed as inout and also as another argument to bump; arguments must not alias"),
     "the same, a field read": ("pt[3] :: a\ni = 2\ncall add_to(@a[2], a[i].x)", "!line %d: 'a' is passed as inout and also as another argument to add_to; arguments must not alias"),
-    "the same, the record read": ("pt[3] :: a\ni = 2\ncall swap(@a[2], a[i])", "!line %d: 'a' is passed as inout and also as another argument to swap; arguments must not alias"),
+    "the same, the struct read": ("pt[3] :: a\ni = 2\ncall swap(@a[2], a[i])", "!line %d: 'a' is passed as inout and also as another argument to swap; arguments must not alias"),
 }
 
 MISTAKES = {     # name -> (body, line in the body, message)

@@ -14,7 +14,7 @@ def mark_problem(f, call):
     argument for an `out` or `inout` parameter must carry `@`, and no other may."""
     from .printer import expr
     args, marks = list(call.args), list(call.marks or [False] * len(call.args))
-    if call.receiver is not None:                     # the record is passed first, as `self`
+    if call.receiver is not None:                     # the struct is passed first, as `self`
         args, marks = [call.receiver] + args, [call.receiver_mark] + marks
     for (typ, name, intent), a, marked in zip(f.params, args, marks):
         try:
@@ -61,13 +61,13 @@ class Effects:
                 if slot[3] == "module" and n not in {name for _, name, _ in f.params}}
 
     def method(self, receiver, name, shared, types, scope):
-        """The function `name` of the record or interface `receiver` was declared with, or None. A function of
-        an interface says how it takes `self`, but not what it changes: only a record's own is followed."""
+        """The function `name` of the struct or interface `receiver` was declared with, or None. A function of
+        an interface says how it takes `self`, but not what it changes: only a struct's own is followed."""
         root = root_of(receiver)
         kind = types.get(root)
         if kind is None and root in shared:
             kind = shared[root][0]
-        owner = scope.records.get(kind) or scope.interfaces.get(kind)
+        owner = scope.structs.get(kind) or scope.interfaces.get(kind)
         return owner.functions.get(name) if owner is not None else None
 
     def scan(self, f):
@@ -91,7 +91,7 @@ class Effects:
                         direct[id(shared[name])] = name
                     continue
                 args = s.args
-                if s.receiver is not None:       # a record's subroutine: the record is passed first, as `self`
+                if s.receiver is not None:       # a struct's subroutine: the struct is passed first, as `self`
                     g, args = self.method(s.receiver, s.name, shared, types, scope), [s.receiver] + list(s.args)
                 else:
                     g = None if s.name in scope.consts else scope.funcs.get(s.name)
@@ -142,8 +142,8 @@ def check_effects(linked):
     functions = list(unit.functions.values())
     for mod in unit.modules.values():
         functions += mod.functions.values()
-        for r in mod.records.values():
+        for r in mod.structs.values():
             functions += r.functions.values()
-    for r in unit.records.values():
+    for r in unit.structs.values():
         functions += r.functions.values()
     Effects(linked).check([f for f in functions if id(f) in linked.scopes])

@@ -1,7 +1,7 @@
 """A module variable passed as `out` or `inout` to a procedure that also uses the variable itself is a mistake: the parameter is
 a value of its own until the call ends, so inside the call the two names, which look like one variable, hold different values.
 
-The procedures a call can run are followed from the call: through what they call, the functions of records and interface
+The procedures a call can run are followed from the call: through what they call, the functions of structs and interface
 values, and the procedures handed over as arguments (each call with the ones it is really given)."""
 from .effects import CHANGES, root_of
 from .parser import Allocate, Apply, Call, Deallocate, Do, DoEach, FieldAccess, NamedArg, ProcType, Var
@@ -12,26 +12,26 @@ class SharedUse:
     def __init__(self, checker):
         self.checker, self.linked = checker, checker.linked
         self.scanned = {}                  # id(f) -> ({id(slot): line of its first use}, [(node, functions or a parameter's name, arguments)])
-        self.records = [r for u in (checker.unit, *checker.unit.modules.values()) for r in u.records.values()]
+        self.structs = [r for u in (checker.unit, *checker.unit.modules.values()) for r in u.structs.values()]
         self.fits = {}
 
     def scope(self, f):
         return self.linked.scopes.get(id(f)) if f is not None else self.linked.program_scope
 
     def functions_of(self, base, name, scope):
-        """The functions `x.name()` can run: a record's own, or those of every record that fits the interface."""
+        """The functions `x.name()` can run: a struct's own, or those of every struct that fits the interface."""
         from .values import conformance
         t = self.checker.types.get(id(base))
         if t is None or not t.known:
             return []
-        if t.kind == "record":
-            rdefs = [scope.records[t.name]] if t.name in scope.records else [r for r in self.records if r.name == t.name]
+        if t.kind == "struct":
+            rdefs = [scope.structs[t.name]] if t.name in scope.structs else [r for r in self.structs if r.name == t.name]
         elif t.kind == "interface":
             idef = scope.interfaces.get(t.name)
             if idef is None:
                 return []
             if id(idef) not in self.fits:
-                self.fits[id(idef)] = [r for r in self.records if not conformance(r, idef)]
+                self.fits[id(idef)] = [r for r in self.structs if not conformance(r, idef)]
             rdefs = self.fits[id(idef)]
         else:
             return []

@@ -16,10 +16,10 @@
   "indentation": {
     "blockDelimiters": [
       {
-        "begin": "^\\s*(?:public\\s+)?(?:program|module|record|function|subroutine)\\b",
+        "begin": "^\\s*(?:public\\s+)?(?:program|module|struct|function|subroutine)\\b",
         "regularExpression": true,
         "ignoreCase": true,
-        "description": "program, module, record, function, subroutine"
+        "description": "program, module, struct, function, subroutine"
       },
       {
         "begin": "^\\s*(?:\\w+\\s*:\\s*)?do\\b",

@@ -1,5 +1,5 @@
-"""Linking: gives every procedure the names it can see (its own module's and the ones it imports), checks records and interfaces, and
-works out the constants, the defaults of record fields and the starting values that are known before the program runs."""
+"""Linking: gives every procedure the names it can see (its own module's and the ones it imports), checks structs and interfaces, and
+works out the constants, the defaults of struct fields and the starting values that are known before the program runs."""
 import math
 from dataclasses import replace
 from .lexer import LangError
@@ -12,7 +12,7 @@ from .kinds import _F32
 from .values import (arity_problem, Array, article_for, base_type, BUILTINS, check_key, coerce, collection_check,
                      collection_equal, COMPARE, conformance, DEFAULTS, describe_array_type, ELEMENTAL, FAST_FLOAT, FAST_INT,
                      _fits, fmt_shape, IEEE_MATH, ieee_math, IfaceType, INTENT, IS_ARRAY, _is_literal, _is_real32, KEEPS_KIND,
-                     MapKey, MapValue, NARROW_CLASSES, _narrow_int, NULL, PREDEFINED, PURE_BUILTINS, RANK, Record, Ref, SetValue,
+                     MapKey, MapValue, NARROW_CLASSES, _narrow_int, NULL, PREDEFINED, PURE_BUILTINS, RANK, Struct, Ref, SetValue,
                      single_literal, SINGLE_LITERALS, single_precision, TEXT, text_null, translate_error, TYPE, type_of, VALUE)
 
 
@@ -46,9 +46,9 @@ def iter_apply(e):
 class Scope:
     """What a procedure (or the program) can see besides its own variables:
     procedures and constants, both its own and the ones it imported."""
-    def __init__(self, funcs, consts, records=None, interfaces=None):
+    def __init__(self, funcs, consts, structs=None, interfaces=None):
         self.funcs, self.consts = funcs, consts
-        self.records = {} if records is None else records
+        self.structs = {} if structs is None else structs
         self.interfaces = {} if interfaces is None else interfaces
 
 
@@ -60,7 +60,7 @@ class Starter:
     (what the checker and the compiler look at); `scope` is what the declaration can see: the module, up to there."""
     def __init__(self, d, scope, env):
         self.decl = d
-        self.scope = Scope(scope.funcs, dict(env), scope.records, scope.interfaces)
+        self.scope = Scope(scope.funcs, dict(env), scope.structs, scope.interfaces)
         rank = len(d.dims or ())
         ret = d.type + f"[{',' * (rank - 1)}]" if rank else d.type
         self.func = Function(d.name, [], ret, [d, Return(Var(d.name, d.line))], end_line=d.line)
@@ -76,7 +76,7 @@ class Linker:
         self.scopes = {}                  # id(procedure) -> Scope
         self.exports = {}                 # module name -> {name: Function | const slot}
         self.loading = []
-        self.owner = {}                   # id(RecordDef or InterfaceDef) -> the Scope its types are looked up in
+        self.owner = {}                   # id(StructDef or InterfaceDef) -> the Scope its types are looked up in
         self.scope = None
         self.starters = []                # the module variables and constants whose value is worked out when the program starts, in order
         self.late = {}                    # id(slot) -> its Starter
@@ -86,108 +86,108 @@ class Linker:
         """Give every procedure its scope: top-level procedures share one namespace,
         a module's procedures see only that module plus what it imports."""
         unit = self.unit
-        base = Scope(dict(unit.functions), {}, dict(unit.records), dict(unit.interfaces))    # what top-level records can see
+        base = Scope(dict(unit.functions), {}, dict(unit.structs), dict(unit.interfaces))    # what top-level structs can see
         self.owner.update({id(d): base for d in unit.interfaces.values()})
-        for r in unit.records.values():
+        for r in unit.structs.values():
             self.owner[id(r)] = base
             if r.name in unit.functions or r.name in BUILTINS or r.name in ELEMENTAL:
-                raise LangError(f"line {r.line}: the record '{r.name}' has the same name as a procedure")
-        self.check_interfaces(unit.interfaces, unit.records, unit.functions)
-        self.check_records(unit.records, base)
-        self.check_implements(unit.records, base)
-        self.check_defaults(unit.records, base)
+                raise LangError(f"line {r.line}: the struct '{r.name}' has the same name as a procedure")
+        self.check_interfaces(unit.interfaces, unit.structs, unit.functions)
+        self.check_structs(unit.structs, base)
+        self.check_implements(unit.structs, base)
+        self.check_defaults(unit.structs, base)
         for f in unit.functions.values():
-            self.scopes[id(f)] = self.import_into(Scope(dict(unit.functions), {}, dict(unit.records), dict(unit.interfaces)), f.uses)
-        for r in unit.records.values():
+            self.scopes[id(f)] = self.import_into(Scope(dict(unit.functions), {}, dict(unit.structs), dict(unit.interfaces)), f.uses)
+        for r in unit.structs.values():
             for f in r.functions.values():
-                self.scopes[id(f)] = self.import_into(Scope(dict(unit.functions), {}, dict(unit.records), dict(unit.interfaces)), f.uses)
+                self.scopes[id(f)] = self.import_into(Scope(dict(unit.functions), {}, dict(unit.structs), dict(unit.interfaces)), f.uses)
         prog = unit.program
-        self.program_scope = (self.import_into(Scope(dict(unit.functions), {}, dict(unit.records), dict(unit.interfaces)), prog.uses)
+        self.program_scope = (self.import_into(Scope(dict(unit.functions), {}, dict(unit.structs), dict(unit.interfaces)), prog.uses)
                               if prog else None)
         for name in unit.modules:
             self.load_module(name, 0)
         from .effects import check_effects
         check_effects(self)
 
-    def check_records(self, records, scope):
-        """Record definitions need known field types, literal array sizes, unique field
+    def check_structs(self, structs, scope):
+        """Struct definitions need known field types, literal array sizes, unique field
         names, and cannot contain themselves."""
-        for r in records.values():
+        for r in structs.values():
             if r.name in DEFAULTS or r.name in ("array", "?"):
-                raise LangError(f"line {r.line}: '{r.name}' cannot be the name of a record")
+                raise LangError(f"line {r.line}: '{r.name}' cannot be the name of a struct")
             seen = set()
             for f in r.fields:
                 if f.name in seen:
-                    raise LangError(f"line {f.line}: record '{r.name}' has two fields called '{f.name}'")
+                    raise LangError(f"line {f.line}: struct '{r.name}' has two fields called '{f.name}'")
                 seen.add(f.name)
                 if isinstance(f.type, (MapType, SetType)):
                     continue                                       # a collection field: nothing else to check
                 iface = base_type(f.type) in scope.interfaces
                 if iface and f.type != base_type(f.type):
-                    raise LangError(f"line {f.line}: field '{f.name}' of record '{r.name}': an interface type "
+                    raise LangError(f"line {f.line}: field '{f.name}' of struct '{r.name}': an interface type "
                                     f"('{f.type}') cannot be optional")
-                if not iface and base_type(f.type) not in DEFAULTS and base_type(f.type) not in scope.records:
-                    raise LangError(f"line {f.line}: field '{f.name}' of record '{r.name}' has unknown type '{f.type}'")
+                if not iface and base_type(f.type) not in DEFAULTS and base_type(f.type) not in scope.structs:
+                    raise LangError(f"line {f.line}: field '{f.name}' of struct '{r.name}' has unknown type '{f.type}'")
                 for d in f.dims or []:
                     if not (isinstance(d, Num) and isinstance(d.value, int) and d.value >= 0):
-                        raise LangError(f"line {f.line}: an array field of a record needs a literal size")
+                        raise LangError(f"line {f.line}: an array field of a struct needs a literal size")
                 for n in iter_apply(f.init):
-                    if n.name in scope.records:
+                    if n.name in scope.structs:
                         continue
                     if n.name in scope.funcs or n.name not in PURE_BUILTINS:
                         raise LangError(f"line {f.line}: the default of field '{f.name}' calls '{n.name}', "
-                                        f"which is neither a record nor a built-in function "
+                                        f"which is neither a struct nor a built-in function "
                                         f"(defaults are constants)")
 
         def contains(name, path):
             if name in path:
-                raise LangError(f"line {records[name].line}: record '{name}' contains itself: "
+                raise LangError(f"line {structs[name].line}: struct '{name}' contains itself: "
                                 + " -> ".join(path[path.index(name):] + (name,)))
-            for f in scope.records[name].fields:
-                if base_type(f.type) in scope.records:
+            for f in scope.structs[name].fields:
+                if base_type(f.type) in scope.structs:
                     contains(base_type(f.type), path + (name,))
 
-        for name in records:
+        for name in structs:
             contains(name, ())
 
-    def check_interfaces(self, interfaces, records, funcs):
+    def check_interfaces(self, interfaces, structs, funcs):
         """An interface needs a name of its own."""
         for d in interfaces.values():
             if d.name in BUILTINS or d.name in ELEMENTAL:
                 raise LangError(f"line {d.line}: '{d.name}' is the name of a built-in function, so it cannot name an interface")
-            if d.name in records or d.name in funcs or d.name in DEFAULTS:
-                raise LangError(f"line {d.line}: the interface '{d.name}' has the same name as a record, a procedure or a type")
+            if d.name in structs or d.name in funcs or d.name in DEFAULTS:
+                raise LangError(f"line {d.line}: the interface '{d.name}' has the same name as a struct, a procedure or a type")
 
-    def check_implements(self, records, scope):
-        """`record circle is shape` must be true: the record has every function the interface lists."""
-        for r in records.values():
+    def check_implements(self, structs, scope):
+        """`struct circle is shape` must be true: the struct has every function the interface lists."""
+        for r in structs.values():
             for name, line in r.implements:
                 idef = scope.interfaces.get(name)
                 if idef is None:
-                    raise LangError(f"line {line}: record '{r.name}' says it is '{name}', but there is no interface of that name")
+                    raise LangError(f"line {line}: struct '{r.name}' says it is '{name}', but there is no interface of that name")
                 problems = conformance(r, idef)
                 if problems:
-                    raise LangError(f"line {line}: record '{r.name}' says it is {name}, but {problems[0]}")
+                    raise LangError(f"line {line}: struct '{r.name}' says it is {name}, but {problems[0]}")
 
-    def check_defaults(self, records, scope):
-        """Build one of each record now, so a bad default fails when the program loads."""
+    def check_defaults(self, structs, scope):
+        """Build one of each struct now, so a bad default fails when the program loads."""
         saved, self.scope = self.scope, scope
         try:
-            for r in records.values():
+            for r in structs.values():
                 for fd in r.fields:
                     if fd.init is not None and self.waits(fd.init, scope.consts, set()):
                         raise LangError(f"line {fd.line}: the default of field '{fd.name}' is only worked out when the program runs "
-                                        f"(defaults are constants): set the field where the record is made")
-                self.new_record(r)
+                                        f"(defaults are constants): set the field where the struct is made")
+                self.new_struct(r)
         finally:
             self.scope = saved
 
     def import_into(self, scope, uses):
-        taken = set(scope.funcs) | set(scope.consts) | set(scope.records) | set(scope.interfaces)
+        taken = set(scope.funcs) | set(scope.consts) | set(scope.structs) | set(scope.interfaces)
         for u in uses:
             exports = self.load_module(u.module, u.line)
             mod = self.unit.modules[u.module]
-            known = set(mod.functions) | {d.name for d in mod.decls} | set(mod.records) | set(mod.interfaces)
+            known = set(mod.functions) | {d.name for d in mod.decls} | set(mod.structs) | set(mod.interfaces)
             for name in u.names:
                 if name not in known:
                     raise LangError(f"line {u.line}: module '{u.module}' has no '{name}'")
@@ -201,8 +201,8 @@ class Linker:
                 item = exports[name]
                 if isinstance(item, Function):
                     scope.funcs[name] = item
-                elif isinstance(item, RecordDef):
-                    scope.records[name] = item
+                elif isinstance(item, StructDef):
+                    scope.structs[name] = item
                 elif isinstance(item, InterfaceDef):
                     scope.interfaces[name] = item
                 else:
@@ -219,16 +219,16 @@ class Linker:
             raise LangError(f"line {mod.line}: modules use each other in a cycle: "
                             + " -> ".join(self.loading[self.loading.index(name):] + [name]))
         self.loading.append(name)
-        scope = Scope(dict(mod.functions), {}, dict(mod.records), dict(mod.interfaces))
-        for d in (*mod.records.values(), *mod.interfaces.values()):
+        scope = Scope(dict(mod.functions), {}, dict(mod.structs), dict(mod.interfaces))
+        for d in (*mod.structs.values(), *mod.interfaces.values()):
             self.owner[id(d)] = scope
         self.import_into(scope, mod.uses)
-        self.check_interfaces(mod.interfaces, mod.records, mod.functions)
-        self.check_records(mod.records, scope)
-        self.check_implements(mod.records, scope)
+        self.check_interfaces(mod.interfaces, mod.structs, mod.functions)
+        self.check_structs(mod.structs, scope)
+        self.check_implements(mod.structs, scope)
         for f in mod.functions.values():
             self.scopes[id(f)] = scope
-        for r in mod.records.values():
+        for r in mod.structs.values():
             for f in r.functions.values():
                 self.scopes[id(f)] = scope
         saved, self.scope = self.scope, scope          # initializers may call the module's functions
@@ -250,11 +250,11 @@ class Linker:
                 env[d.name][INTENT] = "module"            # shared and changeable, but only with `@`
             scope.consts[d.name] = env[d.name]
         self.scope = saved
-        self.check_defaults(mod.records, scope)         # defaults may use the constants above
+        self.check_defaults(mod.structs, scope)         # defaults may use the constants above
         self.loading.pop()
         self.exports[name] = {
             **{f.name: f for f in mod.functions.values() if f.public},
-            **{r.name: r for r in mod.records.values() if r.public},
+            **{r.name: r for r in mod.structs.values() if r.public},
             **{d.name: d for d in mod.interfaces.values() if d.public},
             **{d.name: env[d.name] for d in mod.decls if d.public}}
         return self.exports[name]
@@ -263,7 +263,7 @@ class Linker:
         """Is the value of the module variable `d` worked out when the program starts, not before? It is when it calls a function
         of the program, or a built-in one whose answer depends on where and when the program runs, or uses a value that waits."""
         return any(self.waits(x, env, set()) for x in ([d.init] + list(d.dims or [])) if x is not None) or \
-            d.init is None and isinstance(d.type, str) and self.record_waits(base_type(d.type), set())
+            d.init is None and isinstance(d.type, str) and self.struct_waits(base_type(d.type), set())
 
     def waits(self, e, env, seen):
         scope = self.scope
@@ -275,7 +275,7 @@ class Linker:
                     return True
             elif isinstance(n, (Var, Apply)) and n.name in scope.funcs:
                 return True
-            elif isinstance(n, Apply) and not n.bracket and (n.name in RUN_TIME_BUILTINS or self.record_waits(n.name, seen)):
+            elif isinstance(n, Apply) and not n.bracket and (n.name in RUN_TIME_BUILTINS or self.struct_waits(n.name, seen)):
                 return True
         return False
 
@@ -310,9 +310,9 @@ class Linker:
             self.scope = saved
         return (values[0],) if all(type(v) is type(values[0]) and v == values[0] for v in values) else None
 
-    def record_waits(self, name, seen):
-        """Does a new record `name` have a default that is worked out when the program runs?"""
-        rdef = self.scope.records.get(name)
+    def struct_waits(self, name, seen):
+        """Does a new struct `name` have a default that is worked out when the program runs?"""
+        rdef = self.scope.structs.get(name)
         if rdef is None or id(rdef) in seen:
             return False
         seen.add(id(rdef))
@@ -320,7 +320,7 @@ class Linker:
         saved, self.scope = self.scope, owner or self.scope
         try:
             return any(fd.init is not None and self.waits(fd.init, self.scope.consts, seen)
-                       or fd.init is None and isinstance(fd.type, str) and self.record_waits(base_type(fd.type), seen) for fd in rdef.fields)
+                       or fd.init is None and isinstance(fd.type, str) and self.struct_waits(base_type(fd.type), seen) for fd in rdef.fields)
         finally:
             self.scope = saved
 
@@ -343,7 +343,7 @@ class Linker:
                 raise LangError(f"{where}: an interface type ('{s.type}') cannot be optional")
             s = replace(s, type=self.typed(base))              # its values are checked against the interface
         elif base not in DEFAULTS:
-            sub = self.scope.records.get(base)
+            sub = self.scope.structs.get(base)
             if sub is None:
                 raise LangError(f"{where}: unknown type '{base}'")
         if s.allocatable:
@@ -355,14 +355,14 @@ class Linker:
             elif s.type.endswith("?"):
                 val = NULL                               # an optional variable starts absent
             else:
-                val = None if iface else self.new_record(sub) if sub is not None else DEFAULTS[s.type]
+                val = None if iface else self.new_struct(sub) if sub is not None else DEFAULTS[s.type]
             env[s.name] = [s.type, val, False, "const" if s.const else None]
             return
         shape = [self.eval(d, env) for d in s.dims]
         if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in shape):
             raise LangError(f"{where}: array dimensions must be non-negative integers")
         n = math.prod(shape)
-        data = [None] * n if iface else [self.new_record(sub) for _ in range(n)] if sub else [DEFAULTS[s.type]] * n
+        data = [None] * n if iface else [self.new_struct(sub) for _ in range(n)] if sub else [DEFAULTS[s.type]] * n
         if s.init is not None:
             init = self.stored(s.init, env)
             if isinstance(init, Array):
@@ -392,16 +392,16 @@ class Linker:
                 return IfaceType(typ, idef)
         return typ
 
-    def new_record(self, rdef, blank=False):
-        """A record whose fields hold their type's default value (0, 0.0, false, ""). A `blank`
-        record has no values at all: that is what an `out` parameter starts as."""
+    def new_struct(self, rdef, blank=False):
+        """A struct whose fields hold their type's default value (0, 0.0, false, ""). A `blank`
+        struct has no values at all: that is what an `out` parameter starts as."""
         owner = self.owner[id(rdef)]
         fields = {}
         for f in rdef.fields:
             if isinstance(f.type, (MapType, SetType)):
                 fields[f.name] = [f.type, self.new_collection(f.type), False, None]
                 continue
-            sub = owner.records.get(base_type(f.type))
+            sub = owner.structs.get(base_type(f.type))
             if f.type in owner.interfaces:                    # no default value: it starts unassigned
                 kind = self.typed(f.type, owner)
                 if f.dims is None:
@@ -414,23 +414,23 @@ class Linker:
                 if f.type.endswith("?"):
                     value = None if blank else NULL      # an optional field starts absent
                 else:
-                    value = self.new_record(sub, blank) if sub else (None if blank else DEFAULTS[f.type])
+                    value = self.new_struct(sub, blank) if sub else (None if blank else DEFAULTS[f.type])
                 fields[f.name] = [f.type, value, False, None]
             else:
                 shape = [d.value for d in f.dims]
                 n = math.prod(shape)
-                data = ([self.new_record(sub, blank) for _ in range(n)] if sub
+                data = ([self.new_struct(sub, blank) for _ in range(n)] if sub
                         else [None if blank else DEFAULTS[base_type(f.type)]] * n)
                 fields[f.name] = [f.type, Array(shape, data), True, None]
-        rec = Record(rdef, fields)
+        rec = Struct(rdef, fields)
         for f in rdef.fields:
-            if f.init is not None:                  # a declared default applies even to a blank record
+            if f.init is not None:                  # a declared default applies even to a blank struct
                 self.apply_default(rec, f, owner)
         return rec
 
     def apply_default(self, rec, f, owner):
-        """Give a field its declared default, evaluated in the scope the record was defined in."""
-        where = f"line {f.line}: the default of field '{f.name}' in record '{rec.rdef.name}'"
+        """Give a field its declared default, evaluated in the scope the struct was defined in."""
+        where = f"line {f.line}: the default of field '{f.name}' in struct '{rec.rdef.name}'"
         saved, self.scope = self.scope, owner
         try:
             value = self.eval(f.init, dict(owner.consts))
@@ -465,7 +465,7 @@ class Linker:
             raise LangError(f"{line}: {rdef.name}() needs all {len(rdef.fields)} field(s) "
                             f"({', '.join(f.name for f in rdef.fields)}), or name the ones you give "
                             f"(only trailing fields with a default may be left out)")
-        rec = self.new_record(rdef)
+        rec = self.new_struct(rdef)
         given = set()
         for f, a in zip(rdef.fields, pos):
             self.set_field(rec, f.name, self.eval(a, env), line)
@@ -511,7 +511,7 @@ class Linker:
         if isinstance(v, complex): return f"({v.real}, {v.imag})"
         if type(v) is Real32: return shortest32(v)
         if type(v) is float and (v != v or v in (kinds.INF, -kinds.INF)): return ieee_text(v)
-        if isinstance(v, Record):
+        if isinstance(v, Struct):
             missing = v.first_unassigned()
             if missing:
                 raise LangError(f"cannot print a {v.rdef.name}: its field '{missing}' has no value yet")
@@ -546,7 +546,7 @@ class Linker:
         """`{...}`: the items as they are written; the declared type is applied where it is stored."""
         keys = [self.eval(k, env) for k in e.keys]
         for k in keys:
-            if isinstance(k, (Array, Record, MapValue, SetValue)) or k is NULL:
+            if isinstance(k, (Array, Struct, MapValue, SetValue)) or k is NULL:
                 raise LangError(f"line {e.line}: a {'key' if e.kind == 'map' else 'member'} must be a single "
                                 f"integer or string, not {article_for(type_of(k))}")
         if len(set(keys)) != len(keys):
@@ -741,7 +741,7 @@ class Linker:
             raise LangError(f"line {line}: array index must be integer")
 
     def resolve(self, t, env, line):
-        """Turn a variable, array element, array section or record field into a reference."""
+        """Turn a variable, array element, array section or struct field into a reference."""
         if isinstance(t, FieldAccess):
             return self.resolve_field(t, env, line)
         if not isinstance(t, (Var, Apply)):
@@ -836,8 +836,8 @@ class Linker:
             return (e.args is None or e.bracket) and self.is_reference(e.base, env)       # (x.area() is a call, not storage)
         return isinstance(e, Var) or (isinstance(e, Apply) and e.name in env)
 
-    def record_of(self, base, env, line, temp_ok=False):
-        """The Record that `base` names, with the variable it lives in: (record, ref to it)."""
+    def struct_of(self, base, env, line, temp_ok=False):
+        """The Struct that `base` names, with the variable it lives in: (struct, ref to it)."""
         if self.is_reference(base, env):
             ref = self.resolve(base, env, line)
             value = self.read(ref)
@@ -845,14 +845,14 @@ class Linker:
                 raise LangError(f"line {line}: '{ref[2]}' is an array; pick one element before using a field")
             if value is NULL:
                 raise LangError(f"line {line}: '{ref[2]}' is null, so it has no fields (check with present())")
-            if not isinstance(value, Record):
-                raise LangError(f"line {line}: '{ref[2]}' is not a record")
+            if not isinstance(value, Struct):
+                raise LangError(f"line {line}: '{ref[2]}' is not a struct")
             return value, ref
         if not temp_ok:
             raise LangError(f"line {line}: cannot assign to a field of a computed value")
         value = self.eval(base, env)
-        if not isinstance(value, Record):
-            raise LangError(f"line {line}: this value is not a record")
+        if not isinstance(value, Struct):
+            raise LangError(f"line {line}: this value is not a struct")
         return value, Ref([value.rdef.name, value, False, "const"], None, value.rdef.name)
 
     def resolve_field(self, t, env, line, temp_ok=False):
@@ -860,7 +860,7 @@ class Linker:
         if it is not None:
             raise LangError(f"line {line}: '{t.field}' is not available through {it}: "
                             f"a value of an interface type has only the functions it lists")
-        rec, ref = self.record_of(t.base, env, line, temp_ok)
+        rec, ref = self.struct_of(t.base, env, line, temp_ok)
         slot = rec.fields.get(t.field)
         if slot is None:
             what = "field or function" if t.args is not None and not t.bracket else "field"
@@ -935,13 +935,13 @@ class Linker:
         if k is FieldAccess:
             return self.field_value(e, env)
         if k is NamedArg:
-            raise LangError("named arguments are only for building records")
+            raise LangError("named arguments are only for building structs")
         if k is Unary:
             v = self.eval(e.operand, env)
             if v is NULL:
                 raise LangError(f"'{e.op}' cannot be used with null; check with present() or use ??")
-            if isinstance(v, Record):
-                raise LangError(f"records cannot be used with '{e.op}'; use their fields")
+            if isinstance(v, Struct):
+                raise LangError(f"structs cannot be used with '{e.op}'; use their fields")
             if isinstance(v, (MapValue, SetValue)):
                 raise LangError(f"a {type_of(v)} cannot be used with '{e.op}'")
             f = (lambda x: not self.truth(x)) if e.op == "not" else self.negate if e.op == "-" else (lambda x: x)
@@ -995,13 +995,13 @@ class Linker:
 
     def iface_of(self, base, env):
         """The interface an expression was declared with: a variable, an element, a parameter, or a call of a
-        function that returns one. None for anything else (a plain record, a field)."""
+        function that returns one. None for anything else (a plain struct, a field)."""
         if isinstance(base, Var) or (isinstance(base, Apply) and base.bracket):
             slot = env.get(base.name)
             typ = slot[TYPE] if slot is not None else None
         elif isinstance(base, FieldAccess) and (base.args is None or base.bracket) and self.plain_path(base.base, env):
             owner = self.eval(base.base, env)
-            slot = owner.fields.get(base.field) if isinstance(owner, Record) else None
+            slot = owner.fields.get(base.field) if isinstance(owner, Struct) else None
             typ = slot[TYPE] if slot is not None else None
         else:
             typ = None
@@ -1042,7 +1042,7 @@ class Linker:
         return v
 
     def whole_array(self, v, ref, line):
-        """Every element of the array field `ref` (or the part `v` of it) must have a value: those of an `out` record start with
+        """Every element of the array field `ref` (or the part `v` of it) must have a value: those of an `out` struct start with
         none. (An element of an interface type is looked at where it is used.)"""
         if ref[0][TYPE] in DEFAULTS and any(x is None for x in v.data):
             raise LangError(f"line {line}: field '{ref[2]}' is used before it is assigned")
@@ -1196,8 +1196,8 @@ class Linker:
             ad = a.data if isinstance(a, Array) else [a] * n
             bd = b.data if isinstance(b, Array) else [b] * n
             return Array(shape, [self.binary(op, x, y) for x, y in zip(ad, bd)])
-        if isinstance(a, Record) or isinstance(b, Record):
-            raise LangError(f"records cannot be used with '{op}'; use their fields")
+        if isinstance(a, Struct) or isinstance(b, Struct):
+            raise LangError(f"structs cannot be used with '{op}'; use their fields")
         if op in ("and", "or"):
             self.truth(a); self.truth(b)
             return (a and b) if op == "and" else (a or b)
@@ -1268,11 +1268,11 @@ class Linker:
             if not env[e.name][IS_ARRAY]:
                 raise LangError(f"line {e.line}: '{e.name}' is not an array")
             return self.read(self.resolve(e, env, e.line))
-        rdef = self.scope.records.get(e.name)
+        rdef = self.scope.structs.get(e.name)
         if rdef is not None:
             return self.construct(rdef, e, env)
         if any(isinstance(a, NamedArg) for a in e.args):
-            raise LangError(f"line {e.line}: named arguments are only for building records")
+            raise LangError(f"line {e.line}: named arguments are only for building structs")
         if e.args and e.name in ("size", "shape", "lbound", "ubound"):
             self.shape_arg = e.args[0]                # only its shape is looked at, so its elements need no values yet
         args = [self.eval(a, env) for a in e.args]
@@ -1293,7 +1293,7 @@ class Linker:
                 result = self.real_if_real(e, result)
             return result
         raise LangError(f"line {e.line}: unknown function or array '{e.name}'"
-                        + name_hint(e.name, [*env, *self.scope.funcs, *self.scope.records, *BUILTINS, *ELEMENTAL]))
+                        + name_hint(e.name, [*env, *self.scope.funcs, *self.scope.structs, *BUILTINS, *ELEMENTAL]))
 
 
     def call_builtin(self, name, args, line):

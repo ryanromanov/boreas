@@ -1,11 +1,11 @@
-! An out record whose field is a record: tracked through the inner record's own fields.
-record point
+! An out struct whose field is a struct: tracked through the inner struct's own fields.
+struct point
   real :: x = 0.0
-end record
-record path
+end struct
+struct path
   point :: start
   int :: n = 0
-end record
+end struct
 subroutine make(out path :: q)
   @q.n = 2
   @q.start = point(1.0)

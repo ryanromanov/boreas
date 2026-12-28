@@ -1,4 +1,4 @@
-"""An array literal holds one type of record; records of several types go together only into an array of an interface they fit."""
+"""An array literal holds one type of struct; structs of several types go together only into an array of an interface they fit."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_compile import same_as_saved
@@ -9,27 +9,27 @@ from boreas.lexer import LangError
 START = """interface shp
   function area(self) -> int
 end interface
-record pa is shp
+struct pa is shp
   int :: x
   function area(self) -> int
     return self.x
   end function
-end record
-record pb is shp
+end struct
+struct pb is shp
   int :: y
   function area(self) -> int
     return self.y * 10
   end function
-end record
-record pc
+end struct
+struct pc
   int :: z
-end record
-record h
+end struct
+struct h
   shp[2] :: s = [pa(1), pb(2)]
-end record
-record hp
+end struct
+struct hp
   pa[2] :: s
-end record
+end struct
 function total(shp[] :: s) -> int
   return size(s)
 end function

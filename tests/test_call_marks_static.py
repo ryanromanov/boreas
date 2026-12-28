@@ -5,21 +5,21 @@ from boreas.parser import parse
 from boreas.names import undeclared_names
 from boreas.link import Linker
 
-DEFS = """record counter
+DEFS = """struct counter
   int :: n = 0
   subroutine grow(inout self, int :: by)
     @self.n = self.n + by
   end subroutine
-end record
+end struct
 interface grower
   subroutine grow(inout self, int :: by)
 end interface
-record tally is grower
+struct tally is grower
   int :: n = 0
   subroutine grow(inout self, int :: by)
     @self.n = self.n + by
   end subroutine
-end record
+end struct
 subroutine apply(subroutine(inout int) :: cb, inout int :: n)
   call cb(%s)
 end subroutine

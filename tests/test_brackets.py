@@ -36,9 +36,9 @@ end program""")
         self.assertEqual(out, ["[[0, 5], [0, 0]] 3"])
 
     def test_record_array_fields(self):
-        out = run_bor("""record team
+        out = run_bor("""struct team
   int[3] :: tags
-end record
+end struct
 program t
   team :: tm
   tm.tags[2] = 7
@@ -106,9 +106,9 @@ end program""")
                 self.assertIn(message, str(cm.exception))
 
     def test_prints_back_in_brackets(self):
-        src = """record team
+        src = """struct team
   int[3] :: tags
-end record
+end struct
 
 program t
   real[2, 2] :: a
@@ -139,7 +139,7 @@ class OldSyntaxIsAnErrorTests(unittest.TestCase):
         self.fails("program t\n  real[2] :: a = [1.0, 2.0]\n  println(a(2))\nend program",
                    "index with brackets: write a[...], not a(...)")
         self.fails('program t\n  string :: s = "hello"\n  println(s(2:3))\nend program', "write s[...]")
-        self.fails("record team\n  int[3] :: tags\nend record\nprogram t\n  team :: tm\n  println(tm.tags(2))\nend program",
+        self.fails("struct team\n  int[3] :: tags\nend struct\nprogram t\n  team :: tm\n  println(tm.tags(2))\nend program",
                    "write tags[...]")
 
     def test_check_finds_it_without_running(self):
@@ -202,9 +202,9 @@ end program
 
 
 class EditorTests(unittest.TestCase):
-    SRC = """record team
+    SRC = """struct team
   int[3] :: tags
-end record
+end struct
 function trace(real[,] :: m) -> real
   return m[1, 1]
 end function

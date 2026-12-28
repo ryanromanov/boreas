@@ -1,5 +1,5 @@
-! a record's own functions: x.area() and call @x.grow(2) compile as functions that take the record first
-record counter
+! a struct's own functions: x.area() and call @x.grow(2) compile as functions that take the struct first
+struct counter
   int :: n = 0
   real :: scale = 1.5
 
@@ -18,12 +18,12 @@ record counter
   subroutine show(self)
     println("counter", self.n, self.scale)
   end subroutine
-end record
+end struct
 
-record pair
+struct pair
   counter :: a
   counter :: b
-end record
+end struct
 
 program t
   counter :: c

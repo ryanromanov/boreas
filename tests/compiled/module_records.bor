@@ -1,25 +1,25 @@
-! Module variables that are interface values, records with records in them, and arrays of these and of texts.
+! Module variables that are interface values, structs with structs in them, and arrays of these and of texts.
 module m
   public interface figure
     function area(self) -> real
   end interface
-  public record square is figure
+  public struct square is figure
     real :: side
     string :: name = "square"
     function area(self) -> real
       return self.side * self.side
     end function
-  end record
-  public record circle is figure
+  end struct
+  public struct circle is figure
     real :: r
     function area(self) -> real
       return 3.0 * self.r * self.r
     end function
-  end record
-  public record bag
+  end struct
+  public struct bag
     square :: one
     string[2] :: names = "z"
-  end record
+  end struct
   public figure[2] :: ms
   public figure :: best = circle(1.0)
   public square[2] :: sqs = [square(1.0), square(2.0, "two")]

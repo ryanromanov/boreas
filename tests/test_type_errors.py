@@ -15,9 +15,9 @@ end subroutine
 subroutine opt(int :: a, int? :: b)
   println(a)
 end subroutine
-record p
+struct p
   real :: x = 0.0
-end record
+end struct
 """
 BAD = """function g(real :: x) -> int
   return x
@@ -45,7 +45,7 @@ WRONG = [
     ("println(1 + \"a\")", "operator '+' needs numbers, got string"),
     ("println(t - t)", "operator '-' needs numbers, got string"),
     ("println(ok * 2)", "operator '*' needs numbers, got logical"),
-    ("println(a + 1)", "records cannot be used with '+'; use their fields"),
+    ("println(a + 1)", "structs cannot be used with '+'; use their fields"),
     ("println(1 < t)", "cannot compare int with string using '<'"), ("println(ok < ok)", "logicals can be compared with == and /=, not '<'"),
     ("println(n == t)", "cannot compare int with string using '=='"),
     ("println(not n)", "condition must be logical, got int"), ("println(n and ok)", "condition must be logical, got int"),
@@ -177,18 +177,18 @@ class UnknownTypeTests(unittest.TestCase):
                 self.assertIn(f"unknown type '{base}'", str(caught.exception))
 
     def test_unknown_types_in_headers_are_reported_where_they_are_written(self):
-        """In a header, also of a procedure nothing calls, of a record's function, in an interface and in a callback's signature."""
+        """In a header, also of a procedure nothing calls, of a struct's function, in an interface and in a callback's signature."""
         body = "\n  return 1\nend function\n"
         cases = [("function f(banana :: x) -> int" + body, 1, 12), ("function f(int :: x) -> banana?\n  return null\nend function\n", 1, 25),
                  ("function f(int :: x, banana[] :: y) -> int" + body, 1, 22), ("subroutine s(inout banana :: x)\nend subroutine\n", 1, 20),
                  ("function f(int :: x) -> (int :: a, banana :: b)\n  return x, x\nend function\n", 1, 36),
                  ("function f(map[string, int] :: m, function(real, banana) -> int :: g) -> int" + body, 1, 50),
                  ("function f(function(real) -> banana :: g, int :: self) -> int" + body, 1, 30),
-                 ("record p\n  int :: n = 0\n  function g(self, banana :: x) -> int\n    return 1\n  end function\nend record\n", 3, 20),
+                 ("struct p\n  int :: n = 0\n  function g(self, banana :: x) -> int\n    return 1\n  end function\nend struct\n", 3, 20),
                  ("interface q\n  function g(self) -> int\n  subroutine h(self, banana :: x)\nend interface\n", 3, 22),
                  ("module m\n  public interface q\n    function g(self) -> banana\n  end interface\nend module\n", 3, 25),
                  ("module m\n  public function f(banana :: x) -> int\n    return 1\n  end function\nend module\n", 2, 21),
-                 ("module m\n  record banana\n    int :: n = 0\n  end record\nend module\nfunction f(banana :: x) -> int" + body, 6, 12)]
+                 ("module m\n  struct banana\n    int :: n = 0\n  end struct\nend module\nfunction f(banana :: x) -> int" + body, 6, 12)]
         for source, line, col in cases:
             with self.subTest(source):
                 source += "program t\n  println(1)\nend program\n"
@@ -198,10 +198,10 @@ class UnknownTypeTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), f"line {line}: unknown type 'banana'")
 
     def test_types_a_header_can_see_are_not_reported(self):
-        defs = ("module m\n  public record p\n    int :: n = 0\n  end record\n  public interface q\n    function g(self, p :: x) -> p?\n"
+        defs = ("module m\n  public struct p\n    int :: n = 0\n  end struct\n  public interface q\n    function g(self, p :: x) -> p?\n"
                 "  end interface\n  public function f(p :: x, q :: y) -> p\n    return x\n  end function\nend module\n"
                 "function h(p :: x, real64 :: y, late[] :: z, function(late) -> p :: g) -> int64\n  use m: p\n  return 1\nend function\n"
-                "record late\n  int :: n = 0\nend record\n")
+                "struct late\n  int :: n = 0\nend struct\n")
         self.assertEqual(check_errors(defs + "program t\n  println(1)\nend program\n"), [])
 
     def test_known_types_are_not_reported(self):
@@ -211,9 +211,9 @@ class UnknownTypeTests(unittest.TestCase):
         self.assertEqual(messages("", decls=decls), [])
 
     def test_a_record_defined_after_it_is_used_or_inside_a_module_is_known(self):
-        defs = "module shapes\n  public record sq\n    real :: side = 1.0\n  end record\nend module\n\nsubroutine show()\n  use shapes: sq\n  sq :: s\n  println(s.side)\nend subroutine\n"
+        defs = "module shapes\n  public struct sq\n    real :: side = 1.0\n  end struct\nend module\n\nsubroutine show()\n  use shapes: sq\n  sq :: s\n  println(s.side)\nend subroutine\n"
         self.assertEqual(messages("  call show()", defs=defs, decls=""), [])
-        self.assertEqual(messages("  late :: z", defs="record late\n  int :: n = 0\nend record\n", decls=""), [])
+        self.assertEqual(messages("  late :: z", defs="struct late\n  int :: n = 0\nend struct\n", decls=""), [])
 
 
 SHAPES = """interface figure
@@ -221,7 +221,7 @@ SHAPES = """interface figure
   function area(self) -> real
 end interface
 
-record circle is figure
+struct circle is figure
   string :: label = "circle"
   real :: r = 1.0
 
@@ -236,21 +236,21 @@ record circle is figure
   subroutine grow(inout self, real :: factor)
     @self.r = self.r * factor
   end subroutine
-end record
+end struct
 
-record blob
+struct blob
   real :: x = 0.0
-end record
+end struct
 
-record scene
+struct scene
   figure[2] :: items
   figure :: highlight
-end record
+end struct
 
-record pt
+struct pt
   int :: x = 0
   int[2] :: v = [1, 2]
-end record
+end struct
 
 subroutine inc(inout int :: v)
   @v = v + 1
@@ -488,12 +488,12 @@ RECORD_DEFS = """interface figure
   function name(self) -> string
 end interface
 
-record point
+struct point
   real :: x
   real :: y = 0.0
-end record
+end struct
 
-record circle is figure
+struct circle is figure
   real :: r = 1.0
   function name(self) -> string
     return "circle"
@@ -501,18 +501,18 @@ record circle is figure
   subroutine grow(inout self, real :: k)
     @self.r = self.r * k
   end subroutine
-end record
+end struct
 
-record blob
+struct blob
   real :: x
-end record
+end struct
 
-record seg
+struct seg
   point :: a
   int[3] :: tags
   set[string] :: names
   map[string, int] :: count
-end record
+end struct
 
 function mk() -> point
   return point(1.0, 2.0)
@@ -530,9 +530,9 @@ subroutine take(inout figure :: f)
   println(f.name())
 end subroutine
 
-record holder
+struct holder
   figure :: f
-end record
+end struct
 
 subroutine takep(inout point :: p)
   println(p.x)
@@ -541,7 +541,7 @@ end subroutine
 """
 RECORD_MISTAKES = {
     'interface field number': ('holder :: h = holder(3.0)', "field 'f' of holder: cannot assign real to figure"),
-    'interface field wrong record': ('holder :: h = holder(blob(1.0))', "field 'f' of holder: blob cannot be used as figure: it has no function 'name'"),
+    'interface field wrong struct': ('holder :: h = holder(blob(1.0))', "field 'f' of holder: blob cannot be used as figure: it has no function 'name'"),
     'too many': ('point :: p = point(1.0, 2.0, 3.0)', 'point has 2 field(s), got 3 value(s)'),
     'needs all': ('blob :: b = blob()', 'blob() needs all 1 field(s) (x), or name the ones you give (only trailing fields with a default may be left out)'),
     'pos then named twice': ('point :: p = point(1.0, x = 3.0)', "field 'x' is given twice"),
@@ -549,49 +549,49 @@ RECORD_MISTAKES = {
     'twice': ('point :: p = point(x = 1.0, x = 2.0)', "field 'x' is given twice"),
     'field string': ('point :: p = point("a", 2.0)', "field 'x' of point: cannot assign string to real"),
     'field named string': ('point :: p = point(x = 1.0, y = "b")', "field 'y' of point: cannot assign string to real"),
-    'field record wrong': ('seg :: s = seg(blob(1.0), [1, 2, 3])', "field 'a' of seg: cannot assign blob to point"),
-    'field record of a number': ('seg :: s = seg(1.0, [1, 2, 3])', "field 'a' of seg: cannot assign real to point"),
+    'field struct wrong': ('seg :: s = seg(blob(1.0), [1, 2, 3])', "field 'a' of seg: cannot assign blob to point"),
+    'field struct of a number': ('seg :: s = seg(1.0, [1, 2, 3])', "field 'a' of seg: cannot assign real to point"),
     'array field scalar': ('seg :: s = seg(point(1.0), 1)', "field 'tags' of seg is an array of shape (3), got int"),
     'array field named scalar': ('seg :: s = seg(a = point(1.0), tags = 7)', "field 'tags' of seg is an array of shape (3), got int"),
     'order: too many before name': ('point :: p = point(1.0, 2.0, 3.0, z = 1.0)', 'point has 2 field(s), got 3 value(s)'),
     'figure field wrong': ('blob :: b = blob(mk())', "field 'x' of blob: cannot assign point to real"),
     'real into figure': ('figure :: f = 3.0', 'cannot assign real to figure'),
-    'record into real': ('real :: x = mk()', 'cannot assign point to real'),
+    'struct into real': ('real :: x = mk()', 'cannot assign point to real'),
     'point into blob': ('blob :: b = mk()', 'cannot assign point to blob'),
     'assign point into blob': ('blob :: b = blob(1.0)\n  b = mk()', 'cannot assign point to blob'),
-    'in arg wrong record': ('println(px(blob(1.0)))', "argument 'p': cannot assign blob to point"),
-    'in arg number for record': ('println(px(1.0))', "argument 'p': cannot assign real to point"),
+    'in arg wrong struct': ('println(px(blob(1.0)))', "argument 'p': cannot assign blob to point"),
+    'in arg number for struct': ('println(px(1.0))', "argument 'p': cannot assign real to point"),
     'in arg number for figure': ('println(area(2))', "argument 'f': cannot assign int to figure"),
-    'in arg wrong record for figure': ('println(area(blob(1.0)))', "argument 'f': blob cannot be used as figure: it has no function 'name'"),
+    'in arg wrong struct for figure': ('println(area(blob(1.0)))', "argument 'f': blob cannot be used as figure: it has no function 'name'"),
     'inout blob for figure': ('blob :: b = blob(1.0)\n  call take(@b)', "'b' is a blob, which cannot be used as figure: it has no function 'name'"),
     'inout blob for point': ('blob :: b = blob(1.0)\n  call takep(@b)', "argument 'p' is point but 'b' is blob"),
-    'neg record': ('point :: p = mk()\n  println(-p)', "records cannot be used with '-'; use their fields"),
-    'not record': ('point :: p = mk()\n  println(not p)', "records cannot be used with 'not'; use their fields"),
-    'record eq': ('point :: p = mk()\n  println(p == p)', "records cannot be used with '=='; use their fields"),
-    'record ne number': ('point :: p = mk()\n  println(p /= 1)', "records cannot be used with '/='; use their fields"),
-    'record lt': ('point :: p = mk()\n  println(p < p)', "records cannot be used with '<'; use their fields"),
-    'record and': ('point :: p = mk()\n  println(p and true)', "records cannot be used with 'and'; use their fields"),
-    'figure eq': ('figure :: f = circle()\n  println(f == f)', "records cannot be used with '=='; use their fields"),
-    'record plus': ('point :: p = mk()\n  println(p + 1.0)', "records cannot be used with '+'; use their fields"),
-    'field of int': ('int :: n = 1\n  println(n.x)', "'n' is not a record"),
-    'field of string': ('string :: w = "a"\n  println(w.x)', "'w' is not a record"),
-    'assign field of int': ('int :: n = 1\n  n.x = 2', "'n' is not a record"),
+    'neg struct': ('point :: p = mk()\n  println(-p)', "structs cannot be used with '-'; use their fields"),
+    'not struct': ('point :: p = mk()\n  println(not p)', "structs cannot be used with 'not'; use their fields"),
+    'struct eq': ('point :: p = mk()\n  println(p == p)', "structs cannot be used with '=='; use their fields"),
+    'struct ne number': ('point :: p = mk()\n  println(p /= 1)', "structs cannot be used with '/='; use their fields"),
+    'struct lt': ('point :: p = mk()\n  println(p < p)', "structs cannot be used with '<'; use their fields"),
+    'struct and': ('point :: p = mk()\n  println(p and true)', "structs cannot be used with 'and'; use their fields"),
+    'figure eq': ('figure :: f = circle()\n  println(f == f)', "structs cannot be used with '=='; use their fields"),
+    'struct plus': ('point :: p = mk()\n  println(p + 1.0)', "structs cannot be used with '+'; use their fields"),
+    'field of int': ('int :: n = 1\n  println(n.x)', "'n' is not a struct"),
+    'field of string': ('string :: w = "a"\n  println(w.x)', "'w' is not a struct"),
+    'assign field of int': ('int :: n = 1\n  n.x = 2', "'n' is not a struct"),
     'field of array': ('point[2] :: a\n  println(a.x)', "'a' is an array; pick one element before using a field"),
     'field of section': ('point[2] :: a\n  println(a[1:2].x)', "'a' is an array; pick one element before using a field"),
     'assign field of section': ('point[2] :: a\n  a[1:2].x = 1.0', "'a' is an array; pick one element before using a field"),
     'field of computed': ('mk().x = 5.0', 'cannot assign to a field of a computed value'),
     'set field indexed': ('seg :: s = seg(point(1.0), [1, 2, 3])\n  s.names["x"] = 1', "'s.names' is a set, which has no entries to index; test a member with has(s.names, x)"),
     'set field read': ('seg :: s = seg(point(1.0), [1, 2, 3])\n  println(s.names["x"])', "'s.names' is a set, which has no entries to index; test a member with has(s.names, x)"),
-    'no such sub': ('circle :: c\n  call c.shrink()', "record circle has no function 'shrink'"),
+    'no such sub': ('circle :: c\n  call c.shrink()', "struct circle has no function 'shrink'"),
     'sub of a real': ('real :: x = 1.0\n  call @x.grow(2.0)', "a real has no function 'grow'"),
     'sub of an int': ('int :: x = 1\n  call x.grow(2.0)', "a int has no function 'grow'"),
     'sub of an array': ('real[2] :: x = 1.0\n  call x.grow(2.0)', "a array has no function 'grow'"),
-    'no such sub of point': ('point :: p = mk()\n  call p.go()', "record point has no function 'go'"),
+    'no such sub of point': ('point :: p = mk()\n  call p.go()', "struct point has no function 'go'"),
     'figure optional': ('figure? :: f', "an interface type ('figure?') cannot be optional"),
 }
 
 ALLOWED_RECORDS = {
-    'record compared with null': 'point :: p = mk()\n  println(p == null, p /= null)',
+    'struct compared with null': 'point :: p = mk()\n  println(p == null, p /= null)',
     'interface field ok': 'holder :: h = holder(circle())\n  println(h.f.name())',
     'trailing default': 'point :: p = point(1.0)\n  println(p.x, p.y)',
     'named': 'point :: p = point(y = 2.0, x = 1.0)\n  println(p.x, p.y)',
@@ -599,11 +599,11 @@ ALLOWED_RECORDS = {
     'field int widens': 'point :: p = point(1, 2)\n  println(p.x)',
     'array field ok': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  println(s.tags)',
     'map and set fields left out': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  println(size(s.names))',
-    'record into figure': 'figure :: f = circle()\n  println(f.name())',
-    'in arg record for figure': 'println(area(circle()))',
+    'struct into figure': 'figure :: f = circle()\n  println(f.name())',
+    'in arg struct for figure': 'println(area(circle()))',
     'inout circle for figure': 'circle :: c\n  call take(@c)',
-    'optional record vs null': 'point? :: q\n  println(q == null, present(q))',
-    'record field ops': 'point :: p = mk()\n  println(p.x + p.y, -p.x)',
+    'optional struct vs null': 'point? :: q\n  println(q == null, present(q))',
+    'struct field ops': 'point :: p = mk()\n  println(p.x + p.y, -p.x)',
     'field of element': 'point[2] :: a\n  a[1] = mk()\n  println(a[1].x)',
     'read field of computed': 'println(mk().x)',
     'map field': 'seg :: s = seg(point(1.0), [1, 2, 3])\n  s.count["x"] = 1\n  println(s.count["x"], has(s.names, "x"))',
@@ -616,9 +616,9 @@ ALLOWED_RECORDS = {
 
 
 class RecordMistakeTests(unittest.TestCase):
-    """A record or interface used in a way Boreas refuses when the line runs (a constructor given too few or too many
-    values, a field it does not have or a value its field cannot hold; a record where a number is wanted or the wrong record; an
-    operator on records; a field of something that is not one record; a function the record does not have; an optional
+    """A struct or interface used in a way Boreas refuses when the line runs (a constructor given too few or too many
+    values, a field it does not have or a value its field cannot hold; a struct where a number is wanted or the wrong struct; an
+    operator on structs; a field of something that is not one struct; a function the struct does not have; an optional
     interface) is reported by `boreas check` first, in Boreas's words."""
     def program(self, body):
         return RECORD_DEFS + "program t\n  " + body + "\nend program\n"
@@ -658,7 +658,7 @@ NAME_DEFS = """module m
   end subroutine
 end module m
 
-record circle
+struct circle
   real :: r = 1.0
   function area(self) -> real
     return 3.0 * self.r ** 2
@@ -666,7 +666,7 @@ record circle
   subroutine grow(inout self, real :: k)
     @self.r = self.r * k
   end subroutine
-end record
+end struct
 
 function sq(real :: x) -> real
   return x * x
@@ -704,7 +704,7 @@ NAME_MISTAKES = {
     'module var without @': ('', '  count = 5', "'@' must be used exactly when assigning to an out or inout parameter or a module variable ('count')"),
     'out param without @': ('subroutine s1(out int :: n)\n  n = 1\nend subroutine\n', '  int :: x\n  call s1(@x)', "'n' is an out parameter, so other code sees this write; write '@n = ...'"),
     'inout element without @': ('subroutine s2(inout int[] :: v)\n  v[1] = 9\nend subroutine\n', '  int[2] :: a = 1\n  call s2(@a)', "'v' is an inout parameter, so other code sees this write; write '@v = ...'"),
-    'self field without @': ('', '  circle :: c\n  call c.shrink2()', "record circle has no function 'shrink2'"),
+    'self field without @': ('', '  circle :: c\n  call c.shrink2()', "struct circle has no function 'shrink2'"),
     'module var in module proc without @': ('module m2\n  public int :: z = 0\n  public subroutine zz()\n    z = 1\n  end subroutine\nend module m2\n', '  println(1)', "'z' is a module variable, so other code sees this write; write '@z = ...'"),
     'assign in-param': ('function sq2(real :: x) -> real\n  x = 2.0\n  return x\nend function\n', '  println(sq2(1.0))', "'x' is an 'in' parameter and cannot be assigned"),
     'assign pi': ('', '  pi = 3.0', "'pi' is a constant and cannot be assigned"),
@@ -725,15 +725,15 @@ NAME_MISTAKES = {
     'loop key wrong': ('', '  map[string, int] :: age\n  int :: n\n  int :: v\n  age["a"] = 1\n  do n, v in age\n    println(n)\n  end do', "loop variable 'n' takes the key of the map, but cannot assign string to int"),
     'loop value wrong': ('', '  map[string, real] :: w\n  string :: k\n  int :: v\n  w["a"] = 1.5\n  do k, v in w\n    println(v)\n  end do', "loop variable 'v' takes the value of the map, but cannot assign real to int"),
     'call a function': ('', '  call sq(1.0)', "'sq' is a function; use it in an expression"),
-    'call a record function': ('', '  circle :: c\n  call c.area()', "'area' is a function; use it in an expression"),
+    'call a struct function': ('', '  circle :: c\n  call c.area()', "'area' is a function; use it in an expression"),
     'subroutine in expression': ('', '  int :: x = 1\n  println(inc(x))', "'inc' is a subroutine; use 'call inc(...)'"),
-    'record subroutine in expression': ('', '  circle :: c\n  println(c.grow(2.0))', "'grow' is a subroutine; use 'call ...grow(...)'"),
+    'struct subroutine in expression': ('', '  circle :: c\n  println(c.grow(2.0))', "'grow' is a subroutine; use 'call ...grow(...)'"),
     'literal as inout': ('', '  call inc(@1)', 'this must be a variable or array element'),
     'expression as out': ('', '  int :: x = 1\n  call setp(@x + 1)', 'this must be a variable or array element'),
     'brackets on builtin': ('', '  println(sqrt[4.0])', "'sqrt' is not an array; call a function with parentheses: sqrt(...)"),
     'brackets on function': ('', '  println(sq[2.0])', "'sq' is not an array; call a function with parentheses: sq(...)"),
-    'named arg to function': ('', '  println(sq(x = 2.0))', 'named arguments are only for building records'),
-    'named arg to builtin': ('', '  println(sqrt(x = 4.0))', 'named arguments are only for building records'),
+    'named arg to function': ('', '  println(sq(x = 2.0))', 'named arguments are only for building structs'),
+    'named arg to builtin': ('', '  println(sqrt(x = 4.0))', 'named arguments are only for building structs'),
     'each of array function': ('', '  real[2] :: v = 1.0\n  println(pair(v))', 'pair returns an array or several results, so it cannot be applied to each element of an array'),
     'each of set function': ('', '  println(members([1, 2]))', 'members returns an array or several results, so it cannot be applied to each element of an array'),
     'each of multi function': ('', '  real[2] :: v = 1.0\n  real :: a\n  real :: b\n  (a, b) = both(v)', 'both returns an array or several results, so it cannot be applied to each element of an array'),
@@ -857,14 +857,14 @@ class ArrayRankMistakeTests(unittest.TestCase):
                 run_bor(self.program(defs, body))
 
 
-VALUE_DEFS = """record pt
+VALUE_DEFS = """struct pt
   int :: x = 0
-end record
+end struct
 
-record bag
+struct bag
   map[string, int] :: m
   set[string] :: s
-end record
+end struct
 
 function two() -> (real :: a, real :: b)
   return 1.5, 2.5
@@ -881,7 +881,7 @@ VALUE_MISTAKES = {
     'null into int': ('', '  int :: n\n  n = null', "cannot assign null to int (declare it 'int?' to allow null)"),
     'null decl': ('', '  int :: n = null', "cannot assign null to int (declare it 'int?' to allow null)"),
     'null into string': ('', '  string :: w\n  w = null', "cannot assign null to string (declare it 'string?' to allow null)"),
-    'null into record': ('', '  pt :: p\n  p = null', "cannot assign null to pt (declare it 'pt?' to allow null)"),
+    'null into struct': ('', '  pt :: p\n  p = null', "cannot assign null to pt (declare it 'pt?' to allow null)"),
     'null field': ('', '  pt :: p\n  p.x = null', "cannot assign null to int (declare it 'int?' to allow null)"),
     'null element': ('', '  int[3] :: a\n  a[1] = null', "cannot assign null to int (declare it 'int?' to allow null)"),
     'null return': ('function f() -> int\n  return null\nend function', '  println(f())', "function f: cannot assign null to int (declare it 'int?' to allow null)"),
@@ -902,7 +902,7 @@ VALUE_MISTAKES = {
     'remove wrong key from map entry': ('', '  map[string, set[int]] :: g\n  set[int] :: s\n  g["a"] = s\n  call remove(@g["a"], "x")', "the set 'g' has int members, got string"),
     'array member': ('', '  set[string] :: s\n  s = {[1, 2]}', 'a member must be a single integer or string, not an array'),
     'array key': ('', '  map[string, int] :: m\n  m = {[1, 2]: 3}', 'a key must be a single integer or string, not an array'),
-    'record member': ('', '  pt :: p\n  set[string] :: s\n  s = {p}', 'a member must be a single integer or string, not a pt'),
+    'struct member': ('', '  pt :: p\n  set[string] :: s\n  s = {p}', 'a member must be a single integer or string, not a pt'),
     'null member': ('', '  set[string] :: s\n  s = {null}', 'a member must be a single integer or string, not a null'),
     'set member': ('', '  set[string] :: s\n  set[string] :: u\n  s = {u}', 'a member must be a single integer or string, not a set'),
     'reals into ints': ('', '  int :: a\n  int :: b\n  (a, b) = two()', 'cannot assign real to int'),
@@ -912,7 +912,7 @@ VALUE_MISTAKES = {
 ALLOWED_VALUES = {
     'select all string': ('', '  int :: n = 1\n  println(select case n\n    case 1 -> "a"\n    case default -> "b"\n  end select)'),
     'null into optional': ('', '  int? :: n\n  n = null\n  println(n)'),
-    'null into optional record': ('', '  pt? :: p = null\n  println(present(p))'),
+    'null into optional struct': ('', '  pt? :: p = null\n  println(present(p))'),
     'optional with value into int': ('', '  int? :: k = 3\n  int :: n\n  n = k\n  println(n)'),
     'add to set entry': ('', '  map[string, set[string]] :: g\n  set[string] :: s\n  g["a"] = s\n  call add(@g["a"], "z")\n  println(g)'),
     'good literals': ('', '  set[string] :: s = {"a", "b"}\n  map[string, int] :: m = {"a": 1}\n  println(s, m)'),
@@ -955,8 +955,8 @@ MISSING_RETURNS = {
     'while true exit': ('function f(int :: n) -> int\n  int :: k = 0\n  do while true\n    k = k + 1\n    if k > n then\n      exit\n    end if\n  end do\nend function\n', 'function f must return a int', 9),
     'labelled exit': ('function f(int :: n) -> int\n  int :: j\n  outer: do while true\n    do j = 1, 3\n      exit outer\n    end do\n  end do outer\nend function\n', 'function f must return a int', 8),
     'two results': ('function f(int :: n) -> (int, int)\n  if n > 0 then\n    return 1, 2\n  end if\nend function\n', 'function f must return 2 values: return a, b', 5),
-    'a record function': ('record box\n  int :: n = 0\n\n  function size_of(self) -> int\n    if self.n > 0 then\n      return self.n\n    end if\n  end function\nend record\n', 'function size_of must return a int', 8),
-    'a select type whose default does not return': ('interface figure\n  function area(self) -> real\nend interface\nrecord sq is figure\n  real :: s = 1.0\n  function area(self) -> real\n    return self.s\n  end function\nend record\nfunction f(figure :: x) -> real\n  select type x as q\n  case sq\n    return q.s\n  case default\n    println("other")\n  end select\nend function\n', 'function f must return a real', 17),
+    'a struct function': ('struct box\n  int :: n = 0\n\n  function size_of(self) -> int\n    if self.n > 0 then\n      return self.n\n    end if\n  end function\nend struct\n', 'function size_of must return a int', 8),
+    'a select type whose default does not return': ('interface figure\n  function area(self) -> real\nend interface\nstruct sq is figure\n  real :: s = 1.0\n  function area(self) -> real\n    return self.s\n  end function\nend struct\nfunction f(figure :: x) -> real\n  select type x as q\n  case sq\n    return q.s\n  case default\n    println("other")\n  end select\nend function\n', 'function f must return a real', 17),
     'fallthrough out of the last case': ('function f(int :: n) -> int\n  select case fallthrough (n)\n  case default\n    return 0\n  case 1\n    println("one")\n  end select\nend function\n', 'function f must return a int', 8),
 }
 RETURNING = {
@@ -992,10 +992,10 @@ class MissingReturnTests(unittest.TestCase):
 
 
 
-NARROWING_DEFS = """record pt
+NARROWING_DEFS = """struct pt
   int8 :: b = 0
   real32 :: s = 0.0
-end record
+end struct
 function f8(int8 :: x) -> int8
   return x
 end function
@@ -1010,7 +1010,7 @@ NARROWINGS = {      # name: (definitions, body, message)
     'result': ("function g(int :: n) -> int8\n  return n\nend function\n", "  println(g(1))", "function g: cannot assign int to int8 without a conversion"),
     'one of several results': ("function g(int :: n) -> (int8, int)\n  return n, n\nend function\n", "  println(1)",
                                "function g: cannot assign int to int8 without a conversion"),
-    'record field': ("", "  real :: x = 1.5\n  pt :: p = pt(0, x)", "field 's' of pt: cannot assign real to real32 without a conversion"),
+    'struct field': ("", "  real :: x = 1.5\n  pt :: p = pt(0, x)", "field 's' of pt: cannot assign real to real32 without a conversion"),
     'map entry': ("", "  int :: n = 5\n  map[string, int8] :: m\n  m[\"a\"] = n", "cannot assign int to int8 without a conversion"),
     'array': ("", "  real[2] :: d = [1.5, 2.5]\n  real32[2] :: s = d", "cannot assign real to real32 without a conversion: write real32(d)"),
     'unpacked result': ("function g() -> (int, real)\n  return 1, 2.5\nend function\n", "  int8 :: a\n  real32 :: b\n  (a, b) = g()",
@@ -1049,9 +1049,9 @@ class NarrowingTests(unittest.TestCase):
                 run_bor(self.program(defs, body))
 
 
-DIVISION_DEFS = """record pt
+DIVISION_DEFS = """struct pt
   real :: x = 0.0
-end record
+end struct
 subroutine show(real :: x)
   println(x)
 end subroutine
@@ -1243,8 +1243,8 @@ class NamesStopBeforeRunningTests(unittest.TestCase):
         self.assertEqual(done.stdout, "")
 
     def test_procedures_passed_to_a_record_function_are_names_it_knows(self):
-        source = ("record box\n  real :: v = 3.0\n\n  function apply(self, function(real) -> real :: f) -> real\n    return f(self.v)\n"
-                  "  end function\nend record\n\nfunction dbl(real :: x) -> real\n  return 2.0 * x\nend function\n\n"
+        source = ("struct box\n  real :: v = 3.0\n\n  function apply(self, function(real) -> real :: f) -> real\n    return f(self.v)\n"
+                  "  end function\nend struct\n\nfunction dbl(real :: x) -> real\n  return 2.0 * x\nend function\n\n"
                   "program t\n  box :: b\n  println(b.apply(dbl))\nend program t\n")
         self.assertEqual(check_errors(source), [])
         self.assertEqual(self.run_file(source).stdout, "6.0\n")
@@ -1258,20 +1258,20 @@ class NamesStopBeforeRunningTests(unittest.TestCase):
 
 
 class ModuleRecordVariableTests(unittest.TestCase):
-    SOURCE = ("module bank\n  record acct\n    int :: total\n  end record\n  public acct :: main\nend module bank\n\n"
+    SOURCE = ("module bank\n  struct acct\n    int :: total\n  end struct\n  public acct :: main\nend module bank\n\n"
               "program t\n  use bank: main\n  println(main.total)\n  println(main.{})\nend program t\n")
 
     def test_a_field_of_a_module_record_variable_is_checked(self):
-        # the record is the module's own (not public), but the variable's fields are known where it is used
+        # the struct is the module's own (not public), but the variable's fields are known where it is used
         self.assertEqual([e[2] for e in check_errors(self.SOURCE.format("nope"))], ["acct 'main' has no field 'nope'"])
         self.assertEqual(check_errors(self.SOURCE.format("total")), [])
 
 
 class SelectDefaultTests(unittest.TestCase):
-    DEFS = ("interface figure\n  function area(self) -> real\nend interface\n\nrecord circle is figure\n  real :: r = 1.0\n\n"
+    DEFS = ("interface figure\n  function area(self) -> real\nend interface\n\nstruct circle is figure\n  real :: r = 1.0\n\n"
             "  function area(self) -> real\n    return 3.0 * self.r ** 2\n  end function\n\n"
-            "  subroutine grow(inout self, real :: k)\n    @self.r = self.r * k\n  end subroutine\nend record\n\n")
-    HINT = "; in this case 'p' may be any figure, so give the record a case of its own to use the rest of it"
+            "  subroutine grow(inout self, real :: k)\n    @self.r = self.r * k\n  end subroutine\nend struct\n\n")
+    HINT = "; in this case 'p' may be any figure, so give the struct a case of its own to use the rest of it"
 
     def source(self, default):
         return (self.DEFS + "program t\n  figure :: x = circle()\n  println(\"before\")\n  select type x as p\n    case circle\n"

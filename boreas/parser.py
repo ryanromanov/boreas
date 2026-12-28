@@ -69,18 +69,18 @@ class Decl:   # dims: list of exprs or None
 class FieldAccess:    # base.field or base.field[subscripts] for an array field
     base: object; field: str; args: object; line: int
     bracket: bool = field(default=False, compare=False, repr=False)
-    call: bool = field(default=False, compare=False, repr=False)      # x.area(): a record's function, not an array field
+    call: bool = field(default=False, compare=False, repr=False)      # x.area(): a struct's function, not an array field
     chain: list = None         # r.rows[key][i]: the second subscript, only after an entry of a map of arrays
 @dataclass
-class NamedArg: name: str; value: object     # `x = 1.0` inside a record constructor
+class NamedArg: name: str; value: object     # `x = 1.0` inside a struct constructor
 @dataclass
-class RecordDef:
+class StructDef:
     name: str
     fields: list          # [Decl], no initializers
     public: bool
     line: int
-    functions: dict = field(default_factory=dict)   # name -> Function; each takes the record first, as `self`
-    implements: list = field(default_factory=list)  # `record circle is shape`: [(interface name, line)]
+    functions: dict = field(default_factory=dict)   # name -> Function; each takes the struct first, as `self`
+    implements: list = field(default_factory=list)  # `struct circle is shape`: [(interface name, line)]
 @dataclass
 class InterfaceDef:
     """`interface shape`: the signatures a value must have to be used as a shape. Each is a Function with
@@ -115,7 +115,7 @@ class Case:
     values: object      # a list of constants and Slice ranges, or None for `case default`
     body: list
     line: int
-    col: int = field(default=0, compare=False, repr=False)   # a select type: where the record's name starts
+    col: int = field(default=0, compare=False, repr=False)   # a select type: where the struct's name starts
 @dataclass
 class Select:
     subject: object
@@ -124,12 +124,12 @@ class Select:
     flow: bool = False  # `select case fallthrough`: a finished body continues into the next case
 @dataclass
 class SelectType(Select):
-    """`select type x as p`: each case names a record type (its `values` is that name, None for `case default`),
-    and inside it `p` is a copy of the value, as that record."""
+    """`select type x as p`: each case names a struct type (its `values` is that name, None for `case default`),
+    and inside it `p` is a copy of the value, as that struct."""
     var: str = None
 @dataclass
 class IsType:
-    """`x is circle as c` as the condition of an `if` / `else if`: true when `x` holds that record (or a record
+    """`x is circle as c` as the condition of an `if` / `else if`: true when `x` holds that struct (or a struct
     that fits that interface); `c`, if given, is a copy of the value as that type inside the branch."""
     subject: object
     type: str
@@ -169,7 +169,7 @@ class ExprStmt: expr: object
 class Call:
     name: str; args: list; line: int
     col: int = field(default=0, compare=False, repr=False)
-    receiver: object = None    # `call x.grow(2.0)`: the record `x`, which is passed first, as `self`
+    receiver: object = None    # `call x.grow(2.0)`: the struct `x`, which is passed first, as `self`
     marks: object = None       # which arguments carry `@` (parallel to args); None: none do
     receiver_mark: bool = False  # `call @x.grow(2.0)`: the receiver is changed
 @dataclass
@@ -212,7 +212,7 @@ class SetType:
 @dataclass(frozen=True)
 class ResultList:
     """The results of a function that gives back several values: `-> (int :: q, int :: r)`.
-    Only the types take part in comparing (a record fits an interface when they match in order); the names
+    Only the types take part in comparing (a struct fits an interface when they match in order); the names
     are documentation."""
     types: tuple
     names: tuple = field(default=(), compare=False)
@@ -293,14 +293,14 @@ class Module:
     functions: dict       # name -> Function
     line: int
     comments: list = field(default_factory=list)   # printed above the header by `convert`
-    records: dict = field(default_factory=dict)    # name -> RecordDef
+    structs: dict = field(default_factory=dict)    # name -> StructDef
     interfaces: dict = field(default_factory=dict) # name -> InterfaceDef
 @dataclass
 class Unit:
     functions: dict       # top-level procedures (outside any module)
     program: Program      # None for a library-only file
     modules: dict = field(default_factory=dict)
-    records: dict = field(default_factory=dict)    # top-level record types
+    structs: dict = field(default_factory=dict)    # top-level struct types
     ieee: bool = False    # `use ieee`: real arithmetic follows IEEE (NaN, Infinity) instead of stopping
     interfaces: dict = field(default_factory=dict) # top-level interfaces
     files: list = field(default_factory=list)      # the names of the other files it comes from (files.py)
@@ -315,14 +315,14 @@ def root_name(target):
 
 
 KEYWORDS = {"if", "then", "else", "do", "while", "end", "program", "function", "subroutine", "module",
-            "record", "interface", "const", "public", "private", "use", "call", "return", "exit", "cycle", "print", "println", "write", "writeln", "close", "stop",
+            "struct", "interface", "const", "public", "private", "use", "call", "return", "exit", "cycle", "print", "println", "write", "writeln", "close", "stop",
             "select", "case", "default", "fallthrough", "break", "allocate", "deallocate",
             "allocatable", "in", "out", "inout", "true", "false", "null", "and", "or", "not"}
 
 
 def check_constant(e, what, line):
     """A field default is built from literals, `const` names, arithmetic, array literals,
-    record constructors and built-in functions (which names are allowed is checked at link time)."""
+    struct constructors and built-in functions (which names are allowed is checked at link time)."""
     if isinstance(e, (Num, Str, Bool, Var, Null)):
         return
     if isinstance(e, Unary):
@@ -342,7 +342,7 @@ def check_constant(e, what, line):
             check_constant(a.value if isinstance(a, NamedArg) else a, what, line)
     else:
         raise LangError(f"line {line}: {what} must be a constant expression (literals, const names, "
-                        f"arithmetic, array literals, record constructors and built-in functions)")
+                        f"arithmetic, array literals, struct constructors and built-in functions)")
 
 
 def target_text(t):
@@ -657,10 +657,10 @@ class Parser:
                 if f.name in funcs:
                     raise LangError(f"'{f.name}' is defined more than once")
                 funcs[f.name] = f
-            elif self.at("record"):
-                r = self.record_def(False)
+            elif self.at("struct"):
+                r = self.struct_def(False)
                 if r.name in recs:
-                    raise LangError(f"line {r.line}: record '{r.name}' is defined more than once")
+                    raise LangError(f"line {r.line}: struct '{r.name}' is defined more than once")
                 recs[r.name] = r
             elif self.at("interface"):
                 d = self.interface_def(False)
@@ -680,20 +680,28 @@ class Parser:
                 self.next(); self.next()
                 ieee = True                                  # `use ieee`: real arithmetic gives NaN and Infinity
             else:
-                self.error("expected 'use ieee', 'module', 'record', 'interface', 'function', 'subroutine' or 'program'")
+                self.old_record()
+                self.error("expected 'use ieee', 'module', 'struct', 'interface', 'function', 'subroutine' or 'program'")
             self.skip_newlines()
         if not prog and need_program:
             raise LangError("no program found")
         return Unit(funcs, prog, mods, recs, ieee, ifaces)
 
-    def record_def(self, public):
-        """`record point` / one `type :: name` line per field / `end record`."""
-        line = self.expect("record").line
+    def old_record(self):
+        """A struct was called a record before: `record point` and `end record` get an error that names the new word."""
+        end = self.at("end")
+        t, after = self.toks[self.i + end], self.toks[self.i + end + 1:][:1]
+        if t.kind == "ident" and t.text == "record" and (end or after and after[0].kind == "ident"):
+            self.error(f"'record' is now called 'struct': write '{'end struct' if end else 'struct ' + after[0].text}'")
+
+    def struct_def(self, public):
+        """`struct point` / one `type :: name` line per field / `end struct`."""
+        line = self.expect("struct").line
         name = self.ident()
         if name in KEYWORDS or name in TYPES:
-            self.error(f"'{name}' cannot be the name of a record")
+            self.error(f"'{name}' cannot be the name of a struct")
         implements = []
-        if self.tok.kind == "ident" and self.tok.text == "is":           # record circle is shape, drawable
+        if self.tok.kind == "ident" and self.tok.text == "is":           # struct circle is shape, drawable
             self.next()
             while True:
                 at = self.tok.line
@@ -702,34 +710,35 @@ class Parser:
                     break
         self.newline()
         fields, functions = [], {}
-        while not (self.at("end") and self.toks[self.i + 1].text == "record"):
+        while not (self.at("end") and self.toks[self.i + 1].text == "struct"):
             if self.tok.kind == "eof":
-                self.error("unexpected end of file, missing 'end record'")
+                self.error("unexpected end of file, missing 'end struct'")
             if self.at("function", "subroutine"):
                 fn_line = self.tok.line
                 fn = self.procedure(owner=name)
                 if fn.name in functions:
-                    raise LangError(f"line {fn_line}: record '{name}' has two functions called '{fn.name}'")
+                    raise LangError(f"line {fn_line}: struct '{name}' has two functions called '{fn.name}'")
                 if any(d.name == fn.name for d in fields):
-                    raise LangError(f"line {fn_line}: record '{name}' has a field and a function called '{fn.name}'")
+                    raise LangError(f"line {fn_line}: struct '{name}' has a field and a function called '{fn.name}'")
                 functions[fn.name] = fn
                 self.skip_newlines()
                 continue
             if self.at("const", "allocatable", "public", "private"):
-                self.error("record fields are plain declarations: 'type :: name'")
+                self.error("struct fields are plain declarations: 'type :: name'")
+            self.old_record()
             f = self.decl(field=True)
             if f.name in functions:
-                raise LangError(f"line {f.line}: record '{name}' has a field and a function called '{f.name}'")
+                raise LangError(f"line {f.line}: struct '{name}' has a field and a function called '{f.name}'")
             if f.init is not None:
                 check_constant(f.init, f"the default of field '{f.name}'", f.line)
             fields.append(f)
             self.skip_newlines()
         self.expect("end")
-        self.expect("record")
+        self.expect("struct")
         if self.tok.kind == "ident":
             self.next()
         self.newline()
-        return RecordDef(name, fields, public, line, functions, implements)
+        return StructDef(name, fields, public, line, functions, implements)
 
     def interface_def(self, public):
         """`interface shape` / one function or subroutine signature per line / `end interface`."""
@@ -826,8 +835,8 @@ class Parser:
                     x.public = public
                     claim(x.name, x.line)
                     decls.append(x)
-            elif self.at("record"):
-                r = self.record_def(public)
+            elif self.at("struct"):
+                r = self.struct_def(public)
                 claim(r.name, r.line)
                 recs[r.name] = r
             elif self.at("interface"):
@@ -855,7 +864,8 @@ class Parser:
                 if not x.const:
                     shared[x.name] = True
             else:
-                self.error("expected a declaration, 'record', 'interface', 'function', 'subroutine' or 'end module'")
+                self.old_record()
+                self.error("expected a declaration, 'struct', 'interface', 'function', 'subroutine' or 'end module'")
             self.skip_newlines()
         self.expect("end")
         self.expect("module")
@@ -867,11 +877,11 @@ class Parser:
             check_writes(f.body, params, {**{n: False for u in f.uses for n in u.names}, **shared}, f.is_sub)
             check_allocs(f.body, set(params), {**{n: None for u in f.uses for n in u.names},
                                                **{n: None for u in uses for n in u.names}, **variables}, f.is_sub)
-        return Module(name, uses, decls, funcs, line, records=recs, interfaces=ifaces)
+        return Module(name, uses, decls, funcs, line, structs=recs, interfaces=ifaces)
 
     def procedure(self, owner=None):
-        """A function or subroutine. Inside a record (`owner` is the record's name) the first parameter is
-        `self`, which has the record's type."""
+        """A function or subroutine. Inside a struct (`owner` is the struct's name) the first parameter is
+        `self`, which has the struct's type."""
         kind = self.next().text           # "function" or "subroutine"
         is_sub = kind == "subroutine"
         name = self.ident()
@@ -903,8 +913,8 @@ class Parser:
         return f
 
     def params(self, is_sub, owner=None):
-        """`(real :: x, inout integer :: n)`; the mode defaults to `in`. In a record's function the list
-        starts with `self` (`(self, real :: x)`, `(inout self)`), which has the record's type."""
+        """`(real :: x, inout integer :: n)`; the mode defaults to `in`. In a struct's function the list
+        starts with `self` (`(self, real :: x)`, `(inout self)`), which has the struct's type."""
         self.expect("(")
         params = []
         if owner is not None:
@@ -916,7 +926,7 @@ class Parser:
                 if intent == "out":
                     self.error("'self' cannot be an out parameter")
             if not (self.tok.kind == "ident" and self.tok.text == "self"):
-                self.error(f"a function in record '{owner}' takes 'self' first: (self, ...)")
+                self.error(f"a function in struct '{owner}' takes 'self' first: (self, ...)")
             t = self.next()
             self.type_spots.append((t.line, t.col))
             params.append((owner, "self", intent))
@@ -1037,7 +1047,7 @@ class Parser:
 
     def collection_ahead(self):
         """`map[` or `set[` followed by a type name: a collection type. (Contextual: `map[3] :: x` is still an
-        array of a record called map, and a variable called `map` or `set` is untouched.)"""
+        array of a struct called map, and a variable called `map` or `set` is untouched.)"""
         t = self.tok
         if not (t.kind == "ident" and t.text in ("map", "set") and self.toks[self.i + 1].text == "["
                 and self.toks[self.i + 2].kind == "ident"):
@@ -1094,7 +1104,7 @@ class Parser:
         return name
 
     def type_name(self, anywhere=False):
-        """A built-in type, or (when a `::` follows, or `anywhere`) the name of a record; a `?`
+        """A built-in type, or (when a `::` follows, or `anywhere`) the name of a struct; a `?`
         right after it makes the value optional (`integer?`)."""
         t = self.tok
         self.type_spots.append((t.line, t.col))
@@ -1111,7 +1121,7 @@ class Parser:
                 self.error("'integer' is now called 'int' (64-bit); write 'int32' for Fortran's 32-bit default integer")
             name = self.next().text
         else:
-            self.error("expected a type (int, real, logical, string, or a record)")
+            self.error("expected a type (int, real, logical, string, or a struct)")
         return name + "?" if self.accept("?") else name
 
     # -- statements
@@ -1157,8 +1167,9 @@ class Parser:
         if t.kind == "ident" and (t.text in TYPES or self.collection_ahead()
                                   or (t.text not in KEYWORDS and self.typed_ahead())):
             return self.decl(local=True)
-        if self.at("record"):
-            self.error("records are defined at the top level or inside a module, not in a procedure")
+        self.old_record()
+        if self.at("struct"):
+            self.error("structs are defined at the top level or inside a module, not in a procedure")
         if t.kind == "ident" and t.text in ("allocate", "deallocate") and (
                 self.toks[self.i + 1].kind == "ident" or self.toks[self.i + 1].text == "@"):
             return self.allocation()
@@ -1217,11 +1228,11 @@ class Parser:
             return Stop(code, t.line)
         if self.at("call") and (self.toks[self.i + 2].text in (".", "[")
                                 or (self.toks[self.i + 1].text == "@" and self.toks[self.i + 3].text in (".", "["))):
-            self.next()                                    # call x.grow(2.0): a record's function
+            self.next()                                    # call x.grow(2.0): a struct's function
             mark = bool(self.accept("@"))                  # call @x.grow(2.0): x is changed
             target = self.primary()
             if not (isinstance(target, FieldAccess) and not target.bracket and target.args is not None):
-                self.error("expected a call: call record.function(...)")
+                self.error("expected a call: call struct.function(...)")
             args, marks = self.split_marks(target.args)
             self.newline()
             return Call(target.field, args, t.line, t.col, target.base, marks, mark)
@@ -1335,8 +1346,8 @@ class Parser:
         return Allocate(name, dims, t.line, update)
 
     def decl(self, const=False, allocatable=False, local=False, field=False):
-        """A declaration. `local` is true inside a program or procedure body and `field` in a record: the
-        places a record's fields are told apart from variables (a map or a set can be declared in either)."""
+        """A declaration. `local` is true inside a program or procedure body and `field` in a struct: the
+        places a struct's fields are told apart from variables (a map or a set can be declared in either)."""
         line = self.tok.line
         if self.collection_ahead():
             return self.collection_decl(line, const, allocatable, field)
@@ -1646,7 +1657,7 @@ class Parser:
             cases.append(Case(name, body, at, col))
         self.inside.pop()
         if None not in seen:
-            raise LangError(f"line {line}: a select type needs a 'case default': other records can fit the interface "
+            raise LangError(f"line {line}: a select type needs a 'case default': other structs can fit the interface "
                             f"later, so say what to do with them (an empty default is fine)")
         return SelectType(subject, cases, line, False, var)
 
@@ -1889,7 +1900,7 @@ class Parser:
             elif self.accept("["):
                 e = Apply(name, self.call_args("]"), t.line, t.col, True)
                 e.chain = self.chain_subscript(name)
-            while self.at("."):                    # record fields: p.x, pts[2].pos.y, p.v[3]
+            while self.at("."):                    # struct fields: p.x, pts[2].pos.y, p.v[3]
                 self.next()
                 field = self.ident()
                 if self.accept("["):
@@ -1917,7 +1928,7 @@ class Parser:
     def split_marks(self, args):
         """A call statement's arguments with the `@` marks taken off: (arguments, which ones had one)."""
         if any(isinstance(a, NamedArg) for a in args):
-            self.error("named arguments are only for building records")
+            self.error("named arguments are only for building structs")
         return [a.expr if isinstance(a, Marked) else a for a in args], [isinstance(a, Marked) for a in args]
 
     def arg(self, close=")"):
