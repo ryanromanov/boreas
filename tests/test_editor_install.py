@@ -71,6 +71,19 @@ class CheckScriptTests(unittest.TestCase):
         self.assertEqual(self.check("program t\n  int :: x = 1\n  print(y)\nend program\n"),
                          (1, "untitled:2:10: warning: 'x' is never used\nuntitled:3:9: 'y' is not declared\n"))
 
+    def test_unsaved_text_finds_a_module_in_another_file(self):
+        folder = tempfile.TemporaryDirectory(prefix="a b")
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "geometry.bor"), "w") as f:
+            f.write("module geometry\n  public const real :: side = 2.0\nend module\n")
+        main = os.path.join(folder.name, "main.bor")
+        with open(main, "w") as f:
+            f.write("this saved text is not read\n")
+        self.assertEqual(self.check("program t\n  use geometry: side\n  print(side)\nend program\n", main),
+                         (0, f"{main}: no errors\n"))
+        self.assertEqual(self.check("program t\n  use geometry: side\n  print(y)\nend program\n", main),
+                         (1, f"{main}:3:9: 'y' is not declared\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
