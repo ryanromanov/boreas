@@ -1,15 +1,15 @@
-! A record groups named fields. It is a value: assigning copies it.
-! Fields are read and written with a dot; `const` makes a whole record read-only.
+! A struct groups named fields. It is a value: assigning copies it.
+! Fields are read and written with a dot; `const` makes a whole struct read-only.
 
-record point
+struct point
   real :: x
   real :: y
-end record
+end struct
 
-record segment
+struct segment
   point :: from
   point :: to
-end record
+end struct
 
 function length(segment :: s) -> real
   return sqrt((s.to.x - s.from.x) ** 2 + (s.to.y - s.from.y) ** 2)

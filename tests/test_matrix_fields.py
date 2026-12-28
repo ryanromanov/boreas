@@ -1,4 +1,4 @@
-"""Records with fields that are matrices (`real[2, 3] :: g`), and array fields of complex numbers. What each program prints is
+"""Structs with fields that are matrices (`real[2, 3] :: g`), and array fields of complex numbers. What each program prints is
 compared with its saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -9,15 +9,15 @@ VALUES = {"int": ["1", "2", "3", "4", "5", "6"], "int8": ["1", "2", "3", "4", "5
           "string": ['"ab"', '"c"', '""', '"d"', '"a piece of text that is a good deal longer than the others"', '"z"'],
           "complex": ["cmplx(1.0, 2.0)", "cmplx(0.0, 1.0)", "cmplx(2.0, 0.0)", "cmplx(3.0, 3.0)", "cmplx(4.0, 0.5)", "cmplx(5.0, 0.0)"]}
 DEFS = """module store
-  public record saved
+  public struct saved
     KIND[2, 3] :: g
-  end record
+  end struct
   public saved :: kept
 end module
 interface figure
   function tell(self) -> KIND
 end interface
-record box
+struct box
   int :: before = 1
   KIND[2, 3] :: g
   int :: after = 2
@@ -30,20 +30,20 @@ record box
   subroutine setrow(inout self, int :: i, KIND[] :: x)
     @self.g[i, :] = x
   end subroutine
-end record
-record sq
+end struct
+struct sq
   KIND[2, 2] :: g = [V1, V2; V3, V4]
   KIND[2, 2] :: h = V5
-end record
-record cube
+end struct
+struct cube
   KIND[2, 1, 2] :: g
   KIND[0, 3] :: none
-end record
-record outer
+end struct
+struct outer
   box :: b
   sq[2] :: s
   box? :: q
-end record
+end struct
 function make(int :: n) -> box
   box :: b
   b.g = V1

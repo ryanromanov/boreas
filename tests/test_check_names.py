@@ -77,11 +77,11 @@ class KnownNameTests(unittest.TestCase):
         self.assertEqual(found(src), [(7, 11, "'secret' is not declared")])
 
     def test_record_fields_and_named_arguments(self):
-        self.assert_clean("record r\n  int :: x\nend record\n"
+        self.assert_clean("struct r\n  int :: x\nend struct\n"
                           + program("r :: p", "p = r(x = 1)", "println(p.x)"))
 
     def test_named_argument_value_is_checked(self):
-        src = "record r\n  int :: x\nend record\n" + program("r :: p", "p = r(x = v)")
+        src = "struct r\n  int :: x\nend struct\n" + program("r :: p", "p = r(x = v)")
         self.assertEqual(found(src), [(6, 13, "'v' is not declared")])
 
     def test_declaration_after_use_or_in_a_branch_has_its_own_message(self):

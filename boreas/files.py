@@ -172,7 +172,7 @@ def not_one_module(unit, name, file):
     rule = f"a file that other files use holds one module{f', {name!r},' if name else ''} and nothing else"
     if unit.program is not None:
         return 1, f"{file} holds a program; {rule}"
-    outside = [*unit.functions.values(), *unit.records.values(), *unit.interfaces.values()]
+    outside = [*unit.functions.values(), *unit.structs.values(), *unit.interfaces.values()]
     if outside:
         first = min(outside, key=first_line)
         return first_line(first), f"'{first.name}' in {file} is outside a module; {rule}"

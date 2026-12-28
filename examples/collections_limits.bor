@@ -40,7 +40,7 @@
 !  > map[string, int[3]] :: m
 !  error: a map's array value is written without sizes, as in 'int[]' or 'real[,]'
 !
-!  In a record, a map or set field starts empty, so it cannot have a default:
+!  In a struct, a map or set field starts empty, so it cannot have a default:
 !  > map[string, int] :: stock = other
 !  error: a map field starts empty, so it has no default value
 

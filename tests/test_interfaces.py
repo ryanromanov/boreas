@@ -11,7 +11,7 @@ DEFS = """interface figure
   function area(self) -> real
 end interface
 
-record circle is figure
+struct circle is figure
   string :: label = "circle"
   real :: r = 1.0
 
@@ -26,9 +26,9 @@ record circle is figure
   subroutine grow(inout self, real :: factor)
     @self.r = self.r * factor
   end subroutine
-end record
+end struct
 
-record rect
+struct rect
   string :: label = "rect"
   real :: w = 1.0
   real :: h = 1.0
@@ -40,7 +40,7 @@ record rect
   function area(self) -> real
     return self.w * self.h
   end function
-end record
+end struct
 
 subroutine describe(figure :: f)
   println(f.name(), f.area())
@@ -96,13 +96,13 @@ class InterfaceTests(unittest.TestCase):
 
     def test_interfaces_can_be_imported_from_a_module(self):
         src = ("module shapes\n  public interface figure\n    function area(self) -> real\n  end interface\n"
-               "  public record sq is figure\n    real :: s = 2.0\n    function area(self) -> real\n      return self.s ** 2\n    end function\n  end record\nend module\n\n"
+               "  public struct sq is figure\n    real :: s = 2.0\n    function area(self) -> real\n      return self.s ** 2\n    end function\n  end struct\nend module\n\n"
                "program t\n  use shapes: figure, sq\n  figure :: f = sq()\n  println(f.area())\nend program\n")
         self.assertEqual(run_bor(src), ["4.0"])
 
     def test_a_record_can_satisfy_several_interfaces(self):
         defs = DEFS + "\ninterface named\n  function name(self) -> string\nend interface\n"
-        defs = defs.replace("record circle is figure", "record circle is figure, named", 1)
+        defs = defs.replace("struct circle is figure", "struct circle is figure, named", 1)
         self.assertEqual(run("  named :: n = circle()\n  println(n.name())", defs), ["circle"])
 
 
@@ -118,23 +118,23 @@ class InterfaceErrorTests(unittest.TestCase):
         self.fails("  figure :: f = circle()\n  f.r = 2.0", "not available through figure")
 
     def test_a_record_that_does_not_fit(self):
-        defs = DEFS + "\nrecord blob\n  real :: x\nend record\n"
+        defs = DEFS + "\nstruct blob\n  real :: x\nend struct\n"
         self.fails("  figure :: f = blob(x = 1.0)", "blob cannot be used as figure: it has no function 'name'", defs)
         self.fails("  figure :: f = 3.0", "cannot assign real to figure")
 
     def test_a_function_with_the_wrong_signature(self):
-        defs = DEFS + "\nrecord odd\n  function name(self) -> string\n    return \"odd\"\n  end function\n  function area(self) -> int\n    return 1\n  end function\nend record\n"
+        defs = DEFS + "\nstruct odd\n  function name(self) -> string\n    return \"odd\"\n  end function\n  function area(self) -> int\n    return 1\n  end function\nend struct\n"
         self.fails("  figure :: f = odd()", "its 'area' is function area() -> int, but figure needs function area() -> real", defs)
 
     def test_is_is_checked_when_written(self):
-        defs = DEFS.replace("record rect\n", "record rect is figure, figure2\n", 1)
+        defs = DEFS.replace("struct rect\n", "struct rect is figure, figure2\n", 1)
         with self.assertRaises(LangError) as cm:
             run("  println(1)", defs)
         self.assertIn("'figure2'", str(cm.exception))
-        defs = DEFS.replace("  function area(self) -> real\n    return self.w * self.h\n  end function\n", "", 1).replace("record rect\n", "record rect is figure\n", 1)
+        defs = DEFS.replace("  function area(self) -> real\n    return self.w * self.h\n  end function\n", "", 1).replace("struct rect\n", "struct rect is figure\n", 1)
         with self.assertRaises(LangError) as cm:
             run("  println(1)", defs)
-        self.assertIn("record 'rect' says it is figure, but it has no function 'area'", str(cm.exception))
+        self.assertIn("struct 'rect' says it is figure, but it has no function 'area'", str(cm.exception))
 
     def test_an_element_nobody_assigned(self):
         self.fails("  figure[2] :: all\n  println(all[1].area())", "used before it is assigned")
@@ -143,7 +143,7 @@ class InterfaceErrorTests(unittest.TestCase):
         with self.assertRaises(LangError) as cm:
             run("  println(1)", "interface shape\n  function area(self) -> real\nend interface\n")
         self.assertIn("built-in function", str(cm.exception))
-        run("  println(1)", DEFS + "\nrecord holder\n  figure :: f\nend record\n")     # a field may have an interface type
+        run("  println(1)", DEFS + "\nstruct holder\n  figure :: f\nend struct\n")     # a field may have an interface type
         self.fails("  figure? :: f", "cannot be optional")
 
     def test_an_interface_lists_only_signatures(self):
@@ -191,17 +191,17 @@ class InterfaceEdgeTests(unittest.TestCase):
         defs = DEFS + "\nsubroutine swap_in(inout figure :: g)\n  @g = rect()\nend subroutine\n"
         self.fails("  circle :: c\n  call swap_in(@c)", "put a rect in 'g'", defs)
         defs = DEFS + "\nsubroutine make(out figure :: g)\n  @g = rect()\nend subroutine\n"
-        self.fails("  circle :: c\n  call make(@c)", "can change the value, not what kind of record it is", defs)
+        self.fails("  circle :: c\n  call make(@c)", "can change the value, not what kind of struct it is", defs)
 
     def test_a_record_that_does_not_fit_is_still_refused(self):
-        defs = DEFS + "\nrecord blob\n  real :: x\nend record\nsubroutine f(inout figure :: g)\n  println(1)\nend subroutine\n"
+        defs = DEFS + "\nstruct blob\n  real :: x\nend struct\nsubroutine f(inout figure :: g)\n  println(1)\nend subroutine\n"
         self.fails("  blob :: b\n  call f(@b)", "'b' is a blob, which cannot be used as figure", defs)
 
     def test_the_fit_check_survives_freed_objects(self):
         import gc
-        bad = DEFS.replace("record rect\n", "record rect is figure\n", 1).replace(
+        bad = DEFS.replace("struct rect\n", "struct rect is figure\n", 1).replace(
             "  function area(self) -> real\n    return self.w * self.h\n  end function\n", "", 1)
-        good = DEFS.replace("record rect\n", "record rect is figure\n", 1)
+        good = DEFS.replace("struct rect\n", "struct rect is figure\n", 1)
         for _ in range(40):                     # a language server parses the same text again and again
             self.assertEqual(len(check_errors(program("  println(1)", bad))), 1)
             gc.collect()
@@ -214,17 +214,17 @@ class InterfaceCheckAndPrintTests(unittest.TestCase):
         self.assertEqual(check_errors(program("  figure[2] :: all\n  all[1] = circle()\n  println(all[1].area())")), [])
 
     def test_check_reports_a_record_that_says_it_is_but_is_not(self):
-        defs = DEFS.replace("record rect\n", "record rect is figure\n", 1).replace(
+        defs = DEFS.replace("struct rect\n", "struct rect is figure\n", 1).replace(
             "  function area(self) -> real\n    return self.w * self.h\n  end function\n", "", 1)
         errors = check_errors(program("  println(1)", defs))
         self.assertEqual(len(errors), 1)
-        self.assertIn("record 'rect' says it is figure", errors[0][2])
+        self.assertIn("struct 'rect' says it is figure", errors[0][2])
 
     def test_prints_back_the_same(self):
         src = program("  figure[2] :: all\n  all[1] = circle()\n  call describe(all[1])")
         text = to_source(parse(src), [])
         self.assertIn("interface figure", text)
-        self.assertIn("record circle is figure", text)
+        self.assertIn("struct circle is figure", text)
         self.assertIn("  function name(self) -> string", text)
         self.assertEqual(to_source(parse(text), []), text)
         self.assertEqual(run_bor(text), run_bor(src))

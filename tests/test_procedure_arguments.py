@@ -1,5 +1,5 @@
 """What a call hands over: an array of another kind of number, an optional value, or an array for a function that takes one value,
-to a procedure called by name, through a procedure parameter, or as a record's or an interface value's function. What each program
+to a procedure called by name, through a procedure parameter, or as a struct's or an interface value's function. What each program
 prints is compared with its saved answer."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -13,7 +13,7 @@ LIB = """interface figure
   subroutine grow(self, int8 :: by, inout int :: k)
   subroutine give(self, out int :: k)
 end interface
-record square is figure
+struct square is figure
   real :: w = 2.0
   string :: name = "a square with a name of its own that is long"
   function area(self) -> real
@@ -34,8 +34,8 @@ record square is figure
   subroutine give(self, out int :: k)
     println("no value")
   end subroutine
-end record
-record circle is figure
+end struct
+struct circle is figure
   real :: r = 1.0
   function area(self) -> real
     return self.r * 3.0
@@ -55,14 +55,14 @@ record circle is figure
   subroutine give(self, out int :: result)
     println("no value here")
   end subroutine
-end record
-record pt
+end struct
+struct pt
   int :: a = 1
   string :: s = "a text that is long enough to be stored elsewhere"
-end record
-record bare
+end struct
+struct bare
   int :: a
-end record
+end struct
 function half(real :: x) -> real
   return x / 2
 end function

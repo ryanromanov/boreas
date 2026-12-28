@@ -12,7 +12,7 @@ FUNCTION, VARIABLE, MODULE, KEYWORD, STRUCT, TYPE = 3, 6, 9, 14, 22, 25
 STRING_RE = re.compile(r'"[^"\n]*"?|\'[^\'\n]*\'?')
 PROCEDURE_RE = re.compile(r"(?:(?:public|private)\s+)?(function|subroutine)\s+([A-Za-z_]\w*)\s*(\(.*)?$", re.I)
 END_RE = re.compile(r"end\s+(function|subroutine|program)\b", re.I)
-BLOCK_RE = re.compile(r"(?:(?:public|private)\s+)?(record|module)\s+([A-Za-z_]\w*)\s*$", re.I)
+BLOCK_RE = re.compile(r"(?:(?:public|private)\s+)?(struct|module)\s+([A-Za-z_]\w*)\s*$", re.I)
 PROGRAM_RE = re.compile(r"program\b", re.I)
 DECL_RE = re.compile(r"(?:\b(?:in|out|inout)\s+)?([A-Za-z_]\w*\??(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?(?:\s*,\s*allocatable)?)\s*::\s*([A-Za-z_]\w*)", re.I)
 
@@ -68,17 +68,17 @@ def parameters(rest):
 
 def declarations(lines):
     """The names the lines declare, as [(name, kind, detail, scope, row)], and the fields of each
-    record, as {record name: [(field, type, row)]}. `scope` is the index of the line that starts the
+    struct, as {struct name: [(field, type, row)]}. `scope` is the index of the line that starts the
     enclosing procedure or program, or None for top-level names; `row` is the index of the line
     that declares the name."""
-    found, records, scope, record = [], {}, None, None
+    found, structs, scope, struct = [], {}, None, None
     for i, raw in enumerate(lines):
         line = code_part(raw).strip()
-        if record is not None:            # fields are reached through a record value
-            if re.match(r"end\s+record\b", line, re.I):
-                record = None
+        if struct is not None:            # fields are reached through a struct value
+            if re.match(r"end\s+struct\b", line, re.I):
+                struct = None
             else:
-                record.extend((name, t, i) for t, name in DECL_RE.findall(line))
+                struct.extend((name, t, i) for t, name in DECL_RE.findall(line))
             continue
         if END_RE.match(line):
             scope = None
@@ -93,29 +93,29 @@ def declarations(lines):
             scope = i
             continue
         if m := BLOCK_RE.match(line):
-            is_record = m.group(1).lower() == "record"
-            found.append((m.group(2), STRUCT if is_record else MODULE, m.group(1).lower(), None, i))
-            if is_record:
-                record = records.setdefault(m.group(2).lower(), [])
+            is_struct = m.group(1).lower() == "struct"
+            found.append((m.group(2), STRUCT if is_struct else MODULE, m.group(1).lower(), None, i))
+            if is_struct:
+                struct = structs.setdefault(m.group(2).lower(), [])
             continue
         for t, name in DECL_RE.findall(line):
             found.append((name, VARIABLE, t, scope, i))
-    return found, records
+    return found, structs
 
 
 def base_type(t):
-    """The record or type name of a declared type such as `point?` or `real, allocatable`."""
+    """The struct or type name of a declared type such as `point?` or `real, allocatable`."""
     return re.match(r"\w*", str(t)).group().lower()
 
 
-def fields(chain, variables, records):
-    """The fields of the record that a chain like `s.to` or `pts(i)` names, as [(field, type, row)],
+def fields(chain, variables, structs):
+    """The fields of the struct that a chain like `s.to` or `pts(i)` names, as [(field, type, row)],
     or None."""
     parts = [re.sub(r"[(\[].*", "", p).strip().lower() for p in chain.split(".")]
     t = variables.get(parts[0])
     for part in parts[1:]:
-        t = dict((f.lower(), ft) for f, ft, _ in records.get(base_type(t or ""), [])).get(part)
-    return records.get(base_type(t or ""))
+        t = dict((f.lower(), ft) for f, ft, _ in structs.get(base_type(t or ""), [])).get(part)
+    return structs.get(base_type(t or ""))
 
 
 def in_string(before):
@@ -148,7 +148,7 @@ def completions(src, line, character):
     prefix = re.search(r"[A-Za-z_]\w*$", before)
     prefix = prefix.group().lower() if prefix else ""
     scope = enclosing_scope(lines, line)
-    found, records = declarations(lines)
+    found, structs = declarations(lines)
     items, seen = [], set()
 
     def add(label, kind, detail=None):
@@ -162,10 +162,10 @@ def completions(src, line, character):
 
     visible = [d for d in found if d[3] is None or d[3] == scope]
 
-    # a record field after a dot
+    # a struct field after a dot
     if m := CHAIN_RE.search(before[:len(before) - len(prefix)]):
         variables = {name.lower(): detail for name, kind, detail, *_ in visible if kind == VARIABLE}
-        for name, t, _ in fields(m.group(1), variables, records) or []:
+        for name, t, _ in fields(m.group(1), variables, structs) or []:
             add(name, VARIABLE, t)
         return items
     if before[:len(before) - len(prefix)].endswith("."):     # after a number, say

@@ -7,12 +7,12 @@ from test_compile import same_as_saved
 
 ENDS = {"int8": ("127", "-128"), "int16": ("32767", "-32768"), "int32": ("2147483647", "-2147483648")}
 
-EVERYWHERE = """record box
+EVERYWHERE = """struct box
   K? :: v = -5
   K? :: w
   K[3] :: z = 4
   K :: lo = LOW
-end record
+end struct
 function twice(K[] :: q) -> K[]
   return q + q
 end function
@@ -104,9 +104,9 @@ STOPS = {
     "wider optional": "if present(k) then\n    o = k\n  end if", "conversion": "o = K(n)", "need": "println(need(o))",
     "in where": "where v > 0 then\n    v = v * K(TOP)\n  end where", "conversion in where": "where v > 0 then\n    v = K(big)\n  end where",
     "field": "p.z = TOP\n  p.z[1] = p.z[1] + b", "element": "v[7] = o ?? 1"}
-STOP_HEAD = """record box
+STOP_HEAD = """struct box
   K[2] :: z
-end record
+end struct
 program t
   K :: a = 1
   K :: b = 2
@@ -141,12 +141,12 @@ MORE = {
   ma["k"][a] = b
 end program
 ''',
-    'fields and arguments by address': '''record r
+    'fields and arguments by address': '''struct r
   K[3] :: z = [1, 2, 3]
   K :: s = 4
   real[3] :: x = [1.0, 2.0, 3.0]
   map[string, real[]] :: m
-end record
+end struct
 subroutine dbl(inout K :: p)
   @p = p * 2
 end subroutine

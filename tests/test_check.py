@@ -37,7 +37,7 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(p.stdout.startswith(f"{name}:2:20: unexpected character"), p.stdout)
 
     def test_link_time_error_is_reported(self):
-        p, name = check("record r\n  int :: a\n  int :: a\nend record\n" + GOOD)
+        p, name = check("struct r\n  int :: a\n  int :: a\nend struct\n" + GOOD)
         self.assertEqual(p.returncode, 1)
         self.assertIn("has two fields called 'a'", p.stdout)
 
@@ -77,7 +77,7 @@ def unused(body, before=""):
     return [m.split("'")[1] for _, _, m, _ in warnings]
 
 
-BOX = "record box\n  int :: n\n  int[3] :: v\nend record\n"
+BOX = "struct box\n  int :: n\n  int[3] :: v\nend struct\n"
 PAIR = "function pair() -> (int, int)\n  return 1, 2\nend function\n"
 SET = "subroutine set(out int :: n)\n  @n = 1\nend subroutine\n"
 
@@ -135,7 +135,7 @@ class UnusedVariableTests(unittest.TestCase):
 
     def test_each_procedure_is_looked_at_by_itself(self):
         lib = ("module m\n  public subroutine s()\n    int :: a\n  end subroutine\nend module\n"
-               "record r\n  int :: n\n  function g(self) -> int\n    int :: b\n    return self.n\n  end function\nend record\n"
+               "struct r\n  int :: n\n  function g(self) -> int\n    int :: b\n    return self.n\n  end function\nend struct\n"
                "subroutine top()\n  int :: c\nend subroutine\n")
         self.assertEqual(unused("int :: a = 1\nint :: b = 1\nint :: c = 1\nprintln(a, b, c)", lib), ["a", "b", "c"])
 

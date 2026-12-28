@@ -7,8 +7,8 @@ from boreas.lexer import LangError
 from boreas.parser import parse
 from boreas.printer import to_source
 
-RECORDS = ("record address\n  string :: city\nend record\n"
-           "record person\n  string :: name\n  address? :: home\nend record\n")
+RECORDS = ("struct address\n  string :: city\nend struct\n"
+           "struct person\n  string :: name\n  address? :: home\nend struct\n")
 
 
 def program(body, extra=""):
@@ -152,10 +152,10 @@ class OptionalRecordTests(unittest.TestCase):
 
     def test_a_record_cannot_hold_itself_even_optionally(self):
         with self.assertRaises(LangError):
-            run_bor("record node\n  int :: v\n  node? :: next\nend record\nprogram t\nend program\n")
+            run_bor("struct node\n  int :: v\n  node? :: next\nend struct\nprogram t\nend program\n")
 
     def test_optional_field_with_a_null_default(self):
-        self.assertEqual(out("  box :: b\n  println(present(b.n))", "record box\n  int? :: n = null\nend record\n"),
+        self.assertEqual(out("  box :: b\n  println(present(b.n))", "struct box\n  int? :: n = null\nend struct\n"),
                          ["false"])
 
     def test_out_record_must_assign_optional_fields(self):

@@ -26,7 +26,7 @@ class UnpackTests(unittest.TestCase):
         self.assertEqual(run("int :: r\n(_, r) = divmod(100, 7)\nprintln(r)"), ["2"])
 
     def test_targets_can_be_elements_and_fields(self):
-        defs = DIVMOD + "record pair\n  int :: a\n  int :: b\nend record\n"
+        defs = DIVMOD + "struct pair\n  int :: a\n  int :: b\nend struct\n"
         body = "int[2] :: v\npair :: p\n(v[2], p.b) = divmod(9, 4)\nprintln(v, p)"
         self.assertEqual(run(body, defs), ["[0, 2] pair(a=0, b=1)"])
 
@@ -117,7 +117,7 @@ class SameRulesAsAssignmentTests(unittest.TestCase):
             run("int[3] :: v\nint :: r\n(v[5], r) = divmod(1, 1)")
 
     def test_two_results_that_are_the_same_record_are_separate_copies(self):
-        defs = "record pt\n  real :: x\nend record\nfunction f() -> (pt :: a, pt :: b)\n  pt :: p = pt(0.0)\n" \
+        defs = "struct pt\n  real :: x\nend struct\nfunction f() -> (pt :: a, pt :: b)\n  pt :: p = pt(0.0)\n" \
                "  return p, p\nend function\n"
         self.assertEqual(run("pt :: a\npt :: b\n(a, b) = f()\na.x = 5.0\nprintln(a.x, b.x)", defs), ["5.0 0.0"])
 
@@ -219,7 +219,7 @@ end function
         self.assertEqual(run(body, defs), ["3 true", "null false"])
 
     def test_record_and_string_results(self):
-        defs = "record pt\n  real :: x\n  real :: y\nend record\n" \
+        defs = "struct pt\n  real :: x\n  real :: y\nend struct\n" \
                "function f() -> (pt :: p, string :: s)\n  return pt(1.0, 2.0), \"hi\"\nend function\n"
         self.assertEqual(run("pt :: p\nstring :: s\n(p, s) = f()\nprintln(p.y, s)", defs), ["2.0 hi"])
 
@@ -229,13 +229,13 @@ class MethodsAndInterfacesTests(unittest.TestCase):
   function bounds(self) -> (real :: lo, real :: hi)
 end interface
 
-record span is sized
+struct span is sized
   real :: a = 1.0
   real :: b = 4.0
   function bounds(self) -> (real :: lo, real :: hi)
     return self.a, self.b
   end function
-end record
+end struct
 """
 
     def test_a_record_function_gives_several_results(self):

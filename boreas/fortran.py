@@ -29,7 +29,7 @@ RESERVED = {"left", "right", "fixed", "scientific", "general", "tf", "text", "sp
             "real", "logical", "program", "function", "subroutine", "end", "if", "then",
             "else", "do", "while", "print", "println", "write", "writeln", "read", "stop", "call", "return", "exit", "cycle",
             "select", "case", "default", "fallthrough", "break",
-            "allocatable", "allocate", "deallocate", "record"}
+            "allocatable", "allocate", "deallocate", "struct"}
 
 FORMAT_STATEMENT = re.compile(r"(\d+)\s+format\s*\((.*)\)\s*$", re.I | re.S)
 TYPE_WORDS = {"integer", "real", "logical", "character", "double", "complex", "type", "class"}
@@ -424,8 +424,8 @@ class FParser:
         self.construct = None       # the name in front of the statement being read: `outer: do`
         self.iface_name = {}        # derived type -> the Boreas interface that stands for class(type), see oo_prepare
         self.raw_names = {}         # a type renamed because it is called like a built-in: new name -> the Fortran name
-        self.method_functions = []  # the functions copied into records, see attach_bindings
-        self.method_home = {}       # id(such a function) -> the Boreas Module its record is in (None: top level)
+        self.method_functions = []  # the functions copied into structs, see attach_bindings
+        self.method_home = {}       # id(such a function) -> the Boreas Module its struct is in (None: top level)
         self.method_origin = {}     # id(such a function) -> (type it was defined for, procedure it is a copy of)
         self.eff = {}               # derived type -> {binding name: (Binding, the type it was defined in)}
         self.poly_spec = None       # set by type_spec for class(T) (or a wrapper of one): the T
@@ -692,13 +692,13 @@ class FParser:
             return e
         raise Unsupported(f"unexpected {t.text!r} in expression")
 
-    def record_type_of(self, e):
+    def struct_type_of(self, e):
         """The derived type of a variable, array element or component, or None."""
         if isinstance(e, (Var, Apply)):
             info = self.lookup_decl(e.name)
             return info.type if info is not None and info.type in self.types else None
         if isinstance(e, FieldAccess):
-            base = self.types.get(self.record_type_of(e.base))
+            base = self.types.get(self.struct_type_of(e.base))
             for d in base.fields if base is not None else []:
                 if d.name == e.field:
                     return d.type if d.type in self.types else None
@@ -706,7 +706,7 @@ class FParser:
 
     def is_binding(self, base, name):
         """Is `name` a type-bound procedure of the derived type of `base` (or of a type it extends)?"""
-        t = self.types.get(self.record_type_of(base))
+        t = self.types.get(self.struct_type_of(base))
         while t is not None:
             if name in t.bindings:
                 return True
@@ -719,7 +719,7 @@ class FParser:
             info = self.lookup_decl(e.name)
             return info.wrapped if info is not None else None
         if isinstance(e, FieldAccess):
-            owner = self.types.get(self.record_type_of(e.base))
+            owner = self.types.get(self.struct_type_of(e.base))
             return owner.poly_fields.get(e.field, (None, None))[1] if owner is not None else None
         return None
 
@@ -729,7 +729,7 @@ class FParser:
             info = self.lookup_decl(e.name)
             return info is not None and info.poly
         if isinstance(e, FieldAccess):
-            owner = self.types.get(self.record_type_of(e.base))
+            owner = self.types.get(self.struct_type_of(e.base))
             return owner is not None and e.field in owner.poly_fields
         return False
 
@@ -1830,7 +1830,7 @@ class FParser:
     def allocatable_dims(self, name, specs, init, scope):
         """The dims of an allocatable local: one `:` per dimension, which is its rank."""
         if scope.kind == "type":
-            raise Unsupported(f"allocatable component '{name}': Boreas record fields cannot be allocatable")
+            raise Unsupported(f"allocatable component '{name}': Boreas struct fields cannot be allocatable")
         if name in scope.dummies:
             scope.bad_dummies.add(name)
             scope.skipped.add(name)
@@ -2337,7 +2337,7 @@ class FParser:
     def read_target_type(self, scope, target):
         """The Boreas type of a scalar read target, or raise Unsupported for the ones the converter does not map."""
         if isinstance(target, FieldAccess):
-            raise Unsupported("read into a record field")
+            raise Unsupported("read into a struct field")
         info = scope.decls.get(target.name)
         if info is None:
             raise Unsupported(f"read into '{target.name}', whose type is not declared")
@@ -2724,7 +2724,7 @@ class FParser:
         return False
 
     def method_call(self, it):
-        """`call x%f(args)`: the type-bound procedure `f` of the record `x`."""
+        """`call x%f(args)`: the type-bound procedure `f` of the struct `x`."""
         e = self.primary()
         if not (isinstance(e, FieldAccess) and e.args is not None):
             raise Unsupported("call of a component that is not a procedure")
@@ -2845,7 +2845,7 @@ class FParser:
 
     def polymorphic_allocate(self, it):
         """`allocate(all(1)%s, source=circle(...))` becomes `all[1] = circle(...)`, and `allocate(circle :: s)`
-        becomes `s = circle()` (a record built from its defaults)."""
+        becomes `s = circle()` (a struct built from its defaults)."""
         self.expect_op("(")
         type_spec = None
         if self.peek() is not None and self.peek(1) is not None and self.peek(1).text == "::":
@@ -2868,7 +2868,7 @@ class FParser:
                 raise Unsupported("'allocate' of a class(T) value needs source= or a type")
             tinfo = self.types.get(type_spec)
             if tinfo is None or not tinfo.ok or tinfo.abstract:
-                raise Unsupported(f"'allocate({type_spec} :: ...)': not a record this conversion knows")
+                raise Unsupported(f"'allocate({type_spec} :: ...)': not a struct this conversion knows")
             value = Apply(type_spec, [], it.line)
         return [Assign(target, value, it.line)]
 
@@ -2902,7 +2902,7 @@ class FParser:
 
     def select_type(self, scope):
         """`select type (p => x)` ... `type is (T)` ... `class default` ... `end select`. The associate name is a
-        copy of the value as that record in Boreas, so a case that changes it writes it back."""
+        copy of the value as that struct in Boreas, so a case that changes it writes it back."""
         import copy
         self.k += 1                                           # `type`
         self.expect_op("(")
@@ -2944,7 +2944,7 @@ class FParser:
                 self.expect_op(")")
                 info = self.types.get(name)
                 if info is None or not info.ok or info.abstract or info.wrapper is not None:
-                    raise Unsupported(f"'type is ({name})': not a record this conversion knows")
+                    raise Unsupported(f"'type is ({name})': not a struct this conversion knows")
             elif word == "class" and self.at_name("is"):
                 self.k += 1
                 self.expect_op("(")
@@ -2954,7 +2954,7 @@ class FParser:
                 self.expect_op(")")
                 info = self.types.get(top)
                 if info is None or not info.ok or info.wrapper is not None:
-                    raise Unsupported(f"'class is ({top})': not a record this conversion knows")
+                    raise Unsupported(f"'class is ({top})': not a struct this conversion knows")
                 name = ("class", top, False)                  # settled by guard_cases once every type is known
             else:
                 raise Unsupported("this guard of 'select type' is not supported")
@@ -3459,7 +3459,7 @@ class FParser:
 
     def type_name(self, name):
         """A derived type's name in Boreas: renamed like any other name, and also when it is the name of a
-        built-in function (a type called `shape`), since a record or interface cannot share that name."""
+        built-in function (a type called `shape`), since a struct or interface cannot share that name."""
         name = self.rename(name)
         if name in BUILTINS or name in ELEMENTAL:
             new = name + "_"
@@ -3477,7 +3477,7 @@ class FParser:
         return new if new is not None and new in self.types else self.rename(raw)
 
     def type_definition(self, it, scope):
-        """`type [, attrs] [::] name` through `end type`: a Boreas record (an interface too when it is abstract
+        """`type [, attrs] [::] name` through `end type`: a Boreas struct (an interface too when it is abstract
         or used polymorphically; see oo_prepare), or a TODO for the whole type when any part of it cannot be
         translated (variables of it are then skipped)."""
         bad, access = None, None
@@ -3488,7 +3488,7 @@ class FParser:
                 access = word
             elif word == "bind":
                 self.skip_parens()
-                self.note(it.line, "bind(c) ignored: Boreas records have no C layout")
+                self.note(it.line, "bind(c) ignored: Boreas structs have no C layout")
             elif word == "abstract":
                 abstract = True
             elif word == "extends":
@@ -3512,7 +3512,7 @@ class FParser:
             elif not pinfo.ok:
                 bad = bad or f"its parent type '{parent}' was not translated"
         if not abstract and (raw_name in BUILTINS or raw_name in ELEMENTAL):
-            bad = bad or "a record named like a built-in function cannot be told from a call of it"
+            bad = bad or "a struct named like a built-in function cannot be told from a call of it"
         own, holder = [], Scope("type", name)
         holder.host = scope
         bindings, poly_comps, in_bindings = {}, [], False
@@ -3539,7 +3539,7 @@ class FParser:
                 continue
             word = toks[0].text if toks and toks[0].kind == "name" else ""
             if word in ("private", "public") and len(toks) == 1:
-                self.note(cur.line, f"'{word}' in a type: Boreas record fields are always accessible")
+                self.note(cur.line, f"'{word}' in a type: Boreas struct fields are always accessible")
                 continue
             if word == "sequence" and len(toks) == 1:
                 continue
@@ -3657,7 +3657,7 @@ class FParser:
             elif self.at_op("("):
                 self.skip_parens()
         if "nopass" in attrs:
-            return "a 'nopass' binding is not supported (it gets no object, and Boreas functions in a record always do)"
+            return "a 'nopass' binding is not supported (it gets no object, and Boreas functions in a struct always do)"
         deferred = "deferred" in attrs
         if deferred and pass_arg is not None:
             return "a deferred binding with pass(arg) is not supported"
@@ -3722,7 +3722,7 @@ class FParser:
 
     def constant_expr(self, e, scope, holder, depth):
         """Rewrite a Fortran default so Boreas accepts it: parameters are inlined unless they are
-        module constants; only records, built-in functions and literals may remain."""
+        module constants; only structs, built-in functions and literals may remain."""
         if depth > 20:
             raise Unsupported("it refers to itself")
         if isinstance(e, Var):
@@ -3747,7 +3747,7 @@ class FParser:
             e.items = [self.constant_expr(x, scope, holder, depth) for x in e.items]
         elif isinstance(e, Apply):
             if e.name not in self.types and e.name not in PURE_BUILTINS:
-                raise Unsupported(f"'{e.name}' is not a record or a built-in function Boreas has")
+                raise Unsupported(f"'{e.name}' is not a struct or a built-in function Boreas has")
             e.args = [NamedArg(a.name, self.constant_expr(a.value, scope, holder, depth)) if isinstance(a, NamedArg)
                       else self.constant_expr(a, scope, holder, depth) for a in e.args]
         elif not isinstance(e, (Num, Str, Bool)):
@@ -4283,21 +4283,21 @@ class FParser:
             self.fn_lines[id(fn)] = r.line
             target[fn.name] = fn
             built.append((fn, r.scope))
-        records, interfaces = {}, {}
+        structs, interfaces = {}, {}
         for t in self.types.values():
             if not t.ok or t.wrapper is not None:
                 continue
             if not t.abstract:
                 fields = [replace(d, type=self.iface_name.get(d.type, d.type)) if d.name in t.poly_fields else d
                           for d in t.fields]
-                rd = RecordDef(t.name, fields, t.module is not None and self.is_public(t.module, t.name), t.line,
+                rd = StructDef(t.name, fields, t.module is not None and self.is_public(t.module, t.name), t.line,
                                implements=self.implemented_interfaces(t))
-                (modules[t.module.name].records if t.module is not None else records)[t.name] = rd
+                (modules[t.module.name].structs if t.module is not None else structs)[t.name] = rd
             if t.name in self.iface_name:
                 name = self.iface_name[t.name]
                 idef = InterfaceDef(name, {}, t.module is not None and self.is_public(t.module, name), t.line)
                 (modules[t.module.name].interfaces if t.module is not None else interfaces)[name] = idef
-        unit = Unit(functions, program, modules, records, ieee=True, interfaces=interfaces)  # Fortran arithmetic is IEEE
+        unit = Unit(functions, program, modules, structs, ieee=True, interfaces=interfaces)  # Fortran arithmetic is IEEE
         self.scope_of_procedure = {r.scope.name: r.scope for r in self.raw if r.kind != "program"}
         self.resolve_generics(unit)
         self.add_intrinsic_wrappers(unit)
@@ -4360,16 +4360,16 @@ class FParser:
                     n.bracket = True
                 elif isinstance(n, FieldAccess) and n.args is not None and not n.call:
                     n.bracket = True
-        for rd in list(unit.records.values()) + [r for m in unit.modules.values() for r in m.records.values()]:
+        for rd in list(unit.structs.values()) + [r for m in unit.modules.values() for r in m.structs.values()]:
             for n in iter_nodes([f.init for f in rd.fields]):
                 if isinstance(n, FieldAccess) and n.args is not None and not n.call:
                     n.bracket = True
 
-    # -- type-bound procedures: records, interfaces and copies of the procedures
+    # -- type-bound procedures: structs, interfaces and copies of the procedures
     def oo_prepare(self):
         """Once every type is known: each type's procedures (its own and its parent's), and which types need a
         Boreas interface. An abstract type is one; a normal type that others extend and that is used as
-        class(T) is one too, under the name T_any (the record keeps the name T)."""
+        class(T) is one too, under the name T_any (the struct keeps the name T)."""
         types = {n: t for n, t in self.types.items() if t.ok and t.wrapper is None}
         for t in types.values():                       # a parent is always defined before its extensions
             eff = dict(self.eff.get(t.parent, {}))
@@ -4379,7 +4379,7 @@ class FParser:
         has_children = {t.parent for t in types.values() if t.parent is not None}
         impls = {(r.scope.module.name if r.scope.module is not None else None, r.scope.name): r
                  for r in self.raw if r.kind != "program"}
-        passed = set()                                 # the `self` of a procedure that implements a binding: it just means "this record"
+        passed = set()                                 # the `self` of a procedure that implements a binding: it just means "this struct"
         for t in types.values():
             for b in t.bindings.values():
                 r = impls.get((t.module.name if t.module is not None else None, b.impl))
@@ -4404,14 +4404,14 @@ class FParser:
                 self.iface_name[t.name] = name
                 if t.scope.kind == "module":
                     t.scope.access[name] = t.scope.access.get(t.name, "public" if t.scope.default_public else "private")
-                self.note(t.line, f"'{t.name}' is also used as class({t.name}): the record keeps the name and the "
+                self.note(t.line, f"'{t.name}' is also used as class({t.name}): the struct keeps the name and the "
                                   f"interface for class({t.name}) is '{name}'")
         self.guard_cases()
 
     def guard_cases(self):
-        """`class is (T)` matches T and everything that extends it. Boreas matches a `case` on one record or on
-        an interface (any record that fits it), so a guard becomes `case T_any` when its body only calls T's
-        functions and no unrelated record could fit that interface; otherwise it becomes one case per concrete
+        """`class is (T)` matches T and everything that extends it. Boreas matches a `case` on one struct or on
+        an interface (any struct that fits it), so a guard becomes `case T_any` when its body only calls T's
+        functions and no unrelated struct could fit that interface; otherwise it becomes one case per concrete
         type that extends T (a converted program is closed, so they are all known)."""
         import copy
         concrete = [t for t in self.types.values() if t.ok and t.wrapper is None and not t.abstract]
@@ -4453,7 +4453,7 @@ class FParser:
 
     def interface_fits(self, t, concrete):
         """May a guard `class is (t)` be a case on t's interface? It needs one, with functions to tell the types
-        apart, and no record outside t's family may have all of them."""
+        apart, and no struct outside t's family may have all of them."""
         if t.name not in self.iface_name or not self.eff.get(t.name):
             return False
         wanted = set(self.eff[t.name])
@@ -4497,8 +4497,8 @@ class FParser:
         return Function(b.name, params, pt.ret, [], pt.is_sub)
 
     def attach_bindings(self, unit):
-        """Give each record the functions its type-bound procedures run (copies of the procedures that implement
-        them, so `self` is the record itself and dynamic dispatch picks the right one), and give each interface
+        """Give each struct the functions its type-bound procedures run (copies of the procedures that implement
+        them, so `self` is the struct itself and dynamic dispatch picks the right one), and give each interface
         the signatures of its type's procedures. Runs after the other passes so the copies carry their results."""
         import copy
 
@@ -4509,7 +4509,7 @@ class FParser:
         for t in self.types.values():
             if not t.ok or t.wrapper is not None:
                 continue
-            rec = place(t, "records").get(t.name)
+            rec = place(t, "structs").get(t.name)
             idef = place(t, "interfaces").get(self.iface_name[t.name]) if t.name in self.iface_name else None
             problems = []
             for bname, (b, origin) in self.eff.get(t.name, {}).items():
@@ -4533,7 +4533,7 @@ class FParser:
                     continue
                 if fn is not None and self.converted.get(fn.name, (None,))[0] is fn:
                     problems.append(f"'{bname}' is a function that changes its arguments or module variables, so it became "
-                                    f"a subroutine; calls through a record are not rewritten")
+                                    f"a subroutine; calls through a struct are not rewritten")
                     continue
                 if idef is not None:
                     sig = self.binding_signature(t, b, origin, fn, idef.name)
@@ -4595,7 +4595,7 @@ class FParser:
                 del pool[impl]
                 continue
             msg = (f"'{impl}' implements the type-bound procedure '{bname}' of '{tname}' and is also used by name; "
-                   f"Boreas has it as a function of the record, so call it as x.{bname}(...)")
+                   f"Boreas has it as a function of the struct, so call it as x.{bname}(...)")
             fn.comments.append("TODO(convert): " + msg)
             self.todo(self.fn_lines.get(id(fn), 0), msg)
             for owner, line in hits:
@@ -4606,7 +4606,7 @@ class FParser:
                     self.todo(line, msg)
 
     def foreign_names(self, unit, fn, b, otype, t):
-        """An inherited procedure is copied into a record of another module, so its body runs where the parent's
+        """An inherited procedure is copied into a struct of another module, so its body runs where the parent's
         module is not in scope. Every name it uses must still be reachable there: returns (why not, or None;
         the imports the copy needs as (module, name))."""
         home = unit.modules[otype.module.name]
@@ -4622,7 +4622,7 @@ class FParser:
         refs |= {base_type(fn.ret)} if fn.ret else set()
         imported = {n: u.module for u in fn.uses + home.uses for n in u.names}
         own = {x.name for x in (mine.decls if mine is not None else [])} | set(mine.functions if mine else {}) \
-            | set(mine.records if mine else {}) | set(mine.interfaces if mine else {})
+            | set(mine.structs if mine else {}) | set(mine.interfaces if mine else {})
         here = {n: u.module for u in (mine.uses if mine is not None else unit.program.uses if unit.program else [])
                 for n in u.names}
         private, clash, needs = [], [], []
@@ -4631,8 +4631,8 @@ class FParser:
                 source, public = imported[n], True
             elif n in home.functions:
                 source, public = home.name, home.functions[n].public
-            elif n in home.records:
-                source, public = home.name, home.records[n].public
+            elif n in home.structs:
+                source, public = home.name, home.structs[n].public
             elif n in home.interfaces:
                 source, public = home.name, home.interfaces[n].public
             elif any(d.name == n for d in home.decls):
@@ -4688,7 +4688,7 @@ class FParser:
             if isinstance(n, IsType):
                 out.add(n.type)                              # `x is circle as c`
             if isinstance(n, Call) and n.receiver is not None:
-                continue                                     # call x.grow(2.0): `grow` belongs to the record
+                continue                                     # call x.grow(2.0): `grow` belongs to the struct
             if isinstance(n, (Var, Apply, Call, Allocate, Deallocate)):
                 out.add(n.name)
             elif isinstance(n, Decl):
@@ -4743,9 +4743,9 @@ class FParser:
         for name, ms in self.modules.items():
             mod = unit.modules[name]
             refs = self.references([d.init for d in mod.decls]) | {d.type for d in mod.decls}
-            for r in mod.records.values():
+            for r in mod.structs.values():
                 refs |= self.references([fl.init for fl in r.fields]) | {fl.type for fl in r.fields}
-                refs |= {name for name, _ in r.implements}           # `record bird is animal_any` needs animal_any in scope
+                refs |= {name for name, _ in r.implements}           # `struct bird is animal_any` needs animal_any in scope
             for f in by_module.get(name, []):
                 refs |= self.references(f.body) | {n for p in f.params for n in type_names(p[0])} | ({base_type(f.ret)} if f.ret else set())
             mod.uses = self.make_uses(ms.uses, refs)
@@ -4988,7 +4988,7 @@ class FParser:
                            f"read-only, so it became a required '{p[2]}' argument")
                     f.comments.append("TODO(convert): " + msg)
                     self.todo(self.fn_lines.get(id(f), 0), msg)
-        for f in funcs:                            # an out record must be completely assigned in Boreas
+        for f in funcs:                            # an out struct must be completely assigned in Boreas
             for p in f.params:
                 t = self.types.get(p[0])
                 if p[2] == "out" and t is not None and t.ok:
@@ -4998,7 +4998,7 @@ class FParser:
                         p[2] = "inout"
                         f.comments.append(f"note: argument '{p[1]}' is intent(out) but the body does not assign "
                                           f"every field; it is 'inout' in Boreas")
-                        self.note(self.fn_lines.get(id(f), 0), f"{f.name}: intent(out) record '{p[1]}' "
+                        self.note(self.fn_lines.get(id(f), 0), f"{f.name}: intent(out) struct '{p[1]}' "
                                   f"is not fully assigned; made inout")
         self.reconcile_callbacks(unit, funcs)
         for f in funcs:                            # writes that reach the caller are marked `@`
@@ -5561,8 +5561,8 @@ class FParser:
         return False
 
     def fields_written(self, body, name):
-        """The fields of record `name` assigned whole (`name%f = ...`), or True if the whole
-        record is assigned or handed to a procedure (then we cannot tell)."""
+        """The fields of struct `name` assigned whole (`name%f = ...`), or True if the whole
+        struct is assigned or handed to a procedure (then we cannot tell)."""
         written = set()
         for n in iter_nodes(body):
             if isinstance(n, Assign):
@@ -5667,7 +5667,7 @@ class FParser:
                 procs.update({n: src[n] for n in use.names if n in src})
             scopes.append((p, procs, p.uses))
         for node, procs, uses in scopes:
-            if id(node) in self.method_home:                    # a function inside a record: its record's module
+            if id(node) in self.method_home:                    # a function inside a struct: its struct's module
                 mod = self.method_home[id(node)]
             else:
                 mod = next((m for m in unit.modules.values() if m.functions.get(node.name) is node), None)

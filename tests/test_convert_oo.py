@@ -161,9 +161,9 @@ contains
     print '(a, f8.3)', "area:", s%area()
   end subroutine
 end program
-""", ["interface shape_", "record circle is shape_", "subroutine show(shape_ :: s)", "call c.describe()"])
-        self.assertEqual(text.count("subroutine describe(self)"), 3)         # the interface lists it; each record has a copy
-        self.assertNotIn("circle_area", text)                                 # the implementations moved into the records
+""", ["interface shape_", "struct circle is shape_", "subroutine show(shape_ :: s)", "call c.describe()"])
+        self.assertEqual(text.count("subroutine describe(self)"), 3)         # the interface lists it; each struct has a copy
+        self.assertNotIn("circle_area", text)                                 # the implementations moved into the structs
 
     def test_a_normal_type_that_is_extended_and_used_polymorphically(self):
         text = self.check(ANIMALS + """program demo
@@ -183,8 +183,8 @@ contains
     call x%intro()
   end subroutine
 end program
-""", ["interface animal_any", "record dog is animal_any", "record puppy is animal_any", "subroutine meet(animal_any :: x)"])
-        self.assertIn("record animal is animal_any", text)                    # the record keeps the plain name
+""", ["interface animal_any", "struct dog is animal_any", "struct puppy is animal_any", "subroutine meet(animal_any :: x)"])
+        self.assertIn("struct animal is animal_any", text)                    # the struct keeps the plain name
 
     def test_an_inherited_procedure_uses_the_childs_override(self):
         # intro is written once for animal; the copy in puppy calls puppy's speak
@@ -537,7 +537,7 @@ class OOLimitTests(unittest.TestCase):
 
     def test_an_inherited_procedure_from_another_module_is_copied(self):
         text = OOConversionTests.check(self, self.parts())
-        self.assertIn("record child", text)
+        self.assertIn("struct child", text)
 
     def test_an_inherited_procedure_may_use_the_parents_public_names(self):
         src = self.parts("  integer, parameter, public :: scale = 10\n", "    print *, scale * self%v\n")
@@ -942,9 +942,9 @@ end program
   print *, o%age, o%name
 end program
 """, ["shape_ :: favourite", "int32 :: age = 30"])
-        record = text[text.index("record pet_owner"):]
-        self.assertLess(record.index("int32 :: age"), record.index("shape_ :: favourite"))   # declaration order kept
-        self.assertLess(record.index("shape_ :: favourite"), record.index("string :: name"))
+        struct = text[text.index("struct pet_owner"):]
+        self.assertLess(struct.index("int32 :: age"), struct.index("shape_ :: favourite"))   # declaration order kept
+        self.assertLess(struct.index("shape_ :: favourite"), struct.index("string :: name"))
 
     def test_select_type_on_a_component(self):
         self.check(self.module() + """program demo

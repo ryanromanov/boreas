@@ -1,5 +1,5 @@
 """A value given to a narrower parameter is converted by name (`int8(n)`) however the procedure is called: by its name, as a
-record's or an interface's function, or through a procedure parameter."""
+struct's or an interface's function, or through a procedure parameter."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
@@ -12,7 +12,7 @@ SOURCE = """interface tk
   function r(self, real32 :: x) -> real32
   subroutine p(self, int8 :: k)
 end interface
-record rec
+struct rec
   int :: z = 0
   function f(self, int8 :: k) -> int
     return k
@@ -32,10 +32,10 @@ record rec
   function two(self, int8 :: k) -> (int, int)
     return k, 1
   end function
-end record
-record outer
+end struct
+struct outer
   rec :: inner
-end record
+end struct
 function g(int8 :: k) -> int
   return k
 end function

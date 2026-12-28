@@ -13,11 +13,11 @@ DEFS = """module store
   public const map[string, T[]] :: fixed = {"a": [L1, L2], "b": [L3]}
   public map[string, T[]] :: live
 end module
-record box
+struct box
   map[string, T[]] :: m
   map[string, T[,]] :: q
   int :: n = 1
-end record
+end struct
 function idx(int :: n) -> int
   print("i", n, "")
   return n
@@ -211,14 +211,14 @@ MORE_DEFS = """module store
   public map[string, T[]] :: live
   public const map[string, set[string]] :: cs = {"a": {"p", "q"}, "b": {"r"}}
 end module
-record box
+struct box
   map[string, T[]] :: m
   map[string, T[,]] :: q
   int :: n = 1
-end record
-record outer
+end struct
+struct outer
   box :: b
-end record
+end struct
 function pick(map[string, T[]] :: m) -> T[]
   return m["a"][1:2]
 end function
@@ -478,9 +478,9 @@ end program
 """)
 
     def test_subscripts_of_an_entry_are_worked_out_once(self):
-        out = same_as_saved(self, """record box
+        out = same_as_saved(self, """struct box
   map[string, int[]] :: m
-end record
+end struct
 function idx(int :: n) -> int
   println("i", n)
   return n
@@ -507,9 +507,9 @@ end program
                 self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_two_entries_of_a_map_field_in_one_call(self):
-        out = same_as_saved(self, """record box
+        out = same_as_saved(self, """struct box
   map[string, int[]] :: m
-end record
+end struct
 subroutine one(inout int[] :: x, inout int :: y)
   @y = 8
 end subroutine

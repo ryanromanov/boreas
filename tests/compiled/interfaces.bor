@@ -1,11 +1,11 @@
-! interfaces: values that hold one of several records, calls that run the held record's function, arrays and results of them
+! interfaces: values that hold one of several structs, calls that run the held struct's function, arrays and results of them
 interface figure
   function name(self) -> string
   function area(self) -> real
   subroutine grow(inout self, real :: k)
 end interface
 
-record circle is figure
+struct circle is figure
   string :: label = "circle"
   real :: r = 1.0
   function name(self) -> string
@@ -17,9 +17,9 @@ record circle is figure
   subroutine grow(inout self, real :: k)
     @self.r = self.r * k
   end subroutine
-end record
+end struct
 
-record rect
+struct rect
   real :: w = 2.0
   real :: h = 1.0
   function name(self) -> string
@@ -31,7 +31,7 @@ record rect
   subroutine grow(inout self, real :: k)
     @self.w = self.w * k
   end subroutine
-end record
+end struct
 
 function make(int :: n) -> figure
   if n > 0 then

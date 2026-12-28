@@ -1,6 +1,6 @@
-record vec
+struct vec
   real[3] :: v
-end record
+end struct
 program p
   vec :: x
   x.v = [1.0, 2.0, 3.0]

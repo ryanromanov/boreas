@@ -35,7 +35,7 @@ class FixtureTests(unittest.TestCase):
 
     def test_types_in_a_module_used_from_a_program(self):
         text = self.check("records.f90")
-        self.assertIn("public record point", text)
+        self.assertIn("public struct point", text)
         self.assertIn("use shapes: point, segment, length, shift, make", text)
         self.assertIn("@p.x = p.x + dx", text)
 
@@ -46,7 +46,7 @@ class FixtureTests(unittest.TestCase):
 
     def test_types_in_a_program_are_hoisted_and_keep_their_defaults(self):
         text = self.check("records2.f90")
-        self.assertTrue(text.index("record item") < text.index("program inventory"))
+        self.assertTrue(text.index("struct item") < text.index("program inventory"))
         self.assertIn("int32[3] :: counts = 0", text)          # the parameter n was folded into the size
         self.assertIn("one = item(7)", text)
         self.assertIn("subroutine fill(out item :: it)", text)    # every field has a default: still out
@@ -234,9 +234,9 @@ class ImportTests(unittest.TestCase):
         text, findings = conv(self.MOD + "program p\n  use geo, only: point, origin\n  implicit none\n  type(point) :: a\n"
                               "  a = origin\n  print *, a%x\nend program\n")
         self.assertIn("use geo: point, origin", text)
-        self.assertIn("record hidden", text)
-        self.assertNotIn("public record hidden", text)
-        self.assertIn("public record point", text)
+        self.assertIn("struct hidden", text)
+        self.assertNotIn("public struct hidden", text)
+        self.assertIn("public struct point", text)
         self.assertEqual(run_bor(text), ["0.0"])
 
     def test_a_private_type_cannot_be_imported(self):

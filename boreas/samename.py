@@ -1,4 +1,4 @@
-"""Two modules may each have a record (or interface) of one name, or one a record and the other a function. Before a program is
+"""Two modules may each have a struct (or interface) of one name, or one a struct and the other a function. Before a program is
 compiled, such a type is given a name of its own (`point_2x`); `shown` puts the written name back in what the user sees."""
 import re
 from dataclasses import fields, replace
@@ -10,11 +10,11 @@ class Apart:
     def __init__(self, unit):
         self.unit = unit
         self.written = {}                    # new name -> the name in the source
-        self.names = {}                      # id(RecordDef or InterfaceDef) -> its new name
+        self.names = {}                      # id(StructDef or InterfaceDef) -> its new name
         holders = [unit, *unit.modules.values()]
         kept, others = {name for h in holders for name in h.functions}, []
         for h in holders:
-            for d in [*h.records.values(), *h.interfaces.values()]:
+            for d in [*h.structs.values(), *h.interfaces.values()]:
                 (others.append(d) if d.name in kept else kept.add(d.name))
         if not others:
             return
@@ -26,7 +26,7 @@ class Apart:
             self.written[new] = d.name
             n += 1
         # which names mean which types, worked out before anything is changed
-        own = {id(h): {d.name: d for d in [*h.records.values(), *h.interfaces.values()]} for h in holders}
+        own = {id(h): {d.name: d for d in [*h.structs.values(), *h.interfaces.values()]} for h in holders}
 
         def seen(start, uses):
             out = dict(start)
@@ -57,7 +57,7 @@ class Apart:
             for d in own[id(h)].values():
                 if id(d) in self.names:
                     d.shown, d.name = d.name, self.names[id(d)]
-            h.records = {d.name: d for d in h.records.values()}
+            h.structs = {d.name: d for d in h.structs.values()}
             h.interfaces = {d.name: d for d in h.interfaces.values()}
 
     def typ(self, t, new):
@@ -86,7 +86,7 @@ class Apart:
             node.type = new.get(node.type, node.type)
         elif isinstance(node, P.Case) and isinstance(node.values, str):
             node.values = new.get(node.values, node.values)
-        elif isinstance(node, P.RecordDef):
+        elif isinstance(node, P.StructDef):
             node.implements = [(new.get(name, name), line) for name, line in node.implements]
         elif isinstance(node, P.Apply) and node.name not in local:
             node.name = new.get(node.name, node.name)

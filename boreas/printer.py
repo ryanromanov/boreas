@@ -105,7 +105,7 @@ def _case_values(values):
 
 
 def _params(f, method=False):
-    """`real :: x, inout integer :: n`; in a record's function the first parameter is written `self`."""
+    """`real :: x, inout integer :: n`; in a struct's function the first parameter is written `self`."""
     out = []
     for n, (typ, name, intent) in enumerate(f.params):
         mode = "" if intent == "in" else intent + " "
@@ -260,22 +260,22 @@ def interface(d):
     return lines + ["end interface"]
 
 
-def record(r):
+def struct(r):
     is_ = (" is " + ", ".join(n for n, _ in r.implements)) if r.implements else ""
-    lines = [f"{'public ' if r.public else ''}record {r.name}{is_}"]
+    lines = [f"{'public ' if r.public else ''}struct {r.name}{is_}"]
     lines.extend(stmts(r.fields))
     for f in r.functions.values():
         lines.append("")
         lines.extend("  " + l if l else l for l in procedure(f, method=True))
-    return lines + ["end record"]
+    return lines + ["end struct"]
 
 
 def module(m):
     lines = [_comment(c) for c in m.comments] + [f"module {m.name}"] + _uses(m.uses)
     for d in m.interfaces.values():
         lines.extend("  " + l if l else l for l in interface(d))
-    for r in m.records.values():
-        lines.extend("  " + l if l else l for l in record(r))
+    for r in m.structs.values():
+        lines.extend("  " + l if l else l for l in struct(r))
     lines.extend(stmts(m.decls))
     for f in m.functions.values():
         lines.extend("  " + l if l else l for l in procedure(f))
@@ -304,8 +304,8 @@ def to_source(unit, header=()):
         blocks.append(["use ieee"])
     for d in unit.interfaces.values():
         blocks.append(interface(d))
-    for r in unit.records.values():
-        blocks.append(record(r))
+    for r in unit.structs.values():
+        blocks.append(struct(r))
     for m in unit.modules.values():
         blocks.append(module(m))
     for f in unit.functions.values():

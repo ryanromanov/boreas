@@ -32,7 +32,7 @@ class ShortCircuitTests(unittest.TestCase):
         self.assertEqual(out("m and say(true)", mask), ["said true", "[true, false]"])
 
     def test_constants_and_field_defaults(self):
-        src = ("record r\n  logical :: ok = true or 1 / 0 > 0\nend record\nprogram t\n  const int :: z = 0\n"
+        src = ("struct r\n  logical :: ok = true or 1 / 0 > 0\nend struct\nprogram t\n  const int :: z = 0\n"
                "  const logical :: c = z > 0 and 1 / z > 0\n  const logical[2] :: m = false and [true, 1 > 0]\n  r :: x\n  println(c, m, x.ok)\nend program\n")
         self.assertEqual(run_bor(src), ["false [false, false] true"])
 

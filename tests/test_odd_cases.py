@@ -1,6 +1,6 @@
 """Small gaps closed together: a `dim` that is a variable, loops over interface values and loop variables of other kinds,
 `select` expressions of any type, map and set literals that stand alone, text() of anything println can show, matrices of
-interface values, functions that move the elements of an array of records, loops that change what they walk. What each program
+interface values, functions that move the elements of an array of structs, loops that change what they walk. What each program
 prints is compared with its saved answer."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -9,31 +9,31 @@ from test_compile import same_as_saved, same_or_rejected
 DEFS = """interface figure
   function area(self) -> real
 end interface
-record sq is figure
+struct sq is figure
   real :: s
   function area(self) -> real
     return self.s * self.s
   end function
-end record
-record ci is figure
+end struct
+struct ci is figure
   real :: r
   string :: name = "a circle with a long name"
   function area(self) -> real
     return 3.0 * self.r
   end function
-end record
-record pt
+end struct
+struct pt
   int :: x
   int :: y = 0
-end record
-record box
+end struct
+struct box
   figure[2, 2] :: g
   int :: k
-end record
-record row
+end struct
+struct row
   figure[3] :: fs
   map[string, int[]] :: h
-end record
+end struct
 function total(figure[,] :: m) -> real
   figure :: f
   real :: t = 0.0
@@ -68,12 +68,12 @@ STATE = """module st
   public interface shp
     subroutine grow(inout self, inout int :: k)
   end interface
-  public record ra is shp
+  public struct ra is shp
     int :: x = 0
     subroutine grow(inout self, inout int :: k)
       @k = k + g
     end subroutine
-  end record
+  end struct
   public subroutine uses(inout int :: a)
     @a = 5
     println(g)
@@ -208,8 +208,8 @@ class OddCases(unittest.TestCase):
         self.stops("index 3 out of bounds 1..2 in dimension 1", FILL, "println(m[3, 1])")
         self.stops("an element of 'm' is used before it is assigned", "figure[2, 2] :: m", "println(m[1, 1].area())")
         self.stops("array shape mismatch", FILL, "figure[2] :: v", "v = m")
-        self.stops("an element may be another record", FILL, "sq[2, 2] :: s", "s = m")
-        self.stops("records cannot be used with '=='", FILL, "println(m == m)")
+        self.stops("an element may be another struct", FILL, "sq[2, 2] :: s", "s = m")
+        self.stops("structs cannot be used with '=='", FILL, "println(m == m)")
         self.stops("field 'g' of box is an array of shape (2, 2), got shape (2)", "box :: b = box([sq(1.0), sq(2.0)], 3)", "println(b)")
 
     def test_functions_that_move_records(self):
@@ -229,7 +229,7 @@ class OddCases(unittest.TestCase):
                                  "[0, 5, 0] [false, false, false]\n")
 
     def test_mistakes_reported_before_running(self):
-        for message, *lines in (("'v' is not a map, so it takes one subscript list", "int[2] :: v", "println(v[1][2])"), ("cannot assign a figure to sq: it may be another record", "figure :: f = sq(1.0)", "sq :: s", "s = f"),
+        for message, *lines in (("'v' is not a map, so it takes one subscript list", "int[2] :: v", "println(v[1][2])"), ("cannot assign a figure to sq: it may be another struct", "figure :: f = sq(1.0)", "sq :: s", "s = f"),
                                 ("upper(): needs a string, got array", 'string[2] :: s = ["a", "b"]', "println(upper(s))"),
                                 ("an entry of 'm' is one int, not an array", 'map[string, int] :: m', 'println(m["a"][1])')):
             with self.subTest(message):

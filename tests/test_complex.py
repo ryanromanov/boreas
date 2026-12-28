@@ -134,7 +134,7 @@ class ComplexArrayTests(unittest.TestCase):
 
 class ComplexStructureTests(unittest.TestCase):
     def test_parameters_results_and_fields(self):
-        extra = ("record wave\n  complex :: amp = cmplx(1.0, 0.0)\n  real :: freq\nend record\n"
+        extra = ("struct wave\n  complex :: amp = cmplx(1.0, 0.0)\n  real :: freq\nend struct\n"
                  "function scale(complex :: z, real :: k) -> complex\n  return z * k\nend function\n")
         out = run("  wave :: w\n  w.freq = 2.0\n  println(w.amp, scale(w.amp, 3.0), w)", extra)
         self.assertEqual(out, ["(1.0, 0.0) (3.0, 0.0) wave(amp=(1.0, 0.0), freq=2.0)"])

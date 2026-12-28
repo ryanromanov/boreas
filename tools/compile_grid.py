@@ -24,12 +24,12 @@ class K:
         sep = f"\n{n} = " if s.alloc else " = "
         return f"{pre}{s.T} :: {n}" + (f"{sep}{init}" if init is not None else "")
 
-RT = 'record rt\n  string :: s = "d"\n  int :: n = 0\nend record\n'
-IF = 'interface shown\n  function show(self) -> string\nend interface\nrecord ci is shown\n  string :: s = "d"\n  function show(self) -> string\n    return self.s\n  end function\nend record\n'
+RT = 'struct rt\n  string :: s = "d"\n  int :: n = 0\nend struct\n'
+IF = 'interface shown\n  function show(self) -> string\nend interface\nstruct ci is shown\n  string :: s = "d"\n  function show(self) -> string\n    return self.s\n  end function\nend struct\n'
 KINDS = [
  K("text", "string", "", '"a"', '"bb"', LONG, "{} = " + LONG),
  K("rec", "rt", RT, 'rt("a", 1)', 'rt("bb", 2)', f'rt({LONG}, 3)', "{}.s = " + LONG),
- K("recmap", "rm", 'record rm\n  map[string, int] :: m\n  string :: s = "d"\nend record\n', 'rm({"a": 1}, "q")', 'rm({"b": 2}, "r")', f'rm({{{LONG}: 3}}, {LONG})', '{}.m["zz"] = 9'),
+ K("recmap", "rm", 'struct rm\n  map[string, int] :: m\n  string :: s = "d"\nend struct\n', 'rm({"a": 1}, "q")', 'rm({"b": 2}, "r")', f'rm({{{LONG}: 3}}, {LONG})', '{}.m["zz"] = 9'),
  K("recarr", "rt[2]", RT, '[rt("a", 1), rt("b", 2)]', '[rt("c", 3), rt("d", 4)]', f'[rt({LONG}, 5), rt("e", 6)]', "{}[1].s = " + LONG, array=True, elem="rt"),
  K("recalloc", "rt[]", RT, '[rt("a", 1), rt("b", 2)]', '[rt("c", 3), rt("d", 4)]', f'[rt({LONG}, 5), rt("e", 6)]', "{}[1].s = " + LONG, array=True, elem="rt", alloc=True),
  K("ifacealloc", "shown[]", IF, '[ci("a"), ci("b")]', '[ci("c"), ci("d")]', f'[ci({LONG}), ci("e")]', "{}[1] = ci(" + LONG + ")", array=True, elem="shown", alloc=True),
@@ -141,14 +141,14 @@ def defs(k, need, src):
     if need == "module":
         pre = "allocatable " if k.alloc else ""
         mod = f"module keep\n  public {pre}{T} :: mv\n\n  public subroutine put({ptype} :: a)\n    @mv = a\n  end subroutine\nend module\n\n"
-        d = "".join(("public " if l.startswith(("record ", "interface ")) else "") + l + "\n" for l in d.split("\n") if l)
+        d = "".join(("public " if l.startswith(("struct ", "interface ")) else "") + l + "\n" for l in d.split("\n") if l)
         d = (mod.replace("module keep\n", "module keep\n" + "".join("  " + l + "\n" for l in d.split("\n") if l)))
     def fn(name, expr):
         body = f"  allocatable {T} :: r\n" + ("" if expr is None else f"  r = {expr}\n") if k.alloc else f"  {T} :: r{'' if expr is None else ' = ' + expr}\n"
         return f"function {name}() -> {ret}\n{body}  return r\nend function\n"
     if "mk()" in src: d += fn("mk", k.long)
     if "mkz()" in src: d += fn("mkz", None)
-    if need == "holder": d += f"record holder\n  {T} :: f\nend record\n"
+    if need == "holder": d += f"struct holder\n  {T} :: f\nend struct\n"
     if need == "ident": d += f"function ident({ptype} :: a) -> {ret}\n  return a\nend function\n"
     if need == "local": d += f"function viaLocal({ptype} :: a) -> {ret}\n  {('allocatable ' if k.alloc else '')}{T} :: r\n  r = a\n  return r\nend function\n"
     if need == "take": d += f"subroutine take({ptype} :: a)\n  println({k.show.format('a')})\nend subroutine\n"
@@ -187,11 +187,11 @@ def program(k, sinkname, srcname, loop):
         pre += [f"{base}[2] :: xs", "xs[1] = x", "xs[2] = y"]
     if has("mm"): pre += ["map[string, string] :: mm", 'mm["k"] = "from the map, long enough to matter"']
     d = defs(k, need, src)
-    if need2 and need != "holder": d += f"record holder\n  {k.T} :: f\nend record\n"
+    if need2 and need != "holder": d += f"struct holder\n  {k.T} :: f\nend struct\n"
     lines = "\n".join(pre + body.split("\n"))
     ind = "".join("  " + l + "\n" for l in lines.split("\n"))
     if need == "module":
-        names = ["mv", "put"] + re.findall(r"(?:record|interface) (\w+)", k.defs)
+        names = ["mv", "put"] + re.findall(r"(?:struct|interface) (\w+)", k.defs)
         return d + "program t\n  use keep: " + ", ".join(names) + "\n" + ind + "end program\n"
     return d + "subroutine body()\n" + ind + "end subroutine\nprogram t\n  call body()\n  call body()\nend program\n"
 

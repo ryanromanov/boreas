@@ -4,16 +4,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from boreas.cli import check_errors
 from boreas.fortran import convert
 
-BEFORE = """record r
+BEFORE = """struct r
   int :: f
   function g(self, int :: z) -> int
     return z
   end function
-end record
-record q
+end struct
+struct q
   r? :: at
   int? :: o
-end record
+end struct
 module bank
   public int? :: total
 end module bank

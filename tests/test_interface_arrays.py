@@ -1,4 +1,4 @@
-"""Functions that give back arrays of an interface, array literals of records with generators and arrays in them, and literals
+"""Functions that give back arrays of an interface, array literals of structs with generators and arrays in them, and literals
 whose items have different types."""
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -8,30 +8,30 @@ from boreas.cli import check_errors
 START = """interface shp
   function area(self) -> int
 end interface
-record pa is shp
+struct pa is shp
   int :: x
   function area(self) -> int
     return self.x
   end function
-end record
-record pb is shp
+end struct
+struct pb is shp
   int :: y
   function area(self) -> int
     return self.y * 10
   end function
-end record
-record pc
+end struct
+struct pc
   int :: z
-end record
-record h
+end struct
+struct h
   shp[2] :: s = [pa(1), pb(2)]
-end record
-record hp
+end struct
+struct hp
   pa[2] :: s
-end record
-record hs
+end struct
+struct hs
   string :: t
-end record
+end struct
 function total(shp[] :: s) -> int
   return size(s)
 end function
@@ -155,7 +155,7 @@ METHODS = """interface shp
   function kids(self) -> shp[]
   function mine(self) -> pc[]
 end interface
-record pa is shp
+struct pa is shp
   int :: x
   function area(self) -> int
     return self.x
@@ -166,8 +166,8 @@ record pa is shp
   function mine(self) -> pc[]
     return [(pc(k) do k = 1, self.x)]
   end function
-end record
-record pb is shp
+end struct
+struct pb is shp
   int :: y
   function area(self) -> int
     return self.y * 10
@@ -178,19 +178,19 @@ record pb is shp
   function mine(self) -> pc[]
     return [pc(8)]
   end function
-end record
-record pc
+end struct
+struct pc
   int :: z
-end record
-record h
+end struct
+struct h
   shp[2] :: s = [pa(1), pb(2)]
-end record
-record hp
+end struct
+struct hp
   pa[2] :: s
-end record
-record hs
+end struct
+struct hs
   string :: t
-end record
+end struct
 function total(shp[] :: s) -> int
   return size(s)
 end function
