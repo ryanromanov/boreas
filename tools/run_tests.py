@@ -3,6 +3,7 @@
     python3 tools/run_tests.py            # all tests, one process per core
     python3 tools/run_tests.py -j 4       # at most 4 at a time
     python3 tools/run_tests.py test_compile test_check     # only these modules
+    python3 tools/run_tests.py --part 1/3                  # a third of them; 2/3 and 3/3 are the rest (CI)
 
 The result is the same as `python3 -m unittest discover -s tests`; only the order differs, and a
 test class that one module imports from another runs once rather than twice. Modules listed in SERIAL
@@ -41,6 +42,19 @@ def units(only, batch=4):
     return [ids[i:i + batch] for ids in groups for i in range(0, len(ids), batch)]
 
 
+def part_of(work, part):
+    """The units of one part, given as (which, how many): every n-th, so that each part gets some of every big class."""
+    which, count = part
+    return work[which - 1::count]
+
+
+def part(text):
+    m = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a part such as 1/3")
+    return int(m.group(1)), int(m.group(2))
+
+
 def run(ids):
     env = dict(os.environ, PYTHONPATH=TESTS + os.pathsep + os.environ.get("PYTHONPATH", ""), BOREAS_CACHE=os.environ.get("BOREAS_CACHE", CACHE.name))
     start = time.time()
@@ -63,10 +77,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("-j", type=int, default=os.cpu_count() or 2, help="processes at a time (default: one per core)")
     ap.add_argument("modules", nargs="*", help="only these test modules (e.g. test_compile)")
+    ap.add_argument("--part", type=part, default=(1, 1), help="only one part of the tests, such as 1/3")
     args = ap.parse_args()
 
     start = time.time()
-    work = units(set(args.modules))
+    work = part_of(units(set(args.modules)), args.part)
     parallel = [u for u in work if u[0].split(".")[0] not in SERIAL]
     serial = [u for u in work if u[0].split(".")[0] in SERIAL]
     results = []
