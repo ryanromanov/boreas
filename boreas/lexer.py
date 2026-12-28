@@ -2,6 +2,9 @@ import re
 from dataclasses import dataclass
 
 
+FILE_LINES = 1_000_000      # the lines of a program's second file are numbered from here on, of its third from twice this (files.py)
+
+
 class LangError(Exception):
     col = None      # 1-based column, set only by the lexer and parser errors that know it
 
@@ -27,8 +30,9 @@ TOKEN_RE = re.compile(r"""
 """, re.X)
 
 
-def lex(src):
-    tokens, pos, line, bol = [], 0, 1, 0   # bol: offset where the current line starts
+def lex(src, before=0):
+    """The tokens of `src`, its first line numbered `before` + 1."""
+    tokens, pos, line, bol = [], 0, before + 1, 0   # bol: offset where the current line starts
     while pos < len(src):
         m = TOKEN_RE.match(src, pos)
         if not m:

@@ -214,7 +214,7 @@ class Linker:
             return self.exports[name]
         mod = self.unit.modules.get(name)
         if mod is None:
-            raise LangError(f"line {line}: no module named '{name}'")
+            raise LangError(f"line {line}: no module named '{name}'" + self.unit.missing.get(name, ""))
         if name in self.loading:
             raise LangError(f"line {mod.line}: modules use each other in a cycle: "
                             + " -> ".join(self.loading[self.loading.index(name):] + [name]))

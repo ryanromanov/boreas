@@ -303,6 +303,8 @@ class Unit:
     records: dict = field(default_factory=dict)    # top-level record types
     ieee: bool = False    # `use ieee`: real arithmetic follows IEEE (NaN, Infinity) instead of stopping
     interfaces: dict = field(default_factory=dict) # top-level interfaces
+    files: list = field(default_factory=list)      # the names of the other files it comes from (files.py)
+    missing: dict = field(default_factory=dict)    # module name -> why its file was not found
 
 
 def root_name(target):
@@ -588,9 +590,9 @@ def check_allocs(body, params, shared=None, is_sub=True):
 
 # --- Parser ------------------------------------------------------------
 class Parser:
-    def __init__(self, src):
+    def __init__(self, src, before=0):
         self.module_checks = []                     # one list per module being parsed: its procedures, checked at its end
-        self.toks, self.i = lex(src), 0
+        self.toks, self.i = lex(src, before), 0
         self.src_lines = src.split("\n")
         self.inside = []                  # enclosing "select" / "loop" constructs, innermost last
         self.procs = []                   # (name, result) of the functions being parsed, innermost last
@@ -644,7 +646,7 @@ class Parser:
             self.next()
 
     # -- top level
-    def parse(self):
+    def parse(self, need_program=True):
         funcs, mods, prog, recs, ieee, ifaces = {}, {}, None, {}, False, {}
         self.skip_newlines()
         while self.tok.kind != "eof":
@@ -680,7 +682,7 @@ class Parser:
             else:
                 self.error("expected 'use ieee', 'module', 'record', 'interface', 'function', 'subroutine' or 'program'")
             self.skip_newlines()
-        if not prog:
+        if not prog and need_program:
             raise LangError("no program found")
         return Unit(funcs, prog, mods, recs, ieee, ifaces)
 
@@ -1943,5 +1945,6 @@ class Parser:
         return lo
 
 
-def parse(src):
-    return Parser(src).parse()
+def parse(src, before=0, need_program=True):
+    """The Unit of one file, its lines numbered from `before` + 1. See files.py for a program in several files."""
+    return Parser(src, before).parse(need_program)

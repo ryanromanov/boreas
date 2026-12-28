@@ -2,6 +2,8 @@
 a parse has already failed, so a hint never changes what a correct program means."""
 import difflib
 
+from .lexer import FILE_LINES
+
 # Fortran's dotted operators and constants, and what Boreas calls them.
 DOTTED = {"eq": "==", "ne": "/=", "lt": "<", "le": "<=", "gt": ">", "ge": ">=", "and": "and", "or": "or",
           "not": "not", "true": "true", "false": "false", "eqv": "==", "neqv": "/="}
@@ -107,7 +109,8 @@ def parse_hint(toks, i, msg, src_lines):
             use = DOTTED[word]
             return here.line, at(n).col, f"'.{word}.' is Fortran's; write {use!r}" if use not in ("true", "false") \
                 else f"'.{word}.' is Fortran's; write {use}"
-    bang = _comment_bang_equals(src_lines[here.line - 1]) if 0 < here.line <= len(src_lines) else None
+    row = here.line % FILE_LINES
+    bang = _comment_bang_equals(src_lines[row - 1]) if 0 < row <= len(src_lines) else None
     if bang is not None:
         return here.line, bang + 1, "'!' starts a comment here, so '!=' is cut off; not-equal is '/='"
     depth = 0

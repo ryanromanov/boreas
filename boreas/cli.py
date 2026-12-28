@@ -3,7 +3,7 @@ import os
 import re
 import sys
 from .lexer import LangError
-from .parser import parse
+from .files import Files
 from .link import Linker
 from .names import undeclared_names, unused_variables
 
@@ -31,12 +31,31 @@ def run_source(src, out=print, args=(), stdin=None):
     return build_and_run(src, out, args, stdin)
 
 
-def check_source(src):
+def check_source(src, path=None, read=None):
     """Parse, link and look for mistakes without running. Returns (errors, warnings), each a list of
     (line, col, message, length). A parse or link error stops the check, so it comes alone, and
-    its line and col are None when it does not carry them; its length is always None."""
+    its line and col are None when it does not carry them; its length is always None. A mistake in another file of the
+    program is given at the `use` that leads to that file."""
+    files = Files(src, path, read)
+    errors, warnings = check_files(files)
+    return [at_use(files, err)[1] for err in errors], warnings
+
+
+def at_use(files, err):
+    """(the error where it is, as (file, line, col, message, length) with the file None for the program's own; the error as one of
+    the program's own file)."""
+    line, col, message, length = err
+    file, own = files.place(line or 0)
+    message = files.references(message, file)
+    if file is None:
+        return (None, line, col, message, length), (line, col, message, length)
+    return (file, own, col, message, length), (files.via[files.names.index(file)], None, f"{file}, line {own}: {message}", None)
+
+
+def check_files(files):
+    """check_source for a program in several files, its lines still numbered as files.py does."""
     try:
-        unit = parse(src)
+        unit = files.load(need_program=False)
         linked = Linker(unit)
         errors = undeclared_names(unit, linked)
         try:
@@ -44,7 +63,7 @@ def check_source(src):
             errors = sorted(errors + type_errors(unit, linked), key=lambda err: (err[0] or 0, err[1] or 0))
         except Exception:                      # the type check never stops the check of names
             pass
-        warnings = unused_variables(unit)
+        warnings = [w for w in unused_variables(unit) if files.place(w[0])[0] is None]      # (another file's are for its own check)
         if not errors:
             from .samename import Apart
             from .typecheck import type_errors
@@ -61,9 +80,9 @@ def check_source(src):
         return [(int(m.group(1)) if m else None, e.col, m.group(2) if m else str(e), None)], []
 
 
-def check_errors(src):
+def check_errors(src, path=None, read=None):
     """The errors of check_source, without the warnings."""
-    return check_source(src)[0]
+    return check_source(src, path, read)[0]
 
 
 def check_command(args):
@@ -77,16 +96,18 @@ def check_command(args):
             src = f.read()
     except OSError as e:
         sys.exit(f"error: {e}")
-    errors, warnings = check_source(src)
-    if as_json:
+    files = Files(src, path)
+    errors, warnings = check_files(files)
+    errors = [at_use(files, err) for err in errors]
+    if as_json:                                # (an editor shows the program's own file: another file's mistake is at the `use`)
         def listed(found):
             return [{"line": line, "col": col, "message": msg} for line, col, msg, _ in found]
-        print(json.dumps({"file": path, "errors": listed(errors), "warnings": listed(warnings)}))
+        print(json.dumps({"file": path, "errors": listed([own for _, own in errors]), "warnings": listed(warnings)}))
     else:
-        found = [(line or 1, col or 1, msg) for line, col, msg, _ in errors]
-        found += [(line, col or 1, "warning: " + msg) for line, col, msg, _ in warnings]
-        for line, col, msg in sorted(found, key=lambda f: f[:2]):
-            print(f"{path}:{line}:{col}: {msg}")
+        found = [(file or "", line or 1, col or 1, msg) for (file, line, col, msg, _), _ in errors]
+        found += [("", line, col or 1, "warning: " + msg) for line, col, msg, _ in warnings]
+        for file, line, col, msg in sorted(found, key=lambda f: f[:3]):
+            print(f"{os.path.join(os.path.dirname(path), file) if file else path}:{line}:{col}: {msg}")
     sys.exit(1 if errors else 0)
 
 
@@ -210,10 +231,19 @@ def compile_to_c(path, release):
         return source_to_c(f.read(), path, release)
 
 
-def source_to_c(src, path, release):
+def source_to_c(src, path, release, files=None):
     """The C text for the program `src` (from the file `path`), and None; or None and a message for the user."""
+    files = files or Files(src, path)
+    try:
+        text, problem = files_to_c(files, path, release)
+    except LangError as err:
+        raise files.renamed(err) from None
+    return text, files.references(problem, None) if problem else None
+
+
+def files_to_c(files, path, release):
     from .cgen import NotCompiled, compile_unit
-    unit = parse(src)
+    unit = files.load()
     linked = Linker(unit)
     from .typecheck import stop_before_running
     stop_before_running(unit, linked)                          # "error: line N: ...", exit 1

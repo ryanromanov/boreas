@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 
+from .files import Files
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEEP_DAYS = 30
 BUILT = re.compile(r".*-[0-9a-f]{32}(\.\d+\.part)?$")          # the name of a built program (or of one being written)
@@ -42,10 +44,12 @@ def compiler_version():
     return cc.encode() + b"\0" + r.stdout if r.returncode == 0 else None
 
 
-def built_name(src, path, compiler):
-    """The name of the built program: the source file's, and a hash of everything the program depends on."""
+def built_name(src, path, compiler, others=()):
+    """The name of the built program: the source file's, and a hash of everything the program depends on (`others`: the (name,
+    text) of the other files it may use)."""
     h = hashlib.sha256()
-    for part in (src.encode("utf-8", "surrogateescape"), repr(sys.version_info[:2]).encode(), compiler):
+    for part in (src.encode("utf-8", "surrogateescape"), repr(sys.version_info[:2]).encode(), compiler,
+                 *(x.encode("utf-8", "surrogateescape") for other in others for x in other)):
         h.update(hashlib.sha256(part).digest())
     for name in sorted(glob.glob(os.path.join(HERE, "*.py")) + [os.path.join(HERE, "cruntime.h")]):
         with open(name, "rb") as f:
@@ -74,18 +78,18 @@ class NotBuilt(Exception):
     """The program cannot be built; the text says why, as the user should see it."""
 
 
-def build_into(folder, src, path):
-    """The built program for `src`, from `folder` or put there now."""
+def build_into(folder, src, path, files):
+    """The built program for `src` (with the other files it uses, a Files), from `folder` or put there now."""
     from .cgen import build
     from .cli import source_to_c
     if os.environ.get("BOREAS_COMPILE_CORPUS"):
         save_program(src, os.environ["BOREAS_COMPILE_CORPUS"])
     compiler = compiler_version()
-    program = os.path.join(folder, built_name(src, path, compiler or b""))
+    program = os.path.join(folder, built_name(src, path, compiler or b"", files.everything()))
     if compiler is not None and os.access(program, os.X_OK):
         os.utime(program)                                     # used today
         return program
-    text, problem = source_to_c(src, path, False)              # (a mistake in the program comes before a missing compiler)
+    text, problem = source_to_c(src, path, False, files)              # (a mistake in the program comes before a missing compiler)
     if problem:
         raise NotBuilt(problem)
     if compiler is None:
@@ -132,15 +136,16 @@ def run_file(path, args):
         sys.exit(f"error: cannot read {path}: {err.strerror}")
     except UnicodeDecodeError:
         sys.exit(f"error: cannot read {path}: it is not a text file in UTF-8")
+    files = Files(src, path)
     folder = usable_cache()
     try:
         if folder is not None:
-            program = build_into(folder, src, path)
+            program = build_into(folder, src, path, files)
             tidy(folder)
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)      # (Python ignores it, and the program would too)
             os.execve(program, [path, *args], environment())
         with tempfile.TemporaryDirectory() as folder:          # no cache: a program for this run only
-            program = build_into(folder, src, path)
+            program = build_into(folder, src, path, files)
             running = subprocess.Popen([path, *args], executable=program, env=environment())
             signal.signal(signal.SIGINT, signal.SIG_IGN)       # the program's to answer
             code = running.wait()
@@ -155,7 +160,7 @@ def run_source(src, out=print, args=(), stdin=None):
     from .lexer import LangError
     with tempfile.TemporaryDirectory() as spare:
         try:
-            program = build_into(usable_cache() or spare, src, args[0] if args else "program")
+            program = build_into(usable_cache() or spare, src, args[0] if args else "program", Files(src, None))
         except NotBuilt as err:
             raise LangError(str(err)) from None
         straight = out is print and sys.stdout is sys.__stdout__
