@@ -230,7 +230,8 @@ BUILTIN_RULES.update({
     "norm2": lambda args: Type(float_kind(args)) if args and args[0].known and args[0].is_number else UNKNOWN,
     "pack": lambda args: Type(args[0].kind, 1, False, args[0].name) if args and args[0].known and args[0].is_array else UNKNOWN,
     "spread": lambda args: Type(args[0].kind, max(args[0].rank, 0) + 1, False, args[0].name) if args and args[0].known and args[0].rank >= 0 else UNKNOWN,
-    "cshift": keep, "flatten": lambda args: Type(args[0].kind, 1, False, args[0].name) if args and args[0].known and args[0].is_array else UNKNOWN,
+    "cshift": keep, "sort": keep, "sort_index": lambda args: Type("int", 1) if args and args[0].known and args[0].rank >= 1 else UNKNOWN,
+    "clock": fixed(REAL), "flatten": lambda args: Type(args[0].kind, 1, False, args[0].name) if args and args[0].known and args[0].is_array else UNKNOWN,
     "merge": lambda args: Type(args[0].kind, rank_of(args), False, args[0].name) if len(args) == 3
     and all(a.known for a in args) and args[0].kind == args[1].kind and args[0].rank >= 0 else UNKNOWN,
     "trim": fixed(STRING), "upper": fixed(STRING), "lower": fixed(STRING), "replace": fixed(STRING),
@@ -1605,6 +1606,15 @@ class Checker:
                 return f"cshift(): the shift must be an integer, got {args[1].kind}"
             if n >= 2 and not (plain(args[1]) and whole(args[1])):
                 return None
+        if name in ("sort", "sort_index"):
+            if rank != 1:
+                return f"{name}() needs a rank-1 array, got rank {rank}: {name}(flatten(a)) takes all its elements"
+            if args[0].kind not in (*T.NUMBERS, "string") or args[0].kind == "complex":
+                what = "complex numbers" if args[0].kind == "complex" else f"{args[0].kind}s"
+                return f"{name}() needs numbers or strings that can be ordered, got {what}"
+            if n == 2 and args[1].known and not args[1].optional and (args[1].rank != 0 or args[1].kind != "logical"):
+                return f"{name}(): descending must be true or false, got {'an array' if args[1].rank != 0 else args[1].kind}"
+            return None
         if name == "pack" and n == 2 and args[1].known and not args[1].optional:
             m = args[1]
             if m.rank == 0 and m.kind in ("int", "real", "string"):
@@ -1633,7 +1643,7 @@ class Checker:
                 return f"{name}(): dimension must be 1..{rank}"
         return None
 
-    ARRAY_FIRST = ("size", "shape", "flatten", "count", "cshift", "maxloc", "minloc", "findloc", "norm2", "pack", "sum",
+    ARRAY_FIRST = ("sort", "sort_index", "size", "shape", "flatten", "count", "cshift", "maxloc", "minloc", "findloc", "norm2", "pack", "sum",
                    "product", "maxval", "minval", "matmul", "transpose", "dot_product", "any", "all", "ubound", "lbound",
                    "reshape")
 
@@ -2444,6 +2454,12 @@ class Checker:
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.name not in env \
                 and s.name not in self.scope.funcs:
             self.check_collection_call(s, env)
+        if isinstance(s, Call) and s.name == "seed" and s.receiver is None and s.name not in self.scope.funcs and s.name not in self.procs:
+            t = self.type_of_node(s.args[0]) if len(s.args) == 1 else None
+            if t is None:
+                self.error("seed takes one whole number: call seed(42)", s)
+            elif t.known and not t.optional and (t.rank != 0 or t.kind not in T.INTEGERS):
+                self.error(f"seed needs a whole number, got {'an array' if t.rank != 0 else t.kind}", s)
         if isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.args and s.name not in env:
             t = self.types.get(id(s.args[0]))
             kind = self.fixed.get(root_name(s.args[0])) if self.write_name(s.args[0]) else None

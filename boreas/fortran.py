@@ -13,7 +13,7 @@ from .preprocess import preprocess
 from .gotos import Goto, LabelMark, Structurer, child_lists
 from .lexer import LangError
 from .parser import *
-from .values import BUILTINS, ELEMENTAL, PURE_BUILTINS
+from .values import BUILTINS, ELEMENTAL, PURE_BUILTINS, YIELDING
 from .kinds import round32
 from .printer import to_source
 from .callmarks import fill_marks
@@ -21,6 +21,10 @@ from .matrixlit import matrixify
 from .conversions import add_conversions
 from .tree import rewrite, walk
 from .fformat import FormatError, parse_format, render, substitute
+
+# Boreas's `sort` and `clock` are nothing Fortran has: there these are names like any other, of a procedure that may be missing too.
+BUILTINS = {name: f for name, f in BUILTINS.items() if name not in YIELDING}
+PURE_BUILTINS = PURE_BUILTINS - YIELDING
 
 # Words the Boreas parser treats specially; Fortran has no reserved words,
 # so a Fortran variable with one of these names is renamed.

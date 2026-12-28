@@ -12,8 +12,8 @@ from .kinds import _F32
 from .values import (arity_problem, Array, article_for, base_type, BUILTINS, check_key, coerce, collection_check,
                      collection_equal, COMPARE, conformance, DEFAULTS, describe_array_type, ELEMENTAL, FAST_FLOAT, FAST_INT,
                      _fits, fmt_shape, IEEE_MATH, ieee_math, IfaceType, INTENT, IS_ARRAY, _is_literal, _is_real32, KEEPS_KIND,
-                     MapKey, MapValue, NARROW_CLASSES, _narrow_int, NULL, PREDEFINED, PURE_BUILTINS, RANK, Struct, Ref, SetValue,
-                     single_literal, SINGLE_LITERALS, single_precision, TEXT, text_null, translate_error, TYPE, type_of, VALUE)
+                     MapKey, MapValue, NAMED_ARGUMENTS, NARROW_CLASSES, _narrow_int, NULL, PREDEFINED, PURE_BUILTINS, RANK, Struct, Ref, SetValue,
+                     single_literal, SINGLE_LITERALS, single_precision, TEXT, text_null, translate_error, TYPE, type_of, VALUE, YIELDING)
 
 
 def iter_apply(e):
@@ -52,7 +52,7 @@ class Scope:
         self.interfaces = {} if interfaces is None else interfaces
 
 
-RUN_TIME_BUILTINS = {"random", "read_line", "argument", "argument_count", "open", "try_open", "exists"}
+RUN_TIME_BUILTINS = {"random", "clock", "read_line", "argument", "argument_count", "open", "try_open", "exists"}
 
 
 class Starter:
@@ -90,8 +90,9 @@ class Linker:
         self.owner.update({id(d): base for d in unit.interfaces.values()})
         for r in unit.structs.values():
             self.owner[id(r)] = base
-            if r.name in unit.functions or r.name in BUILTINS or r.name in ELEMENTAL:
+            if r.name in unit.functions or r.name not in YIELDING and (r.name in BUILTINS or r.name in ELEMENTAL):
                 raise LangError(f"line {r.line}: the struct '{r.name}' has the same name as a procedure")
+        self.name_arguments([fd.init for r in unit.structs.values() for fd in r.fields], base)
         self.check_interfaces(unit.interfaces, unit.structs, unit.functions)
         self.check_structs(unit.structs, base)
         self.check_implements(unit.structs, base)
@@ -104,10 +105,30 @@ class Linker:
         prog = unit.program
         self.program_scope = (self.import_into(Scope(dict(unit.functions), {}, dict(unit.structs), dict(unit.interfaces)), prog.uses)
                               if prog else None)
+        for f in [*unit.functions.values(), *(f for r in unit.structs.values() for f in r.functions.values())]:
+            self.name_arguments(f.body, self.scopes[id(f)], f.params)
+        if prog:
+            self.name_arguments(prog.body, self.program_scope)
         for name in unit.modules:
             self.load_module(name, 0)
         from .effects import check_effects
         check_effects(self)
+
+    @staticmethod
+    def name_arguments(nodes, scope, params=()):
+        """`sort(a, descending = true)`: takes the name off the argument, so that from here on it is an ordinary one, and stops at
+        one written without its name. A program's own `sort` is left alone."""
+        own = {name for typ, name, _ in params if isinstance(typ, ProcType)}
+        for e in walk([n for n in nodes if n is not None]):
+            want = NAMED_ARGUMENTS.get(e.name) if isinstance(e, Apply) and not e.bracket else None
+            if want is None or e.name in scope.funcs or e.name in scope.structs or e.name in own or len(e.args) != 2:
+                continue
+            a = e.args[1]
+            if not isinstance(a, NamedArg):
+                raise LangError(f"line {e.line}: the second argument of {e.name}() is written with its name: {e.name}(a, {want} = true)")
+            if a.name != want:
+                raise LangError(f"line {e.line}: {e.name}() has no argument called '{a.name}'; write {e.name}(a, {want} = true)")
+            e.args[1] = a.value
 
     def check_structs(self, structs, scope):
         """Struct definitions need known field types, literal array sizes, unique field
@@ -223,6 +244,10 @@ class Linker:
         for d in (*mod.structs.values(), *mod.interfaces.values()):
             self.owner[id(d)] = scope
         self.import_into(scope, mod.uses)
+        self.name_arguments([x for d in mod.decls for x in (d.init, *(d.dims or []))], scope)
+        self.name_arguments([fd.init for r in mod.structs.values() for fd in r.fields], scope)
+        for f in [*mod.functions.values(), *(f for r in mod.structs.values() for f in r.functions.values())]:
+            self.name_arguments(f.body, scope, f.params)
         self.check_interfaces(mod.interfaces, mod.structs, mod.functions)
         self.check_structs(mod.structs, scope)
         self.check_implements(mod.structs, scope)

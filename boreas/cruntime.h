@@ -178,7 +178,15 @@ static void rt_stop(int code) { fflush(stdout); exit(code); }
    Control-C leaves quietly with the shell's code for it. `rt_live`: text written without its newline is shown at once too */
 static bool rt_live = false;
 static void rt_interrupted(int sig) { (void)sig; _exit(130); }
+/* clock(): seconds since the program started, from a clock that is never set back */
+static struct timespec rt_started;
+static double rt_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)(now.tv_sec - rt_started.tv_sec) + (double)(now.tv_nsec - rt_started.tv_nsec) * 1e-9;
+}
 static void rt_begin(void) {
+    clock_gettime(CLOCK_MONOTONIC, &rt_started);
     bool run = getenv("BOREAS_RUN") != NULL;
     rt_live = run || isatty(1);
     if (!run) return;
@@ -2180,6 +2188,57 @@ static double rt_hypot(double a, double b) {
 
 /* ---- arrays of text (one to three dimensions): every element is a text that the array owns --------------------------------- */
 typedef struct { rt_str *data; int64_t shape[3]; int rank; int64_t n; } rt_string_arr;
+
+/* ---- sort and sort_index -------------------------------------------------------------------------------------------------- */
+/* A merge sort of `n` items of type E in `a`, from sorted runs of 16. FIRST(x, y) says whether x must come before y; equal items keep
+   their order, so it is false for them. `d` is what the items are places in (sort_index), else unused. */
+#define RT_MERGE_SORT(NAME, E, T, FIRST)                                                                             \
+    static void NAME(E *a, int64_t n, const T *d, bool down, int line) {                                             \
+        (void)d;                                                                                                     \
+        for (int64_t lo = 0; lo < n; lo += 16)                                                                       \
+            for (int64_t i = lo + 1; i < n && i < lo + 16; i++) {                                                    \
+                E x = a[i];                                                                                          \
+                int64_t j = i;                                                                                       \
+                while (j > lo && FIRST(x, a[j - 1])) { a[j] = a[j - 1]; j--; }                                       \
+                a[j] = x;                                                                                            \
+            }                                                                                                        \
+        if (n <= 16) return;                                                                                         \
+        E *spare = (E *)malloc((size_t)n * sizeof(E)), *from = a, *to = spare;                                       \
+        if (!spare) rt_fail(line, "out of memory");                                                                  \
+        for (int64_t w = 16; w < n; w = w > n / 2 ? n : 2 * w) {                                                     \
+            for (int64_t lo = 0; lo < n; lo += 2 * w) {                                                              \
+                int64_t mid = n - lo < w ? n : lo + w, hi = n - mid < w ? n : mid + w, i = lo, j = mid, k = lo;      \
+                while (i < mid && j < hi) { if (FIRST(from[j], from[i])) to[k++] = from[j++]; else to[k++] = from[i++]; } \
+                while (i < mid) to[k++] = from[i++];                                                                 \
+                while (j < hi) to[k++] = from[j++];                                                                  \
+            }                                                                                                        \
+            E *t = from; from = to; to = t;                                                                          \
+        }                                                                                                            \
+        if (from != a) memcpy(a, from, (size_t)n * sizeof(E));                                                       \
+        free(spare);                                                                                                 \
+    }
+#define RT_FIRST_WHOLE(x, y) (down ? (x) > (y) : (x) < (y))
+#define RT_FIRST_REAL(x, y) ((down ? (x) > (y) : (x) < (y)) || ((y) != (y) && (x) == (x)))          /* a NaN goes last either way */
+#define RT_FIRST_TEXT(x, y) (down ? rt_str_cmp(x, y) > 0 : rt_str_cmp(x, y) < 0)
+#define RT_FIRST_WHOLE_AT(x, y) RT_FIRST_WHOLE(d[x], d[y])
+#define RT_FIRST_REAL_AT(x, y) RT_FIRST_REAL(d[x], d[y])
+#define RT_FIRST_TEXT_AT(x, y) RT_FIRST_TEXT(d[x], d[y])
+#define RT_SORTS(KIND, T, FIRST)                                                                                     \
+    RT_MERGE_SORT(rt_sort_items_##KIND, T, T, FIRST)                                                                 \
+    RT_MERGE_SORT(rt_sort_places_##KIND, int64_t, T, FIRST##_AT)                                                     \
+    static void rt_sort_##KIND(T *a, int64_t n, bool down, int line) { rt_sort_items_##KIND(a, n, NULL, down, line); } \
+    static void rt_sort_index_##KIND(const T *d, int64_t n, int64_t *at, bool down, int line) {                      \
+        for (int64_t i = 0; i < n; i++) at[i] = i;                                                                   \
+        rt_sort_places_##KIND(at, n, d, down, line);                                                                 \
+        for (int64_t i = 0; i < n; i++) at[i]++;                                                                     \
+    }
+RT_SORTS(int, int64_t, RT_FIRST_WHOLE)
+RT_SORTS(int32, int32_t, RT_FIRST_WHOLE)
+RT_SORTS(int16, int16_t, RT_FIRST_WHOLE)
+RT_SORTS(int8, int8_t, RT_FIRST_WHOLE)
+RT_SORTS(real, double, RT_FIRST_REAL)
+RT_SORTS(real32, float, RT_FIRST_REAL)
+RT_SORTS(string, rt_str, RT_FIRST_TEXT)
 static inline void rt_free_string(rt_string_arr *a) {
     if (a->data) for (int64_t i = 0; i < a->n; i++) free(a->data[i].p);
     free(a->data); a->data = NULL; a->n = 0;
@@ -2271,10 +2330,21 @@ static rt_str rt_achar(int64_t i, int line) {
     char c = (char)i;
     return rt_str_new(&c, 1, line);
 }
-static double rt_random(void) {                       /* any generator will do: the numbers are never the same in two runs */
-    static uint64_t state = 0;
+static uint64_t rt_random_state = 0;                  /* 0: not seeded yet */
+/* `call seed(n)`: the same numbers follow in every run and on every computer. The seed is mixed first (splitmix64), so that seeds next
+   to each other give unlike numbers */
+static void rt_seed(int64_t n) {
+    uint64_t z = (uint64_t)n + UINT64_C(0x9E3779B97F4A7C15);
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    rt_random_state = z ? z : 1;
+}
+static double rt_random(void) {                       /* without a seed the numbers are never the same in two runs */
+    uint64_t state = rt_random_state;
     if (!state) { state = (uint64_t)time(NULL) * UINT64_C(0x9E3779B97F4A7C15) ^ (uint64_t)getpid() * UINT64_C(0xBF58476D1CE4E5B9); if (!state) state = 1; }
     state ^= state >> 12; state ^= state << 25; state ^= state >> 27;
+    rt_random_state = state;
     return (double)((state * UINT64_C(2685821657736338717)) >> 11) * (1.0 / 9007199254740992.0);
 }
 
