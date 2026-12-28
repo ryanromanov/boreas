@@ -1039,8 +1039,40 @@ Nothing is visible without a `use`. Importing a private or missing name is an
 error, an imported constant is read-only, and modules cannot import each other in
 a cycle. See `examples/modules.bor`.
 
+### Modules in files of their own
+
+A module can have its own file, so several programs can use it. The file has the module's name, in small letters, and is in the
+same folder as the program's file:
+
+    ! geometry.bor
+    module geometry
+      public function area(real :: r) -> real
+        return pi * r ** 2
+      end function
+    end module
+
+    ! main.bor
+    program demo
+      use geometry: area
+      println(area(2.0))
+    end program
+
+`boreas main.bor` finds geometry.bor by itself, and so do `boreas build`, `boreas check` and the language server. Nothing has to be
+listed, and a change in either file is seen the next time.
+
+- `use geometry` means the module `geometry` of the program's own file if it has one, and geometry.bor otherwise.
+- A module's file holds that one module and nothing else. It can use modules from other files, but not those inside the
+  program's file. Two different modules of one name in a program are an error.
+- An error in another file starts with its name: `error: geometry.bor, line 3: 'q' is not declared`.
+- `boreas check geometry.bor` checks a module by itself.
+- `use ieee` is for the whole program, and belongs in the program's own file.
+
+### Types of the same name
+
 Two modules may each have a record or an interface of the same name. They are different types: a `point` of one module cannot be stored
 in, or passed as, a `point` of the other, and mixing them up is an error reported before running.
+
+### Module variables
 
 A module can also hold variables. They keep their value between calls, and every write
 to one is marked with `@`, the same mark that marks a write to an `out` parameter:
@@ -1144,7 +1176,8 @@ the conversion written out (`int8 :: b = n`), or a division of whole numbers who
 (`real :: avg = total / count`; see Number kinds for both). `boreas FILE.bor` and `boreas build` stop at the first of these mistakes (undeclared names and misused calls as well as type errors; by line) before the program runs, so none of it runs, even when the mistake is in a procedure that is never called; the message is the same one, `error: line N: ...`, with exit status 1. Errors print as `file:line:col: message`
 (column 1 when the error has no column) and the exit status is 1; a clean file prints
 nothing and exits 0. `--json` prints `{"file": ..., "errors": [{"line", "col", "message"}], "warnings": [...]}`,
-the warnings in the same form.
+the warnings in the same form. A mistake in another file of the program (see Modules) is printed with that file's name and line;
+in the JSON it is at the `use` that leads to the file, with `geometry.bor, line 3: ` before the message.
 
 It also warns about a variable that is declared in a program or procedure and never used:
 `file:line:col: warning: 'total' is never used`. Storing into a variable, or into an element or field of it, is not a use;
@@ -1180,6 +1213,8 @@ keywords, types, built-ins, the names declared in the file, and record fields af
 It also answers go to definition (a name's declaration in the file, including record fields
 and imported module names) and hover (the declaration, or "built-in function"), and formats
 a document the way `boreas fmt` does, with the indent width and tabs or spaces the editor sends.
+A mistake in another file of the program is shown at the `use` that leads to it, also when that file is open and not saved yet.
+Completion, go to definition and hover look in the document itself only.
 Point any editor with LSP support at that command for `.bor` files.
 [Graupel](https://github.com/ryanromanov/graupel), a Mac editor, finds it by itself;
 `editors/graupel` has its Run, Check and Convert scripts.

@@ -21,6 +21,7 @@ from .parser import (Close, Gen, Where, Allocate, Apply, ArrayLit, Assign, Bool,
 from .effects import CHANGES, Effects, mark_problem, root_of
 from .values import NEED_NULL, TEXT, conformance, text_null
 from .kinds import INT_BITS, INT_RANGE
+from .lexer import FILE_LINES
 from .tree import declared_before, bodies, statements_in, walk
 from .typecheck import infer
 from .types import Type, NULL
@@ -4869,12 +4870,12 @@ class Compiler:
             k = self.loop_var()
             self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) rt_str_set(&{view}.data[{k}], {one}, {line});")
         elif v.t.rank == 0:
-            atom = self.narrow(v.atom, v.t.kind, ft.kind, line, f"line {line}")
+            atom = self.narrow(v.atom, v.t.kind, ft.kind, line, f"line {line % FILE_LINES}")
             k = self.loop_var()
             self.emit(f"for (int64_t {k} = 0; {k} < {view}.n; {k}++) {view}.data[{k}] = {atom};")
         else:
             self.emit(f"rt_same_shape({view}.shape, {view}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
-            self.copy_into(view, ft.kind, v, line, f"line {line}")
+            self.copy_into(view, ft.kind, v, line, f"line {line % FILE_LINES}")
 
     def field_offset(self, e):
         """Where the element `a.f[i, j]` lies in the array field `a.f`, each subscript checked as soon as it is worked out."""
@@ -4973,7 +4974,7 @@ class Compiler:
                 v = self.value(value)
                 self.emit(f"rt_{akind(Type(ftp.kind, 1))}_arr {view} = {self.view_of(f'{res}.m_{fname}', shape)};")
                 self.emit(f'rt_check_field_shape({view}.shape, {len(shape)}, {v.atom}.shape, {v.atom}.rank, "{fname}", "{e.name}", {self.line});')
-                self.copy_into(view, ftp.kind, v, self.line, f"line {self.line}")
+                self.copy_into(view, ftp.kind, v, self.line, f"line {self.line % FILE_LINES}")
                 continue
             atom = self.typed(value, ftp, f"field '{fname}' of {e.name}")
             self.store(f"{res}.m_{fname}", atom, skind(ftp))
@@ -6631,12 +6632,12 @@ class Compiler:
             return
         if t.rank == 0:
             if t.optional:                                              # absent unless given a value
-                atom = self.typed(s.init, t, f"line {line}") if s.init is not None else f"(({cscalar(t)}){{0}})"
+                atom = self.typed(s.init, t, f"line {line % FILE_LINES}") if s.init is not None else f"(({cscalar(t)}){{0}})"
                 self.store(name, atom, skind(t))
             elif s.init is not None and t.kind == "string":
-                self.emit(f"rt_str_set(&{name}, {self.typed(s.init, t, f'line {line}')}, {line});")
+                self.emit(f"rt_str_set(&{name}, {self.typed(s.init, t, f'line {line % FILE_LINES}')}, {line});")
             elif s.init is not None:
-                self.store(name, self.typed(s.init, t, f'line {line}'), skind(t))
+                self.store(name, self.typed(s.init, t, f'line {line % FILE_LINES}'), skind(t))
             elif isrec(t) and self.deep[t.name]:
                 self.emit(f"rt_free_rec_{t.name}(&{name}); {name} = d_{t.name}();")
             elif isrec(t):
@@ -6665,7 +6666,7 @@ class Compiler:
         if s.init is not None:
             v = self.value(s.init)
             if v.t.rank == 0:                                           # one value in every element
-                atom = self.narrow(v.atom, v.t.kind, t.kind, line, f"line {line}")
+                atom = self.narrow(v.atom, v.t.kind, t.kind, line, f"line {line % FILE_LINES}")
                 k = self.loop_var()
                 if t.kind == "string":
                     self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) rt_str_set(&{name}.data[{k}], {atom}, {line});")
@@ -6674,7 +6675,7 @@ class Compiler:
             else:
                 self.emit(f'rt_init_shape_error({v.atom}.shape, {v.atom}.rank, {name}.shape, {name}.rank, "{s.name}", {line});')
                 self.lit_null_check(s.init, line)
-                self.copy_into(name, t.kind, v, line, f"line {line}")
+                self.copy_into(name, t.kind, v, line, f"line {line % FILE_LINES}")
 
     def st_where(self, s):
         self.where_block(s, None)
@@ -6800,13 +6801,13 @@ class Compiler:
         if isinstance(target, FieldAccess) and target.chain and self.entry_map(target, True) is not None:     # r.m["a"][i] = x
             arr, i = self.map_element(target)
             kind = arr.t.kind
-            self.store(f"{arr.atom}.data[{i} - 1]", self.typed(s.value, Type(kind), f"line {line}"), kind)
+            self.store(f"{arr.atom}.data[{i} - 1]", self.typed(s.value, Type(kind), f"line {line % FILE_LINES}"), kind)
             return
         if isinstance(target, FieldAccess):
             ft = self.types[id(target)]
             lv = self.field_lvalue(target)
             off = self.last_offset
-            self.store(lv, self.typed(s.value, ft, f'line {line}'), skind(ft))
+            self.store(lv, self.typed(s.value, ft, f'line {line % FILE_LINES}'), skind(ft))
             self.last_offset = off
             self.out_mark(target)                                                   # now assigned
             return
@@ -6818,7 +6819,7 @@ class Compiler:
         if t.kind in COLLECTIONS and isinstance(target, Apply) and target.chain:      # m["a"][i] = x
             arr, i = self.map_element(target)
             kind = arr.t.kind
-            self.store(f"{arr.atom}.data[{i} - 1]", self.typed(s.value, Type(kind), f"line {line}"), kind)
+            self.store(f"{arr.atom}.data[{i} - 1]", self.typed(s.value, Type(kind), f"line {line % FILE_LINES}"), kind)
             return
         if t.kind in COLLECTIONS:
             m = self.vars[target.name][1]
@@ -6834,7 +6835,7 @@ class Compiler:
             return
         if isinstance(target, Apply):                                   # an element: its subscripts first
             lv = self.lvalue(target)
-            self.store(lv, self.typed(s.value, t.element(), f'line {line}'), skind(t))
+            self.store(lv, self.typed(s.value, t.element(), f'line {line % FILE_LINES}'), skind(t))
             return
         name = self.vars[target.name][1]
         if id(s.value) in self.opt_lits:                        # a = [k, 1]: the shape, then any absent item, then the store
@@ -6848,12 +6849,12 @@ class Compiler:
             self.conv.pop(id(pre), None)
             s = SimpleNamespace(target=target, value=pre, update=s.update, line=s.line)
         if t.kind == "string" and t.rank == 0 and not t.optional:
-            self.emit(f"rt_str_set(&{name}, {self.typed(s.value, t, f'line {line}')}, {line});")
+            self.emit(f"rt_str_set(&{name}, {self.typed(s.value, t, f'line {line % FILE_LINES}')}, {line});")
             if target.name in self.outs:
                 self.emit(f"*set_{target.name} = true;")
             return
         if t.rank == 0:
-            self.store(name, self.typed(s.value, t, f'line {line}'), skind(t))
+            self.store(name, self.typed(s.value, t, f'line {line % FILE_LINES}'), skind(t))
             if target.name in self.outs:
                 self.emit(f"*set_{target.name} = true;")
             if target.name in self.out_recs:
@@ -6893,20 +6894,20 @@ class Compiler:
             if v.t.rank == 0:
                 self.emit(f'rt_need_alloc({name}.data, "{target.name}", {line});')
         if v.t.rank == 0:
-            atom = self.narrow(v.atom, v.t.kind, t.kind, line, f"line {line}")
+            atom = self.narrow(v.atom, v.t.kind, t.kind, line, f"line {line % FILE_LINES}")
             k = self.loop_var()
             self.emit(f"for (int64_t {k} = 0; {k} < {name}.n; {k}++) {name}.data[{k}] = {atom};")
             return
         if target.name in self.allocs:                                  # becomes the value's shape (allocated or resized)
             new = self.tmp_array(t.kind, t.rank)
             self.emit(f"rt_like_{t.kind}(&{new}, {v.atom}.shape, {v.atom}.rank, {line});")
-            self.copy_into(new, t.kind, v, line, f"line {line}")
+            self.copy_into(new, t.kind, v, line, f"line {line % FILE_LINES}")
             self.emit(f"rt_free_{t.kind}(&{name});")
             self.emit(f"{name} = {new};")
             self.emit(f"{new}.data = NULL;                                  /* now owned by {name} */")
             return
         self.emit(f"rt_same_shape({name}.shape, {name}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
-        self.copy_into(name, t.kind, v, line, f"line {line}")
+        self.copy_into(name, t.kind, v, line, f"line {line % FILE_LINES}")
 
     def assign_section(self, s, t):
         """`a[2:4, j] = value`: the section is worked out first, then the value, then the shapes must agree (a single
@@ -6916,7 +6917,7 @@ class Compiler:
         slices = [p for p in plan if p[0] == "s"]
         v = self.record_array(s.value, t) if isrec(t) else self.value(s.value)
         arr = self.vars[target.name][1]
-        what = f"line {line}"
+        what = f"line {line % FILE_LINES}"
         if isrec(t):                                                    # a copy of all of it first: it may be a part of this array
             held = self.tmp_array(akind(t), max(v.t.rank, 1))
             count = "1, 1, 1" if v.t.rank == 0 else self.extents(v)
@@ -7279,13 +7280,13 @@ class Compiler:
         self.emit(f"int64_t i{ident} = lo{ident};")
         self.emit(f"while (st{ident} > 0 ? i{ident} <= hi{ident} : i{ident} >= hi{ident}) {{")
         self.depth += 1
-        self.emit(f"{var} = {self.narrow(f'i{ident}', 'int', t.kind, line, f'line {line}')};")
+        self.emit(f"{var} = {self.narrow(f'i{ident}', 'int', t.kind, line, f'line {line % FILE_LINES}')};")
         self.block(s.body)
         self.emit(f"cycle{ident}: ;")
         self.emit(f"i{ident} = i{ident} + st{ident};")
         self.depth -= 1
         self.emit("}")
-        self.emit(f"{var} = {self.narrow(f'i{ident}', 'int', t.kind, line, f'line {line}')};")    # one step past the range
+        self.emit(f"{var} = {self.narrow(f'i{ident}', 'int', t.kind, line, f'line {line % FILE_LINES}')};")    # one step past the range
         self.emit(f"exit{ident}: ;")
         self.loops.pop()
 
@@ -7963,6 +7964,9 @@ class Compiler:
             flags.append("#define BOREAS_RELEASE 1")
         if self.unit.ieee:
             flags.append("#define BOREAS_IEEE 1")
+        if self.unit.files:
+            flags.append(f"#define BOREAS_FILE_LINES {FILE_LINES}")
+            flags.append(f"#define BOREAS_FILES {', '.join(c_string(name) for name in self.unit.files)}")
         if sys.version_info < (3, 12):                      # math.hypot's algorithm is the older one there
             flags.append("#define BOREAS_PY_HYPOT_OLD 1")
         iprotos, ibodies = self.interface_code()

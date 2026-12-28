@@ -24,6 +24,12 @@ typedef __int128 rt_i128;
 static void rt_fail(int line, const char *fmt, ...) __attribute__((noreturn, format(printf, 2, 3)));
 static void rt_fail(int line, const char *fmt, ...) {
     fflush(stdout);
+#ifdef BOREAS_FILES                          /* a program in several files: which one a line is in (files.py) */
+    static const char *const files[] = {BOREAS_FILES};
+    if (line > BOREAS_FILE_LINES)
+        fprintf(stderr, "error: %s, line %d: ", files[line / BOREAS_FILE_LINES - 1], line % BOREAS_FILE_LINES);
+    else
+#endif
     fprintf(stderr, "error: line %d: ", line);
     va_list ap;
     va_start(ap, fmt);

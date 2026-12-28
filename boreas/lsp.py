@@ -2,21 +2,31 @@
 errors `boreas check` finds as diagnostics, whenever a document is opened or changed. It also
 completes names (see completion.py) and formats documents (see formatter.py)."""
 import json
+import os
 import sys
+from .files import Files
 from .lexer import LangError
 
 PARSE_ERROR, METHOD_NOT_FOUND, INVALID_REQUEST, INVALID_PARAMS = -32700, -32601, -32600, -32602
 REQUEST_FAILED = -32803            # LSP: the request was valid but couldn't be carried out
 
 
-def diagnostics(src):
+def path_of(uri):
+    """The path of a `file:` URI; None for a document that is not a file (yet)."""
+    from urllib.parse import unquote, urlparse
+    parts = urlparse(uri)
+    return unquote(parts.path) if parts.scheme == "file" else None
+
+
+def diagnostics(src, path=None, read=None):
     """The LSP diagnostics for a document, [] when it is clean. A range covers the name when
     the error is about one; otherwise it runs from the error's column to the end of its line, or
-    covers the line if the error has no column."""
+    covers the line if the error has no column. `path`: its file, beside which the other files of the program
+    are found; `read(path)` gives their text."""
     from .cli import check_errors
     lines = src.split("\n")
     found = []
-    for line, col, msg, length in check_errors(src):
+    for line, col, msg, length in check_errors(src, path, read):
         row = min(max((line or 1) - 1, 0), len(lines) - 1)
         text = lines[row].rstrip("\r")
         start = (col or 1) - 1
@@ -72,8 +82,28 @@ class Server:
 
     def publish(self, uri):
         self.send({"method": "textDocument/publishDiagnostics",
-                   "params": {"uri": uri, "diagnostics": diagnostics(self.docs[uri])
+                   "params": {"uri": uri, "diagnostics": diagnostics(self.docs[uri], path_of(uri), self.read)
                               if uri in self.docs else []}})
+
+    def read(self, path):
+        """The text of a file: that of the open document, which may not be saved yet, or else what is on the disk."""
+        from .files import read_text
+        for uri, text in self.docs.items():
+            if path_of(uri) == path:
+                return text
+        return read_text(path)
+
+    def publish_all(self, uri):
+        """The diagnostics of a document that changed, and of the open ones that use its file."""
+        self.publish(uri)
+        path = path_of(uri)
+        if path is None:
+            return
+        folder, name = os.path.split(path)
+        for other in [u for u in self.docs if u != uri]:
+            its = path_of(other)
+            if its is not None and os.path.dirname(its) == folder and any(f == name for f, _ in Files(self.docs[other], its, self.read).everything()):
+                self.publish(other)
 
     # --- handlers ----------------------------------------------------------
     def handle(self, msg):
@@ -94,17 +124,17 @@ class Server:
         elif method == "textDocument/didOpen":
             doc = params["textDocument"]
             self.docs[doc["uri"]] = doc["text"]
-            self.publish(doc["uri"])
+            self.publish_all(doc["uri"])
         elif method == "textDocument/didChange":
             uri = params["textDocument"]["uri"]
             changes = params.get("contentChanges") or []
             if changes:                   # full-document sync: the last change is the whole text
                 self.docs[uri] = changes[-1]["text"]
-                self.publish(uri)
+                self.publish_all(uri)
         elif method == "textDocument/didClose":
             uri = params["textDocument"]["uri"]
             self.docs.pop(uri, None)
-            self.publish(uri)             # clears the squiggles
+            self.publish_all(uri)         # clears the squiggles
         elif method == "textDocument/completion":
             from .completion import completions
             pos = params["position"]
