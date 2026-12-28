@@ -212,9 +212,12 @@ class Walker:
                     self.report(s.name, s.line, s.col, problem)
             elif s.name not in self.scope.funcs and s.name not in self.variables and s.name not in SUBROUTINE_BUILTINS:
                 self.report(s.name, s.line, s.col, f"unknown subroutine '{s.name}'")
-            elif s.name in SUBROUTINE_BUILTINS and s.name not in self.scope.funcs and s.name not in self.variables:
+            elif s.name in SUBROUTINE_BUILTINS and s.name not in self.scope.funcs and (s.name == "seed" or s.name not in self.variables):
                 marks = s.marks or [False] * len(s.args)
-                if s.args and not marks[0]:
+                if s.name == "seed":
+                    if any(marks):
+                        self.report(s.name, s.line, s.col, "seed does not change its argument: write call seed(n), without '@'")
+                elif s.args and not marks[0]:
                     self.report(s.name, s.line, s.col, f"{s.name} changes its first argument, so mark it: "
                                                        f"call {s.name}(@{expr_text(s.args[0])}, ...)")
             elif s.name in self.scope.funcs and s.name not in self.variables and self.scope.funcs[s.name].is_sub:

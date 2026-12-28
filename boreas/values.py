@@ -537,6 +537,28 @@ def _cshift(a, shift, dim=1):
     return Array(a.shape, out)
 
 
+def _sorted_places(name, a, descending):
+    """The places (from 0) of the elements of the vector `a` in order. Equal elements keep the order they had, also with the
+    largest first, and a NaN goes last either way."""
+    _need_array(name, a, rank=(1,))
+    wrong = next((x for x in a.data if isinstance(x, (bool, complex)) or not isinstance(x, (int, float, str))), None)
+    if wrong is not None:
+        raise LangError(f"{name}() needs numbers or strings that can be ordered, got {type_of(wrong)}s")
+    if not isinstance(descending, bool):
+        raise LangError(f"{name}(): descending must be true or false, got {type_of(descending)}")
+    places = [i for i, x in enumerate(a.data) if x == x]
+    return sorted(places, key=lambda i: a.data[i], reverse=descending) + [i for i, x in enumerate(a.data) if x != x]
+
+
+def _sort(a, descending=False):
+    return Array(a.shape, [a.data[i] for i in _sorted_places("sort", a, descending)]) if isinstance(a, Array) else _need_array("sort", a)
+
+
+def _sort_index(a, descending=False):
+    places = _sorted_places("sort_index", a, descending)
+    return Array((len(places),), [i + 1 for i in places])
+
+
 def _dot_product(a, b):
     _need_array("dot_product", a, rank=(1,))
     _need_array("dot_product", b, rank=(1,))
@@ -1378,11 +1400,11 @@ BUILTINS = {
     "fixed": _fixed, "tf": _tf, "scientific": _scientific, "general": _general, "right": _pad("right"), "left": _pad("left"), "repeat": _repeat,
     "len": _len, "achar": _achar, "iachar": _iachar,
     "text": None,                                     # (see call_builtin)
-    "random": None, "argument": None, "argument_count": None, "read_line": None,      # only known when the program runs
+    "random": None, "clock": None, "argument": None, "argument_count": None, "read_line": None,      # only known when the program runs
     "nan": lambda: float("nan"), "infinity": lambda: kinds.INF,
     "open": None, "try_open": None, "exists": None,
     "size": _size, "shape": _shape, "reshape": _reshape, "matmul": _matmul,
-    "flatten": _flatten, "transpose": _transpose, "cshift": _cshift, "dot_product": _dot_product, "allocated": _allocated, "present": _present, "need": _need,
+    "flatten": _flatten, "transpose": _transpose, "cshift": _cshift, "sort": _sort, "sort_index": _sort_index, "dot_product": _dot_product, "allocated": _allocated, "present": _present, "need": _need,
     "sum": _reduce("sum", _plain_sum, numbers=True), "maxval": _reduce("maxval", max, numbers=True, nonempty=True),
     "minval": _reduce("minval", min, numbers=True, nonempty=True),
     "any": _reduce("any", any), "all": _reduce("all", all),
@@ -1496,10 +1518,12 @@ def ieee_math(name, args, err):
     return float("nan")
 
 
-SUBROUTINE_BUILTINS = {"add", "remove"}              # `call add(set, x)`, `call remove(map_or_set, key)`
+SUBROUTINE_BUILTINS = {"add", "remove", "seed"}      # `call add(@set, x)`, `call remove(@map_or_set, key)`, `call seed(42)`
+NAMED_ARGUMENTS = {"sort": "descending", "sort_index": "descending"}      # the built-ins with an argument that is written with its name
+YIELDING = {"sort", "sort_index", "clock"}           # a struct may have the name of one of these (they came later): the program's own wins
 
 
-PURE_BUILTINS = (set(BUILTINS) | set(ELEMENTAL)) - {"allocated", "present", "random", "read_line", "argument", "open", "try_open", "exists",
+PURE_BUILTINS = (set(BUILTINS) | set(ELEMENTAL)) - {"allocated", "present", "random", "clock", "read_line", "argument", "open", "try_open", "exists",
                                                     "argument_count"}
 
 

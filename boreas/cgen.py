@@ -37,7 +37,7 @@ COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product"
               "shape", "flatten", "text", "real64", "pack", "merge", "spread", "cshift", "findloc", "lbound", "ubound"}                      # the built-in functions that take a complex value
 CSCALAR = {"int": "int64_t", "int32": "int32_t", "int8": "int8_t", "int16": "int16_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
 CONVERSIONS = {"to_integer": "int", "to_real": "real", "to_logical": "logical"}      # text to an optional number or logical
-MORETEXT = {"join", "field", "achar", "random"}           # text pieces, joined text, a character, a random number
+MORETEXT = {"join", "field", "achar", "random", "clock"}  # text pieces, joined text, a character, a random number, the time
 FILEFUNCS = {"open", "try_open", "read_line"}                      # a file is opened; a line is read from it (or from the input)
 TEXTARR = {"split", "fields"}                         # text to an array of texts
 STRFUNCS = {"trim", "upper", "lower", "len", "len_trim", "repeat", "contains", "starts_with", "ends_with", "index", "scan", "verify", "replace", "adjustl", "adjustr", "iachar"} | set(CONVERSIONS)
@@ -58,7 +58,7 @@ BESSEL = {"bessel_j0": "j0", "bessel_j1": "j1", "bessel_y0": "y0", "bessel_y1": 
 SYSTEM = {"exists", "argument_count", "argument"}      # the file system and the command line
 COLLFUNCS = {"has", "get", "keys", "values"}        # of a map or set
 MOVES = {"reshape", "transpose", "flatten", "shape", "cshift", "lbound", "ubound", "pack", "spread"}      # functions that only move the elements of an array: structs too
-ARRAY_FUNCTIONS = {"reshape", "transpose", "flatten", "shape", "merge", "any", "all", "count", "maxloc", "minloc", "findloc", "cshift", "lbound", "ubound", "pack", "spread"}
+ARRAY_FUNCTIONS = {"reshape", "transpose", "flatten", "shape", "merge", "any", "all", "count", "maxloc", "minloc", "findloc", "cshift", "lbound", "ubound", "pack", "spread", "sort", "sort_index"}
 BUILTINS |= STRFUNCS | FORMATFUNCS | TEXTARR | FILEFUNCS | MORETEXT
 BUILTINS |= {"cmplx"} | ELEMENTAL1 | ELEMENTAL2 | CONSTANTS | ARRAY_FUNCTIONS | set(BITFUNCS) | SPECIALS | FLOATTESTS | OTHERS | COLLFUNCS | set(BESSEL) | SYSTEM
 SINGLE_LIBM = {"sin": "sinf", "cos": "cosf", "tan": "tanf", "exp": "expf", "log": "logf", "log10": "log10f", "asin": "asinf",
@@ -273,6 +273,7 @@ class Compiler:
         self.module_colls = {}
         self.map_subs = {}              # the `r.m[key]` nodes seen while checking, and the map each one is
         self.entry_maps = {}            # the `g[key]` nodes (and `g[key][i]`) of a map of sets or arrays, likewise
+        self.seed_calls = set()         # the `call seed(n)` statements that mean the built-in one
         self.coll_calls = set()         # the `call add(...)` and `call remove(...)` statements that mean the built-in ones
         self.checked = False            # everything has been checked: what is left is writing the C
         self.temps = []                 # array temporaries of the statement being written (freed after it)
@@ -1323,6 +1324,11 @@ class Compiler:
                 self.check_where(s, fixed, body, f)
             elif kind is Call and self.is_coll_call(s):
                 self.check_coll_call(s)
+            elif kind is Call and s.receiver is None and s.name == "seed" and self.fn(s.name) is None:       # the built-in one
+                t = self.types.get(id(s.args[0])) if len(s.args) == 1 else None
+                if t is None or t.kind not in WHOLE or t.rank != 0 or t.optional:
+                    self.refuse("seed of anything but a whole number", s)
+                self.seed_calls.add(id(s))
             elif kind is Call:
                 callee, args = self.call_target(s)          # (not `f`: that is the procedure this body belongs to)
                 if callee is None:
@@ -2146,7 +2152,8 @@ class Compiler:
                 shared = effects.module_vars(f, self.linked.scopes[id(f)])
                 writes[id(f)], calls[id(f)] = set(effects.direct[id(f)]), []
                 for n in walk(f.body):
-                    if not isinstance(n, Call) or n.receiver is None and n.name in ("add", "remove"):
+                    if not isinstance(n, Call) or n.receiver is None and (n.name in ("add", "remove") or n.name == "seed"
+                            and n.name not in self.linked.scopes[id(f)].funcs and all(p[1] != n.name for p in f.params)):
                         continue
                     targets = self.callees(n, f)
                     if targets is None:
@@ -3195,7 +3202,7 @@ class Compiler:
                         continue                                    # (check_builtin looks at it)
                     if at is not None and at.kind == "string" and at.rank > 0:
                         if e.name not in ("size", "join", "maxloc", "minloc", "findloc", "cshift", "text", "reshape", "transpose",
-                                          "flatten", "shape", "lbound", "ubound", "pack", "spread"):
+                                          "flatten", "shape", "lbound", "ubound", "pack", "spread", "sort", "sort_index"):
                             self.refuse(f"an array of texts as an argument of '{e.name}'", e)
                         continue
                     if e.name in ("findloc", "spread") and at is not None and at.kind == "string" and at.rank == 0 and not at.optional:
@@ -3424,7 +3431,7 @@ class Compiler:
             ts = [self.types[id(a)] for a in e.args]
             whole = lambda t: t.kind in WHOLE and t.rank == 0 and not t.optional
             plain = lambda t: t.kind == "string" and t.rank == 0 and not t.optional
-            if name == "random":
+            if name in ("random", "clock"):
                 ok = not ts
             elif name == "achar":                             # (an optional one: present, or Boreas's message)
                 ok = len(ts) == 1 and (whole(ts[0]) or ts[0].kind in WHOLE and ts[0].rank == 0)
@@ -3632,6 +3639,10 @@ class Compiler:
             if ts[1].optional:
                 self.opt_ok.add(id(e.args[1]))                       # (an absent one is nowhere)
             self.check_loc_options(e, e.args[2:], ts[2:], ranks)
+        elif name in ("sort", "sort_index"):
+            if len(e.args) not in (1, 2) or ranks[0] != 1 or ts[0].kind not in (*NUMERIC, "string") \
+                    or len(e.args) == 2 and (ts[1].kind != "logical" or ranks[1] != 0 or ts[1].optional):
+                self.refuse(f"{name}() of anything but a vector of numbers or texts", e)
         elif name == "cshift":
             if len(e.args) not in (2, 3) or ranks[0] not in (1, 2) or ranks[1] != 0 or ts[1].kind not in WHOLE:
                 self.refuse("cshift() of anything but a vector or matrix and a whole-number shift", e)
@@ -5548,6 +5559,19 @@ class Compiler:
             m = f"{mask.atom}.data[{k}]" if mask.t.rank > 0 else mask.atom
             self.emit(f"for (int64_t {k} = 0; {k} < {res}.n; {k}++) " + self.put(f"{res}.data[{k}]", kind, f"({m} ? {pick(a)} : {pick(b)})"))
             return V(Type(a.t.kind if isrec(a.t) else kind, arrays[0].t.rank, False, a.t.name), res)
+        if name in ("sort", "sort_index"):
+            kind, down = akind(a.t), vals[1].atom if len(vals) > 1 else "false"
+            data = a.atom
+            if name == "sort" or a.src and a.src != a.t.kind:            # a copy of its own, in the kind that is wanted
+                data, k = self.array_like(V(a.t, a.atom), kind), self.loop_var()
+                self.emit(f"for (int64_t {k} = 0; {k} < {data}.n; {k}++) " + self.put(f"{data}.data[{k}]", kind, self.elem(a, k)))
+            if name == "sort":
+                self.emit(f"rt_sort_{kind}({data}.data, {data}.n, {down}, {line});")
+                return V(Type(a.t.kind, 1), data)
+            res = self.tmp_array("int", 1)
+            self.emit(f"rt_alloc_int(&{res}, 1, {data}.n, 1, 1, {line});")
+            self.emit(f"rt_sort_index_{kind}({data}.data, {data}.n, {res}.data, {down}, {line});")
+            return V(Type("int", 1), res)
         if name == "cshift":
             shift = self.cast(vals[1].atom, vals[1].t.kind, "int")
             dim = e.args[2].value if len(e.args) == 3 else 1
@@ -5911,8 +5935,8 @@ class Compiler:
             else:
                 self.emit(f"{res}.has = rt_read_line(stdin, &{res}.v, false, {line});")
             return V(ot, res)
-        if name == "random":
-            return V(Type("real"), self.tmp("double", "rt_random()"))
+        if name in ("random", "clock"):
+            return V(Type("real"), self.tmp("double", f"rt_{name}()"))
         if name == "achar":
             v = self.value(e.args[0])
             return V(Type("string"), self.tmp_str(f"rt_achar({self.cast(v.atom, v.t.kind, 'int')}, {line})"))
@@ -7516,6 +7540,10 @@ class Compiler:
         self.emit(f"rt_file_close({self.value(s.file).atom}, {self.line});")
 
     def st_call(self, s):
+        if id(s) in self.seed_calls:
+            v = self.value(s.args[0])
+            self.emit(f"rt_seed({self.cast(v.atom, v.t.kind, 'int')});")
+            return
         if self.is_coll_call(s):
             t, m, mname = self.coll_ref(s.args[0])
             key = self.key_of(s.args[1], t)

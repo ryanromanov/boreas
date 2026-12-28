@@ -167,7 +167,15 @@ More string functions (none of them changes its argument):
   (0 for none; `true` as the last argument counts from the end). `adjustl(s)` and `adjustr(s)` move the text left or
   right inside the same length, as in Fortran.
 
-`random()` gives a real in `[0, 1)`. `argument_count()` is the number of command-line arguments after the
+`random()` gives a real in `[0, 1)`, different ones in every run. After `call seed(42)` the same numbers follow in every
+run and on every computer (any whole number will do), so a simulation or a test can be repeated.
+`clock()` is the time in seconds since the program started, for timing a piece of code:
+
+    real :: start = clock()
+    call simulate()
+    println("took", fixed(clock() - start, 3), "seconds")
+
+`argument_count()` is the number of command-line arguments after the
 program file and `argument(n)` the n-th one (`""` past the end; `argument(0)` is the program file):
 `boreas prog.bor --version`.
 
@@ -404,7 +412,21 @@ A generator is only allowed directly inside an array literal.
 default) or rows (`dim` 2) of a matrix. Elements pushed off one end come back at the other. It follows Fortran:
 `result[i]` is `a[i + shift]`, so a positive shift moves elements toward the start
 (`cshift([1, 2, 3, 4, 5], 2)` is `[3, 4, 5, 1, 2]`) and a negative one toward the end.
-Built in: `size`, `shape`, `reshape`, `matmul`, `transpose`, `cshift`, `dot_product`,
+
+`sort(a)` gives the elements of a one-dimensional array of numbers or strings in order, smallest first, and leaves `a` as
+it is (`a = sort(a)` sorts it in place); `sort(a, descending = true)` starts with the largest. `sort_index(a)` gives the
+positions instead, for putting one array in the order of another:
+
+    int[3] :: best = sort_index(score, descending = true)
+    do i = 1, 3
+      println(names[best[i]], score[best[i]])
+    end do
+
+Equal elements keep the order they had, NaN goes last, and strings go by their characters, so capitals come before small
+letters (`sort(["b", "a", "B"])` is `[B, a, b]`). A program's own procedure or struct called `sort`, `sort_index`, `clock` or
+`seed` comes before the built-in one.
+
+Built in: `size`, `shape`, `reshape`, `matmul`, `transpose`, `cshift`, `sort`, `sort_index`, `dot_product`,
 `sum`, `product`, `maxval`, `minval`, `any`, `all`, `count`, `maxloc`, `minloc`, `findloc`, `pack`, `merge`,
 `spread`, `norm2`, `lbound`, `ubound`, `flatten`, `max`, `min`, plus these, which apply to every element of an array:
 
@@ -1121,7 +1143,7 @@ values or arrays, passed `in`, `inout` or `out` (the last two in subroutines); a
 `in` arguments); also `size`, `maxval`, `minval`, `sum`, `product`,
 `dot_product` and `matmul` (arrays of whole numbers and reals, also of two kinds), the inverse and hyperbolic trigonometric functions, `atan2`,
 `erf`, `floor`, `ceiling`, `nint`, `aint`, `anint`, `sign`, `modulo`, `dim`, `int32`, `int64`, `real64`, `huge`, `epsilon`, `tiny`,
-and `reshape` (with the shape written out), `transpose`, `flatten`, `shape`, `merge`, `any`, `all`, `count`, `maxloc`,
+and `reshape` (with the shape written out), `transpose`, `flatten`, `shape`, `sort`, `merge`, `any`, `all`, `count`, `maxloc`,
 `minloc` (of vectors and matrices), `findloc`, `pack`, `spread`, `lbound`, `ubound` and `norm2` (added exactly, also of a `real32` array); the bit functions (`iand`, `ishft`, `btest`, `popcnt`, ... on whole numbers of every width), `to_integer`, `to_real` and `to_logical`, `nan`, `infinity`, `isnan` and `isinf` (also of an array, element by element); and structs whose fields are numbers, logicals, text or other structs (defaults, constructors with
 positional or named values, `p.x = ...`, `a.b.c`, printing, as `in` or `inout` parameters and as function results, as `out`
 parameters of a subroutine (assigned field by field, `@p.x = ...`, or whole; a field that is a struct is assigned through
