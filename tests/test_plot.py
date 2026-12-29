@@ -1,14 +1,14 @@
 """The plot module: the SVG files it writes, read back, and what it says about a chart it cannot draw."""
-import os, re, subprocess, sys, tempfile, unittest
+import math, os, re, subprocess, sys, tempfile, unittest
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SVG = "{http://www.w3.org/2000/svg}"
 
 
-def run(body, text=None):
-    """(exit code, what it printed, what it said was wrong, the picture or None) of a program with the chart c, saved as a.svg."""
-    source = text or "program t\n  use plot: chart\n  chart :: c\n" + "".join(f"  {b}\n" for b in body.strip().splitlines()) + '  call c.save("a.svg")\nend program\n'
+def run(body, text=None, kind="chart"):
+    """(exit code, what it printed, what it said was wrong, the picture or None) of a program with the chart (or map) c, saved as a.svg."""
+    source = text or f"program t\n  use plot: {kind}\n  {kind} :: c\n" + "".join(f"  {b}\n" for b in body.strip().splitlines()) + '  call c.save("a.svg")\nend program\n'
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "main.bor"), "w") as f:
             f.write(source)
@@ -108,10 +108,178 @@ class Drawing(unittest.TestCase):
         self.assertEqual(self.lines(svg)[1].get("d").count("M"), 2)
 
 
+def refusals(test, kind, before, cases):
+    """Each case is (body, what is said about it). They are one program, as building many takes long; its argument picks the case."""
+    source = f"program t\n  use plot: {kind}\n  {kind} :: c\n{before}" + "".join(
+        f'if argument(1) == "{k}" then\n{body}\nend if\n' for k, (body, _) in enumerate(cases)) + 'call c.save("a.svg")\nend program\n'
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "main.bor"), "w") as f:
+            f.write(source)
+        for k, (_, why) in enumerate(cases):
+            with test.subTest(why):
+                r = subprocess.run([sys.executable, "-m", "boreas", "main.bor", str(k)], cwd=d, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ROOT})
+                test.assertEqual((r.returncode, r.stdout, r.stderr, os.listdir(d)), (1, f"plot: {why}\n", "", ["main.bor"]))
+
+
+def rings(d):
+    """The polygons or lines of a path that has only M, L, H, V and Z in it."""
+    out = []
+    for letter, numbers in re.findall(r"([MLHVZ])([-\d. ]*)", d):
+        n = [float(x) for x in numbers.split()]
+        if letter == "M":
+            out.append([tuple(n)])
+        elif letter != "Z":
+            x, y = out[-1][-1]
+            out[-1].append({"L": tuple(n), "H": (n[0], y), "V": (x, n[0])}[letter])
+    return out
+
+
+def area(path):
+    """The area of polygons that do not overlap."""
+    return sum(abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(r, r[1:] + r[:1]))) / 2 for r in rings(path.get("d")))
+
+
+class Maps(unittest.TestCase):
+    GRID = """real[21] :: x = [1.0 * i do i = 0, 20]
+real[11] :: y = [2.0 * i do i = 0, 10]
+real[21, 11] :: v
+int :: i
+int :: j
+do j = 1, 11
+  do i = 1, 21
+    v[i, j] = FORMULA
+  end do
+end do
+"""
+
+    def draw(self, body, formula="x[i]", text=None):
+        code, out, err, svg = run(self.GRID.replace("FORMULA", formula) + body, text, "grid_map")
+        self.assertEqual((code, err), (0, ""), out)
+        return svg
+
+    def frame(self, svg):
+        r = next(r for r in svg.iter(SVG + "rect") if r.get("fill") == "none")
+        return [float(r.get(k)) for k in ("x", "y", "width", "height")]
+
+    def bands(self, svg):
+        return [p for p in svg.iter(SVG + "path") if (p.get("fill") or "").startswith("rgb")]
+
+    def contours(self, svg):
+        return [p for p in svg.iter(SVG + "path") if p.get("fill") == "none"]
+
+    def words(self, svg, **having):
+        return [t.text for t in svg.iter(SVG + "text") if all(t.get(k.replace("_", "-")) == v for k, v in having.items())]
+
+    def test_the_bands_of_a_slope(self):
+        svg = self.draw('c.color_step = 4.0\ncall @c.colors("a", x, y, v)')
+        x, y, w, h = self.frame(svg)
+        self.assertEqual(len(self.bands(svg)), 5)
+        for k, band in enumerate(self.bands(svg)):               # everything from 4k up: a slab of the frame
+            self.assertAlmostEqual(area(band) / (w * h), 1 - k / 5, delta=0.002)
+        self.assertEqual(self.words(svg, text_anchor="start"), ["0", "4", "8", "12", "16", "20"])
+        blocks = [r.get("fill") for r in svg.iter(SVG + "rect") if r.get("width") == "14"]
+        self.assertEqual(blocks, [b.get("fill") for b in self.bands(svg)])
+        self.assertEqual(len(set(blocks)), 5)
+
+    def test_bands_that_cut_the_cells(self):
+        svg = self.draw('c.color_step = 7.0\ncall @c.colors("a", x, y, v)', "x[i] + y[j]")
+        x, y, w, h = self.frame(svg)                             # x + y >= level on a square of side 20
+        for k, band in enumerate(self.bands(svg)):
+            level = 7 * k
+            share = 1 - level ** 2 / 800 if level <= 20 else (40 - level) ** 2 / 800
+            self.assertAlmostEqual(area(band) / (w * h), share, delta=0.003)
+
+    def test_a_ring(self):
+        svg = self.draw('call @c.contours("a", x, y, v, 50.0)', "(x[i] - 10.0) ** 2 + (y[j] - 10.0) ** 2")
+        x, y, w, h = self.frame(svg)
+        lines = self.contours(svg)
+        self.assertEqual(len(lines), 4)                          # 50, 100, 150 and 200 (its corners)
+        (ring,) = rings(lines[0].get("d"))
+        self.assertEqual(ring[0], ring[-1])
+        for px, py in ring:
+            far = math.hypot((px - x) / w * 20 - 10, (py - y) / h * 20 - 10)
+            self.assertAlmostEqual(far, 50 ** 0.5, delta=0.1)
+        self.assertEqual(len(rings(lines[2].get("d"))), 4)       # 150 only shows in the corners: four open lines
+        self.assertIn("50", self.words(svg, font_size="10"))
+
+    def test_contours_run_along_the_colors(self):
+        both = 'c.color_step = 5.0\ncall @c.colors("a", x, y, v)\ncall @c.contours("a", x, y, v, 5.0)'
+        svg = self.draw(both, "10.0 * sin(x[i]) * cos(y[j])")    # full of saddles
+        corners = {p for band in self.bands(svg) for r in rings(band.get("d")) for p in r}
+        lines = [p for line in self.contours(svg) for r in rings(line.get("d")) for p in r]
+        self.assertGreater(len(lines), 100)
+        self.assertEqual([p for p in lines if p not in corners], [])
+
+    def test_a_missing_value(self):
+        svg = self.draw('v[5, 5] = nan()\ncall @c.colors("a", x, y, v)\ncall @c.contours("a", x, y, v, 3.5)')
+        x, y, w, h = self.frame(svg)
+        self.assertAlmostEqual(area(self.bands(svg)[0]) / (w * h), 1 - 4 / 200, delta=0.002)
+        self.assertEqual([len(rings(p.get("d"))) for p in self.contours(svg)], [2, 1, 1, 1, 1])      # 3.5 runs into the hole
+
+    def test_the_same_from_north_to_south(self):
+        up = self.draw('call @c.colors("a", x, y, v)', "x[i] + 3.0 * y[j]")
+        down = self.draw('call @c.colors("a", x, y[11:1:-1], v[:, 11:1:-1])', "x[i] + 3.0 * y[j]")
+        self.assertEqual([p.get("fill") for p in self.bands(up)], [p.get("fill") for p in self.bands(down)])
+        for a, b in zip(self.bands(up), self.bands(down)):
+            self.assertAlmostEqual(area(a), area(b), delta=1.0)
+            self.assertEqual({p for r in rings(a.get("d")) for p in r if len(r) != 4}, {p for r in rings(b.get("d")) for p in r if len(r) != 4})
+
+    def test_below_and_above_a_middle(self):
+        svg = self.draw('c.middle = 12.0\nc.color_step = 4.0\ncall @c.colors("a", x, y, v)')
+        colors = [tuple(map(int, re.findall(r"\d+", b.get("fill")))) for b in self.bands(svg)]
+        self.assertEqual([r > b for r, g, b in colors], [False, False, False, True, True])
+        self.assertGreater(colors[2][1], colors[0][1])           # lightest beside the middle
+        self.assertGreater(colors[3][1], colors[4][1])
+
+    def test_low_and_high(self):
+        svg = self.draw('c.low = 5.0\nc.high = 15.0\nc.color_step = 5.0\ncall @c.colors("a", x, y, v)')
+        x, y, w, h = self.frame(svg)
+        self.assertEqual([round(area(b) / (w * h), 2) for b in self.bands(svg)], [1.0, 0.5])
+        self.assertEqual(self.words(svg, text_anchor="start"), ["5", "10", "15"])
+
+    def test_longitude_and_latitude(self):
+        body = 'c.lon_lat = true\ncall @c.colors("a", x + EAST, y + 30.0, v)'
+        west, east = (self.draw(body.replace("EAST", e)) for e in ("(-110.0)", "250.0"))
+        self.assertEqual(self.words(west), self.words(east))
+        self.assertIn("100\u00b0W", self.words(west))
+        self.assertIn("35\u00b0N", self.words(west))
+        x, y, w, h = self.frame(west)
+        self.assertAlmostEqual(w / h, math.cos(math.radians(40)), delta=0.01)
+        whole = self.draw('c.lon_lat = true\ncall @c.colors("a", 18.0 * x, 9.0 * y - 90.0, v)')
+        self.assertEqual(self.words(whole, text_anchor="middle")[1:], [w.replace("d", "\u00b0") for w in "0d 45dE 90dE 135dE 180d 135dW 90dW 45dW 0d".split()])
+
+    def test_one_value_everywhere(self):
+        svg = self.draw('call @c.colors("a", x, y, v)\ncall @c.contours("a", x, y, v)', "7.0")
+        self.assertEqual((len(self.contours(svg)), area(self.bands(svg)[0]) > 0), (0, True))
+
+    def test_the_example(self):
+        with open(os.path.join(ROOT, "examples", "weather_map.bor")) as f:
+            svg = self.draw("", text=f.read())
+        self.assertEqual(self.words(svg, font_size="10")[0], "996")
+
+    def test_what_cannot_be_drawn(self):
+        fill = 'call @c.colors("a", x, y, v)'
+        refusals(self, "grid_map", self.GRID.replace("FORMULA", "x[i]"), (
+                ("", "the map has no grid"),
+                ('call @c.colors("a", y, x, v)', "'a' has 11 x values and 21 y values, so its grid must be [11, 21], but it is [21, 11] (transpose(v) has these)"),
+                ('call @c.colors("a", x[1:3], y, v)', "'a' has 3 x values and 11 y values, so its grid must be [3, 11], but it is [21, 11]"),
+                ('call @c.colors("a", x[1:1], y, v[1:1, :])', "the grid of 'a' needs at least 2 x values and 2 y values"),
+                ('call @c.colors("a", abs(x - 5.0), y, v)', "the x values and the y values of 'a' must each go up all the way, or down all the way"),
+                (f"v = nan()\n{fill}", "'a' has no values"),
+                (f"{fill}\n{fill}", "a map shows the colors of one grid; draw 'a' with contours, or in another map"),
+                ('call @c.contours("a", x, y, v)\n' * 3, "a map can have the contours of 2 grids; draw 'a' in another map"),
+                ('call @c.contours("a", x, y, v, 0.0)', "the contour step of 'a' is 0.0, which does not suit values from 0.0 to 20.0"),
+                (f"c.color_step = 0.1\n{fill}", "color_step is 0.1, which does not suit values from 0.0 to 20.0 (up to 24 colors)"),
+                (f"c.low = 30.0\n{fill}", "low (30.0) must be less than high (20.0)"),
+                (f'c.hue = "pink"\n{fill}', "hue is 'pink', but must be 'blue' or 'orange'"),
+                ('c.lon_lat = true\ncall @c.colors("a", x, 5.0 * y, v)', "with lon_lat, y is the latitude, but it goes from 0.0 to 100.0"),
+                (f"c.width = 100\n{fill}", "a map must be at least 200 wide and 150 high")))
+
+
 class Refusing(unittest.TestCase):
     def test_what_cannot_be_drawn(self):
         line = 'call @c.line("a", [1, 2], [1, 2])'
-        for body, why in (
+        refusals(self, "chart", "", (
                 ('call @c.line("a", [1, 2, 3], [1, 2])', "line 'a' has 3 x values and 2 y values"),
                 ("c.width = 300", "the chart has no lines"),
                 ('call @c.line("a", [1.0], [nan()])', "the chart has no points"),
@@ -120,9 +288,7 @@ class Refusing(unittest.TestCase):
                 (f"c.y_min = 5.0\n{line}", "y_min (5.0) must be less than y_max (2.0)"),
                 (f"c.x_step = 0.0\n{line}", "x_step is 0.0, which does not suit an axis from 1.0 to 2.0"),
                 (f"c.x_step = 0.001\n{line}", "x_step is 0.001, which does not suit an axis from 1.0 to 2.0"),
-                (f'c.width = 200\n{line}\ncall @c.line("a name of some length", [1, 2], [1, 9])', "there is no room for the lines: make the chart larger, or its names shorter")):
-            with self.subTest(why):
-                self.assertEqual(run(body), (1, f"plot: {why}\n", "", None))
+                (f'c.width = 200\n{line}\ncall @c.line("a name of some length", [1, 2], [1, 9])', "there is no room for the lines: make the chart larger, or its names shorter")))
 
 
 if __name__ == "__main__":
