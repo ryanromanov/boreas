@@ -252,10 +252,78 @@ end do
         svg = self.draw('call @c.colors("a", x, y, v)\ncall @c.contours("a", x, y, v)', "7.0")
         self.assertEqual((len(self.contours(svg)), area(self.bands(svg)[0]) > 0), (0, True))
 
+    def barbs(self, winds, low=None):
+        """What is drawn for each wind (u, v), these side by side: (staff, barbs, triangles, is it a circle), as points around its
+        place. `low`: the lowest latitude, for a map with lon_lat."""
+        n = len(winds)
+        code, out, err, svg = run(f"""real[{n + 2}] :: x = [1.0 * i do i = 0, {n + 1}]
+real[3] :: y = [{low or 0.0}, {low or 0.0} + 1.0, {low or 0.0} + 2.0]
+real[{n + 2}, 3] :: u = nan()
+real[{n + 2}, 3] :: v = nan()
+c.lon_lat = {"false" if low is None else "true"}
+c.width = {80 * n + 200}
+c.barb_spacing = 10
+""" + "".join(f"u[{i}, 2] = {a}\nv[{i}, 2] = {b}\n" for i, (a, b) in enumerate(winds, 2)) + "call @c.barbs(x, y, u, v)\n", None, "grid_map")
+        self.assertEqual((code, err), (0, ""), out)
+        x, y, w, h = self.frame(svg)
+        ink, circles = "", ""
+        for p in svg.iter(SVG + "path"):
+            if p.get("stroke-width") == "1.2":
+                if p.get("fill") == "none":
+                    circles = p.get("d")
+                elif not ink:
+                    ink = p.get("d")
+        found = []
+        for i in range(1, n + 1):
+            px, py = x + w * i / (n + 1), y + h / 2
+            staff, barbs, triangles = None, [], []
+            for part in re.findall(r"M[^M]+", ink):
+                (points,) = rings(part)
+                near = [(a - px, b - py) for a, b in points]
+                if math.hypot(*near[0]) < 0.2:
+                    staff = near
+                elif math.hypot(*near[0]) < 45 and abs(near[0][0]) < 0.45 * w / (n + 1):
+                    (triangles if part.endswith("Z") else barbs).append(near)
+            found.append((staff, barbs, triangles, any(abs(float(a) + 3 - px) < 0.2 for a in re.findall(r"M([\d.]+) [\d.]+a", circles))))
+        return found
+
+    def test_the_strength_of_the_wind(self):
+        speeds = [0, 2, 3, 5, 10, 15, 25, 47, 48, 65, 115]
+        for speed, (staff, barbs, triangles, calm) in zip(speeds, self.barbs([(0.0, float(s)) for s in speeds])):
+            with self.subTest(speed):
+                self.assertEqual((calm, staff is None), (speed < 2.5, speed < 2.5))
+                worth = sum(10 if math.dist(*b) > 8 else 5 for b in barbs) + 50 * len(triangles)
+                self.assertEqual(worth, 5 * round(speed / 5) if speed > 2.5 else 0)
+
+    def test_where_it_comes_from_and_the_side(self):
+        winds = [(20.0, 0.0), (0.0, 20.0), (-20.0, 0.0), (0.0, -20.0)]                 # from the west, south, east and north
+        ends = [(-26, 0), (0, 26), (26, 0), (0, -26)]
+        sides = [(0, -1), (-1, 0), (0, 1), (1, 0)]                                     # the left of the wind, for the north
+        for low, sign in ((None, 1), (10.0, 1), (-30.0, -1)):
+            for (staff, barbs, _, _), end, side in zip(self.barbs(winds, low), ends, sides):
+                with self.subTest(f"{low} {end}"):
+                    self.assertEqual([round(c) for c in staff[1]], list(end))
+                    self.assertEqual(len(barbs), 2)
+                    for a, b in barbs:
+                        self.assertAlmostEqual((b[0] - a[0]) * side[0] + (b[1] - a[1]) * side[1], 10 * sign, delta=0.2)
+
+    def test_barbs_of_a_fine_grid(self):
+        svg = self.draw('c.barb_spacing = 60\ncall @c.barbs(x, y, v, v)', "1.0")                       # calm: circles
+        x, y, w, h = self.frame(svg)
+        circles = next(p for p in svg.iter(SVG + "path") if p.get("stroke-width") == "1.2" and p.get("fill") == "none")
+        places = [(float(a) + 3, float(b)) for a, b in re.findall(r"M([\d.]+) ([\d.]+)a", circles.get("d"))]
+        for coordinates, start, end in zip(zip(*places), (x, y), (x + w, y + h)):
+            steps = sorted(set(coordinates))
+            self.assertGreater(len(steps), 4)
+            self.assertGreaterEqual(min(b - a for a, b in zip(steps, steps[1:])), 59.8)
+            self.assertTrue(start + 25.9 <= steps[0] and steps[-1] <= end - 25.9)
+        self.assertIn("Wind (knots)", self.words(svg))
+
     def test_the_example(self):
         with open(os.path.join(ROOT, "examples", "weather_map.bor")) as f:
             svg = self.draw("", text=f.read())
-        self.assertEqual(self.words(svg, font_size="10")[0], "996")
+        self.assertIn("996", self.words(svg, font_size="10"))
+        self.assertIn("Wind (knots)", self.words(svg))
 
     def test_what_cannot_be_drawn(self):
         fill = 'call @c.colors("a", x, y, v)'
@@ -265,6 +333,9 @@ end do
                 ('call @c.colors("a", x[1:3], y, v)', "'a' has 3 x values and 11 y values, so its grid must be [3, 11], but it is [21, 11]"),
                 ('call @c.colors("a", x[1:1], y, v[1:1, :])', "the grid of 'a' needs at least 2 x values and 2 y values"),
                 ('call @c.colors("a", abs(x - 5.0), y, v)', "the x values and the y values of 'a' must each go up all the way, or down all the way"),
+                ('call @c.barbs(x, y, v, v[1:3, :])', "'v' has 21 x values and 11 y values, so its grid must be [21, 11], but it is [3, 11]"),
+                ('call @c.barbs(x, y, v, v)\n' * 2, "a map can have the barbs of one wind"),
+                ('c.barb_spacing = 0\ncall @c.barbs(x, y, v, v)', "barb_spacing is 0, but must be at least 10"),
                 (f"v = nan()\n{fill}", "'a' has no values"),
                 (f"{fill}\n{fill}", "a map shows the colors of one grid; draw 'a' with contours, or in another map"),
                 ('call @c.contours("a", x, y, v)\n' * 3, "a map can have the contours of 2 grids; draw 'a' in another map"),

@@ -1,4 +1,4 @@
-! A weather map: temperature in colors and pressure as contours, with the `plot` module that comes with Boreas.
+! A weather map: temperature in colors, pressure as contours and wind barbs, with the `plot` module that comes with Boreas.
 ! Run it with:  boreas examples/weather_map.bor      and then open weather_map.svg, in the folder you ran it from.
 
 program weather_map
@@ -8,6 +8,11 @@ program weather_map
   real[21] :: lat = [30.0 + 0.5 * i do i = 0, 20]
   real[31, 21] :: temperature
   real[31, 21] :: pressure
+  real[31, 21] :: u
+  real[31, 21] :: v
+  real :: east
+  real :: north
+  real :: strength
   int :: i
   int :: j
 
@@ -16,6 +21,12 @@ program weather_map
     do i = 1, 31
       pressure[i, j] = 1012.0 - 16.0 * exp(-((lon[i] + 100.0) ** 2 + 2.0 * (lat[j] - 36.0) ** 2) / 20.0) + 0.6 * (lon[i] + 98.0)
       temperature[i, j] = 34.0 - 2.2 * (lat[j] - 30.0) - 14.0 / (1.0 + exp(35.0 + 3.0 * sin(lon[i] / 3.0) - lat[j])) + 0.3 * (lon[i] + 98.0)
+      ! the wind goes around the low, against the clock, and a little inward
+      east = lon[i] + 100.0
+      north = lat[j] - 36.0
+      strength = 14.0 * exp(-(east ** 2 + north ** 2) / 30.0)
+      u[i, j] = -strength * (north + 0.4 * east) + 8.0
+      v[i, j] = strength * (east - 0.4 * north) + 6.0
     end do
   end do
 
@@ -25,6 +36,7 @@ program weather_map
   m.middle = 0.0                                 ! blue where it freezes
   call @m.colors("Temperature (&deg;C)", lon, lat, temperature)
   call @m.contours("Pressure (hPa)", lon, lat, pressure, 2.0)
+  call @m.barbs(lon, lat, u, v)                  ! knots
   call m.save("weather_map.svg")
   println("wrote weather_map.svg")
 end program

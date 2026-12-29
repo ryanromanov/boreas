@@ -12,6 +12,7 @@
 !     m.lon_lat = true
 !     call @m.colors("Temperature (&deg;C)", lon, lat, temps)
 !     call @m.contours("Pressure (hPa)", lon, lat, pressure, 4.0)
+!     call @m.barbs(lon, lat, u, v)              ! winds in knots
 !     call m.save("map.svg")
 !
 ! A value that is missing is nan(): the line or the map has a gap there. In a title, label or name, &deg; is the degree sign.
@@ -184,11 +185,21 @@ module plot
     real? :: step
   end struct
 
+  ! Winds: u toward the east, v toward the north, in knots.
+  struct wind
+    allocatable real[] :: x
+    allocatable real[] :: y
+    allocatable real[,] :: u
+    allocatable real[,] :: v
+  end struct
+
   ! The numbers on the contours: what they say, and where.
   struct notes
     allocatable real[] :: x
     allocatable real[] :: y
     allocatable string[] :: words
+    allocatable real[] :: busy_x                 ! points that the numbers keep away from: the wind barbs
+    allocatable real[] :: busy_y
   end struct
 
   ! The colors of a map: band k, of `bands`, goes from edge(k) to edge(k + 1).
@@ -237,7 +248,9 @@ module plot
     real? :: color_step                          ! between two colors
     string :: hue = "blue"                       ! or "orange", when there is no middle
     allocatable layer[] :: filled
+    int :: barb_spacing = 40                     ! wind barbs are at least this far apart
     allocatable layer[] :: lines
+    allocatable wind[] :: winds
 
     ! Colors for the values v, with a scale beside the map.
     subroutine colors(inout self, string :: name, real[] :: x, real[] :: y, real[,] :: v)
@@ -267,6 +280,16 @@ module plot
         call fail("a map can have the contours of 2 grids; draw '" + name + "' in another map")
       end if
       @self.lines = [self.lines, g]
+    end subroutine
+
+    ! Wind barbs, for a wind that blows u knots toward the east and v knots toward the north.
+    subroutine barbs(inout self, real[] :: x, real[] :: y, real[,] :: u, real[,] :: v)
+      call check_grid("u", x, y, u)
+      call check_grid("v", x, y, v)
+      if allocated(self.winds) then
+        call fail("a map can have the barbs of one wind")
+      end if
+      @self.winds = [wind(x, y, u, v)]
     end subroutine
 
     subroutine save(self, string :: path)
@@ -302,6 +325,12 @@ module plot
       if allocated(self.lines) then
         all = [all, self.lines]
       end if
+      if allocated(self.winds) then              ! (only its x and y matter here)
+        all = [all, layer("wind", self.winds[1].x, self.winds[1].y, self.winds[1].u, null)]
+        if self.barb_spacing < 10 then
+          call fail("barb_spacing is " + text(self.barb_spacing) + ", but must be at least 10")
+        end if
+      end if
       if size(all) == 0 then
         call fail("the map has no grid")
       end if
@@ -326,7 +355,7 @@ module plot
         left_edge = left_edge + 22.0
       end if
       right_edge = right_edge - beside
-      if allocated(self.lines) then
+      if allocated(self.lines) or allocated(self.winds) then
         top = top + 20.0
       end if
       if self.lon_lat then                       ! a kilometre is as long to the north as to the east, in the middle of the map
@@ -358,9 +387,15 @@ module plot
         writeln(f, "<text transform='translate(" + place(right_edge + beside) + " " + place((top + bottom) / 2.0) + ") rotate(-90)' text-anchor='middle'>" + &
           safe(self.filled[1].name) + "</text>")
       end if
+      real :: x = left_edge
       if allocated(self.lines) then
-        call draw_contours(f, self.lines, across, up)
-        real :: x = left_edge
+        notes :: said
+        said.busy_x = []
+        said.busy_y = []
+        if allocated(self.winds) then
+          (said.busy_x, said.busy_y) = staffs(self.winds[1], across, up, 1.0 * self.barb_spacing)
+        end if
+        call draw_contours(f, self.lines, across, up, said)
         do i = 1, size(self.lines)
           writeln(f, "<path d='M" + place(x) + " " + place(top - 14.0) + "h22' stroke='" + ink + "'" + dashes(i) + "/>")
           call put(f, x + 28.0, top - 10.0, "start", self.lines[i].name)
@@ -368,6 +403,13 @@ module plot
         end do
       end if
       call draw_frame(f, across, up, self.lon_lat)
+      if allocated(self.winds) then
+        call draw_barbs(f, self.winds[1], across, up, self.lon_lat, 1.0 * self.barb_spacing)
+        call open_barbs(f, "ink")
+        write(f, barb(x + 26.0, top - 12.0, 15.0, 0.0, false))
+        writeln(f, "'/>")
+        call put(f, x + 34.0, top - 10.0, "start", "Wind (knots)")
+      end if
       if self.x_label /= "" then
         call put(f, (left_edge + right_edge) / 2.0, bottom + 38.0, "middle", self.x_label)
       end if
@@ -857,8 +899,8 @@ module plot
     return " stroke-dasharray='5 3'"
   end function
 
-  subroutine draw_contours(file :: f, layer[] :: layers, axis :: across, axis :: up)
-    notes :: said
+  subroutine draw_contours(file :: f, layer[] :: layers, axis :: across, axis :: up, notes :: around)
+    notes :: said = around
     real :: lo
     real :: hi
     real :: by
@@ -1024,8 +1066,8 @@ module plot
         long = long + hypot(px[k] - px[k - 1], py[k] - py[k - 1])
       end do
       if long > 90.0 + 2.0 * letter * len(words) then
-        do k = 1, 9
-          spot = from + (ends[i] - from) * (5 + (k / 2) * merge(1, -1, mod(k, 2) == 0)) / 10
+        do k = 1, 39
+          spot = from + (ends[i] - from) * (20 + (k / 2) * merge(1, -1, mod(k, 2) == 0)) / 40
           if is_free(said, px[spot], py[spot], letter * len(words), across, up) then
             @said.x = [said.x, px[spot]]
             @said.y = [said.y, py[spot]]
@@ -1049,7 +1091,142 @@ module plot
         return false
       end if
     end do
+    do i = 1, size(said.busy_x)
+      if abs(said.busy_x[i] - x) < wide / 2.0 + 8.0 and abs(said.busy_y[i] - y) < 13.0 then
+        return false
+      end if
+    end do
     return true
+  end function
+
+  ! ---- wind barbs --------------------------------------------------------------------------------------------------
+
+  ! The places in x whose points on the picture are at least `apart` from one another, and not at the very edge.
+  function spread_out(real[] :: x, axis :: a, real :: apart) -> int[]
+    allocatable int[] :: chosen
+    real :: p
+    real :: last = -infinity()
+    real :: from = min(a.start, a.stop_at) + 26.0
+    real :: to = max(a.start, a.stop_at) - 26.0
+    int :: n = 0
+    int :: i
+    int :: k
+    allocate chosen[size(x)]
+    do k = 1, size(x)
+      i = k
+      if a.at(x[size(x)]) < a.at(x[1]) then      ! always from left to right, or from top to bottom
+        i = size(x) + 1 - k
+      end if
+      p = a.at(x[i])
+      if p >= from and p <= to and p - last >= apart - 0.01 then
+        n = n + 1
+        chosen[n] = i
+        last = p
+      end if
+    end do
+    return chosen[1:n]
+  end function
+
+  ! Three points on the staff of each barb.
+  function staffs(wind :: w, axis :: across, axis :: up, real :: apart) -> (real[] :: x, real[] :: y)
+    allocatable int[] :: columns
+    allocatable int[] :: rows
+    allocatable real[] :: x
+    allocatable real[] :: y
+    real :: speed
+    int :: n = 0
+    int :: i
+    int :: j
+    int :: k
+    columns = spread_out(w.x, across, apart)
+    rows = spread_out(w.y, up, apart)
+    allocate x[3 * size(columns) * size(rows)]
+    allocate y[size(x)]
+    do j in rows
+      do i in columns
+        if known(w.u[i, j], w.v[i, j]) then
+          speed = max(hypot(w.u[i, j], w.v[i, j]), 0.1)
+          do k = 0, 2
+            n = n + 1
+            x[n] = across.at(w.x[i]) - 13.0 * k * w.u[i, j] / speed
+            y[n] = up.at(w.y[j]) + 13.0 * k * w.v[i, j] / speed
+          end do
+        end if
+      end do
+    end do
+    return x[1:n], y[1:n]
+  end function
+
+  subroutine open_barbs(file :: f, string :: layer_name)
+    string :: look = "stroke='#ffffff' stroke-opacity='0.75' stroke-width='4' fill='none'"
+    if layer_name == "ink" then
+      look = "stroke='" + ink + "' stroke-width='1.2' fill='" + ink + "'"
+    else if layer_name == "calm" then
+      look = "stroke='" + ink + "' stroke-width='1.2' fill='none'"
+    end if
+    write(f, "<path " + look + " stroke-linejoin='round' stroke-linecap='round' d='")
+  end subroutine
+
+  subroutine draw_barbs(file :: f, wind :: w, axis :: across, axis :: up, logical :: lon_lat, real :: apart)
+    allocatable int[] :: columns
+    allocatable int[] :: rows
+    string[3] :: passes = ["halo", "ink", "calm"]          ! light around the ink, so that it shows on dark colors; empty circles
+    logical :: calm
+    int :: i
+    int :: j
+    int :: pass
+    columns = spread_out(w.x, across, apart)
+    rows = spread_out(w.y, up, apart)
+    do pass = 1, 3
+      call open_barbs(f, passes[pass])
+      do j in rows
+        do i in columns
+          calm = hypot(w.u[i, j], w.v[i, j]) < 2.5
+          if known(w.u[i, j], w.v[i, j]) and (pass == 1 or calm == (pass == 3)) then
+            write(f, barb(across.at(w.x[i]), up.at(w.y[j]), w.u[i, j], w.v[i, j], lon_lat and w.y[j] < 0.0))
+          end if
+        end do
+      end do
+      writeln(f, "'/>")
+    end do
+  end subroutine
+
+  ! One barb, as the d of a path: the staff goes from the place to where the wind comes from. A half barb is 5 knots, a whole one 10
+  ! and a triangle 50; calm is a circle. They stand on the side of the lower pressure: `south` of the equator that is the other one.
+  function barb(real :: x, real :: y, real :: u, real :: v, logical :: south) -> string
+    real :: speed = hypot(u, v)
+    int :: fives = nint(speed / 5.0)
+    if speed < 2.5 then
+      return "M" + place(x - 3.0) + " " + place(y) + "a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"
+    end if
+    real :: dx = -u / speed                      ! along the staff
+    real :: dy = v / speed
+    real :: side = merge(-1.0, 1.0, south)
+    real :: px = -dy * side                      ! along the barbs
+    real :: py = dx * side
+    real :: at = 26.0 + 4.0 * max(fives / 10 * 2 + mod(fives, 10) / 2 - 4, 0)      ! strong winds need a longer staff
+    string :: d = "M" + place(x) + " " + place(y) + "L" + place(x + at * dx) + " " + place(y + at * dy)
+    int :: k
+    do k = 1, fives / 10
+      d = d + "M" + place(x + at * dx) + " " + place(y + at * dy) + "L" + place(x + at * dx + 11.0 * px) + " " + place(y + at * dy + 11.0 * py) + &
+        "L" + place(x + (at - 6.0) * dx) + " " + place(y + (at - 6.0) * dy) + "Z"
+      at = at - 8.0
+    end do
+    do k = 1, mod(fives, 10) / 2
+      d = d + feather(x + at * dx, y + at * dy, 10.0 * px + 4.0 * dx, 10.0 * py + 4.0 * dy)
+      at = at - 4.0
+    end do
+    if fives == 1 then                           ! not at the end, where it would look like a whole one
+      at = at - 4.0
+    end if
+    if mod(fives, 2) == 1 then
+      d = d + feather(x + at * dx, y + at * dy, 5.0 * px + 2.0 * dx, 5.0 * py + 2.0 * dy)
+    end if
+    return d
+  end function
+
+  function feather(real :: x, real :: y, real :: dx, real :: dy) -> string
+    return "M" + place(x) + " " + place(y) + "L" + place(x + dx) + " " + place(y + dy)
   end function
 
   ! ---- the frame of a map ------------------------------------------------------------------------------------------

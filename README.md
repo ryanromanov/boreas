@@ -1181,11 +1181,16 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
     m.middle = 0.0
     call @m.colors("Temperature (&deg;C)", lon, lat, temperature)
     call @m.contours("Pressure (hPa)", lon, lat, pressure, 2.0)
+    call @m.barbs(lon, lat, u, v)
     call m.save("map.svg")
 
 - `colors(name, x, y, v)` fills the map with colors, with a scale beside it. `contours(name, x, y, v, step)` draws lines through
-  equal values, at the multiples of `step` (it can be left off). A map can have either or both: one grid of colors, and up to two
-  of contours, the second with dashed lines. The grids need not be the same.
+  equal values, at the multiples of `step` (it can be left off). A map can have any of these: one grid of colors, up to two
+  of contours, the second with dashed lines, and one wind. The grids need not be the same.
+- `barbs(x, y, u, v)` draws wind barbs, for a wind that blows `u` knots toward the east and `v` toward the north (`from_ms` of the
+  weather module turns metres per second into knots). A half barb is 5 knots, a whole one 10, a triangle 50, and a circle is calm;
+  the staff points to where the wind comes from. With `lon_lat`, those south of the equator have their barbs on the other side.
+  Barbs are at least `barb_spacing` apart (40, of the 720 of the width), so a fine grid shows only some, and none close to the edge.
 - The `x` and the `y` must each go up all the way or down all the way (latitudes from north to south are fine), at any distances. A
   grid stored the other way round, `v[j, i]`, is `transpose(v)`.
 - Colors go from light to dark blue, or orange with `m.hue = "orange"`. With a `middle`, what is below it is blue and what is above it
