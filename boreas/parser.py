@@ -173,9 +173,13 @@ class Call:
     marks: object = None       # which arguments carry `@` (parallel to args); None: none do
     receiver_mark: bool = False  # `call @x.grow(2.0)`: the receiver is changed
 @dataclass
-class Allocate: name: str; dims: list; line: int; update: bool = False   # allocate a[n, m]: one extent per dimension
+class Allocate:
+    name: str; dims: list; line: int; update: bool = False   # allocate a[n, m]: one extent per dimension
+    place: object = None       # `allocate s.p[n]`: the field `s.p` (`name` is then the variable, `s`)
 @dataclass
-class Deallocate: name: str; line: int; update: bool = False
+class Deallocate:
+    name: str; line: int; update: bool = False
+    place: object = None       # `deallocate s.p`: the field
 @dataclass
 class Comment: text: str          # only produced by `boreas convert`; everything else skips it
 
@@ -365,13 +369,13 @@ def check_writes(body, params, shared=None, is_sub=True):
             return "module variable" if shared[name] or update else None     # an import may be a constant
         return None
 
-    def write(s, update, name, shown, what, imported=False):
+    def write(s, update, name, shown, what, imported=False, how="{} = ..."):
         if what == "module variable" and not is_sub:
             raise LangError(f"line {s.line}: a function cannot change the module variable '{name}'; "
                             f"make it a subroutine")
         if what and not update:
             raise LangError(f"line {s.line}: '{name}' is {article(what)}, so other code sees this write; "
-                            f"write '@{shown} = ...'")
+                            f"write '{how.format('@' + shown)}'")
         if update and not what and not imported:
             kind = "an 'in' parameter" if params.get(name) == "in" else "a local variable"
             raise LangError(f"line {s.line}: '@' is for out and inout parameters and module variables, "
@@ -390,6 +394,10 @@ def check_writes(body, params, shared=None, is_sub=True):
                     name = root_name(target)
                     write(s, update, name, target_text(target) if isinstance(target, FieldAccess) else name,
                           reaches(name, update), name in shared and not shared[name] and name not in params)
+        elif isinstance(s, (Allocate, Deallocate)) and s.place is not None:
+            write(s, s.update, s.name, target_text(s.place), reaches(s.name, s.update),
+                  s.name in shared and not shared[s.name] and s.name not in params,
+                  "allocate {}[...]" if isinstance(s, Allocate) else "deallocate {}")
         elif isinstance(s, Call) and s.name in ("add", "remove") and s.receiver is None and s.args \
                 and isinstance(s.args[0], (Var, FieldAccess, Apply)):
             name = root_name(s.args[0])           # `call add(seen, x)` changes `seen` like an assignment would
@@ -553,7 +561,7 @@ def check_allocs(body, params, shared=None, is_sub=True):
     shared = shared or {}
     decls = {d.name: d for d in _nodes(body) if isinstance(d, Decl)}
     for s in _nodes(body):
-        if not isinstance(s, (Allocate, Deallocate)):
+        if not isinstance(s, (Allocate, Deallocate)) or s.place is not None:      # (a field: the checker knows its type)
             continue
         word = "allocate" if isinstance(s, Allocate) else "deallocate"
         d = decls.get(s.name)
@@ -723,10 +731,10 @@ class Parser:
                 functions[fn.name] = fn
                 self.skip_newlines()
                 continue
-            if self.at("const", "allocatable", "public", "private"):
+            if self.at("const", "public", "private"):
                 self.error("struct fields are plain declarations: 'type :: name'")
             self.old_record()
-            f = self.decl(field=True)
+            f = self.decl(allocatable=bool(self.accept("allocatable")), field=True)
             if f.name in functions:
                 raise LangError(f"line {f.line}: struct '{name}' has a field and a function called '{f.name}'")
             if f.init is not None:
@@ -1329,6 +1337,8 @@ class Parser:
         """`allocate a[n, m]` or `deallocate a`: one array per statement."""
         t = self.next()
         update = bool(self.accept("@"))
+        if self.field_ahead():
+            return self.field_allocation(t, update)
         name = self.ident()
         if t.text == "deallocate":
             self.newline()
@@ -1344,6 +1354,34 @@ class Parser:
         self.expect("]")
         self.newline()
         return Allocate(name, dims, t.line, update)
+
+    def field_ahead(self):
+        """Is the next thing a field, `s.p` or `s[i].p`?"""
+        i, depth = self.i + 1, 0
+        while self.toks[i].text == "[" or depth:
+            if self.toks[i].kind in ("nl", "eof"):
+                return False
+            depth += {"[": 1, "]": -1}.get(self.toks[i].text, 0)
+            i += 1
+        return self.tok.kind == "ident" and self.toks[i].text == "."
+
+    def field_allocation(self, t, update):
+        """`allocate s.p[n]` or `deallocate s.p`: an allocatable field of a struct."""
+        e = self.expr()
+        what = "allocate s.p[n]" if t.text == "allocate" else "deallocate s.p"
+        if not isinstance(e, FieldAccess) or e.chain or (e.args is not None and not e.bracket):
+            self.error(f"expected a field, as in '{what}'")
+        if t.text == "deallocate":
+            if e.args is not None:
+                self.error(f"expected a field, as in '{what}'")
+            self.newline()
+            return Deallocate(root_name(e), t.line, update, e)
+        if e.args is None:
+            self.error(f"expected the extents, as in '{what}'")
+        if any(isinstance(a, (Slice, NamedArg)) for a in e.args):
+            self.error(f"the extents are single numbers, as in '{what}'")
+        self.newline()
+        return Allocate(root_name(e), e.args, t.line, update, FieldAccess(e.base, e.field, None, e.line))
 
     def decl(self, const=False, allocatable=False, local=False, field=False):
         """A declaration. `local` is true inside a program or procedure body and `field` in a struct: the

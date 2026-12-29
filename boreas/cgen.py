@@ -363,7 +363,10 @@ class Compiler:
 
     @staticmethod
     def shape_of(fd):
-        """The extents of the array field `fd` (written out in the struct), or None when it is a single value."""
+        """The extents of the array field `fd` (written out in the struct), or None when it is a single value. Those of an
+        allocatable one are not known here: None for each dimension."""
+        if fd.allocatable:
+            return (None,) * len(fd.dims)
         return tuple(d.value for d in fd.dims) if fd.dims else None
 
     def count_of(self, fd):
@@ -606,11 +609,11 @@ class Compiler:
                         self.refuse(f"the default of field '{fd.name}'", line=fd.line)
                     self.filled[id(fd)] = (name, fd, value)
                     continue
-                if fd.allocatable or (base not in CKINDS and base != "string" and base not in todo and not iface):
+                if fd.allocatable and (self.fopt(fd) or not 1 <= len(fd.dims) <= MAX_RANK) or (base not in CKINDS and base != "string" and base not in todo and not iface):
                     self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type})", line=fd.line)
                 if self.fopt(fd) and (iface or fd.dims is not None or fd.init is not None and self.fbase(fd) not in PLAIN_FIELD):
                     self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type})", line=fd.line)
-                if fd.dims is not None:                        # a fixed-size array of numbers, structs or interface values
+                if fd.dims is not None and not fd.allocatable:  # a fixed-size array of numbers, structs or interface values
                     if not self.dims_ok(fd) or \
                             (fd.init is not None and (iface or fd.type in todo or fd.type == "string")):
                         self.refuse(f"field '{fd.name}' of struct '{name}' ({fd.type}[])", line=fd.line)
@@ -635,7 +638,7 @@ class Compiler:
         for name in todo:
             visit(name)
         for name in self.rec_order:                                   # holds text, directly or in a struct it holds
-            self.deep[name] = any(fd.type == "string" or self.fcoll(fd) is not None or self.deep.get(fd.type) for fd in self.structs[name].fields)
+            self.deep[name] = any(fd.allocatable or fd.type == "string" or self.fcoll(fd) is not None or self.deep.get(fd.type) for fd in self.structs[name].fields)
 
     def check_interfaces(self):
         """An interface value holds one of the structs that fit the interface (tagged by its place in the list); its functions
@@ -733,7 +736,7 @@ class Compiler:
                 self.has_iface[n] = bool(self.has_iface.get(base))
             else:
                 fields = self.structs[n].fields
-                self.deep[n] = any(self.fbase(fd) == "string" or self.fcoll(fd) is not None or self.deep.get(self.ftype(fd)) for fd in fields)
+                self.deep[n] = any(fd.allocatable or self.fbase(fd) == "string" or self.fcoll(fd) is not None or self.deep.get(self.ftype(fd)) for fd in fields)
                 self.has_iface[n] = any(self.fbase(fd) in self.ifaces or self.has_iface.get(self.ftype(fd)) for fd in fields)
 
     def iface_function(self, iname, fname):
@@ -830,6 +833,17 @@ class Compiler:
         path = f"{rec}.m_{fd.name}"
         if fd.dims is None:
             return self.fill(path, fd.type, value)
+        if fd.allocatable:                                     # an array of its own, as large as the value
+            if not isinstance(value, Array) or not 1 <= len(value.shape) <= MAX_RANK:
+                return None
+            ak, extents = akind(self.field_type(fd)), [*value.shape, 1, 1][:3]
+            out = [f"memset(&{path}, 0, sizeof {path});", f"rt_alloc_{ak}(&{path}, {len(value.shape)}, {', '.join(map(str, extents))}, 0);"]
+            for i, x in enumerate(value.data):
+                part = self.fill(f"{path}.data[{i}]", fd.type, x)
+                if part is None:
+                    return None
+                out += [self.drop_default(fd.type, f"{path}.data[{i}]"), *part]
+            return out
         if not isinstance(value, Array):                       # one value for every element
             value = Array(self.shape_of(fd), [value] * self.count_of(fd))
         if tuple(value.shape) != self.shape_of(fd):
@@ -871,7 +885,9 @@ class Compiler:
             out = [f"memset(&{path}, 0, sizeof {path});"]
             for fd in self.structs[typ].fields:
                 slot = x.fields.get(fd.name)
-                if slot is None or not isinstance(fd.type, str) or fd.allocatable:
+                if fd.allocatable and slot is not None and slot[1] is None:      # not allocated: zeroed above
+                    continue
+                if slot is None or not isinstance(fd.type, str):
                     return None
                 part = self.fill_field(path, fd, slot[1])
                 if part is None:
@@ -886,7 +902,7 @@ class Compiler:
         if self.fopt(fd):                                   # `int? :: limit = 10`: there, with the default (or absent: `= null`)
             if isinstance(fd.init, Null):
                 return f"d_{self.ftype(fd)}()"
-            inner = self.field_default(SimpleNamespace(name=fd.name, type=self.fbase(fd), init=fd.init, dims=None, line=fd.line), todo, rdef)
+            inner = self.field_default(SimpleNamespace(name=fd.name, type=self.fbase(fd), init=fd.init, dims=None, line=fd.line, allocatable=False), todo, rdef)
             return f"((r_{self.ftype(fd)}){{true, {inner}}})"
         if not isinstance(fd.init, (ArrayLit, MatrixLit)):
             try:
@@ -1253,6 +1269,13 @@ class Compiler:
             if kind is Allocate:
                 for d in s.dims:                                  # allocate a[k] with `k` optional: it must hold a value
                     self.may_be_null(d, "array extents must be non-negative integers")
+            if kind in (Allocate, Deallocate) and s.place is not None:
+                name = self.field_root(s.place, s)
+                if not self.growing(s.place):
+                    self.refuse(f"'{s.place.field}' is not an allocatable array", s)
+                if self.dotted(s.place) is None or name in fixed:
+                    self.refuse(f"an allocation of a field of the parameter '{name}'", s)
+                continue
             if kind in (Allocate, Deallocate):
                 if s.name not in self.allocs_of(body, f):
                     self.refuse(f"'{s.name}' is not an allocatable array", s)
@@ -1441,9 +1464,7 @@ class Compiler:
             return None
         out = []
         for fd in r.fields:
-            if fd.allocatable:
-                return None
-            if self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces:     # never missing
+            if fd.allocatable or self.fcoll(fd) is not None or self.fbase(fd) in self.ifaces:     # never missing
                 out.append(((fd.name,), True, False))
                 continue
             if self.out_expands(fd):
@@ -3253,7 +3274,7 @@ class Compiler:
             if by_name[fname].dims is not None:
                 ftp = self.field_type(by_name[fname])
                 vt = self.types.get(id(value))
-                if isrec(ftp) and not ftp.optional and not by_name[fname].allocatable:
+                if isrec(ftp) and not ftp.optional:
                     rank = len(by_name[fname].dims)
                     if (vt is None or not vt.known or vt.rank != rank and not 1 <= vt.rank * (vt.kind == "struct") <= MAX_RANK) and id(value) not in self.iface_literals:
                         if ftp.kind != "interface" or not isinstance(value, (ArrayLit, MatrixLit)):
@@ -3409,7 +3430,10 @@ class Compiler:
     def check_builtin(self, e):
         name = e.name
         if name == "allocated":
-            if len(e.args) != 1 or not isinstance(e.args[0], Var) or e.args[0].name not in self.allocs:
+            a = e.args[0] if len(e.args) == 1 else None
+            if isinstance(a, FieldAccess) and self.whole_field_ok(a) and self.growing(a) and self.dotted(a) is not None:
+                return
+            if not isinstance(a, Var) or a.name not in self.allocs:
                 self.refuse("allocated() of anything but the name of an allocatable array", e)
             return
         if name in COLLFUNCS or (name == "size" and e.args and (isinstance(e.args[0], CollLit) or (self.types.get(id(e.args[0])) is not None
@@ -3501,7 +3525,7 @@ class Compiler:
             elif isinstance(a, FieldAccess) and not self.is_method_call(a) and not self.field_section(a):     # the array field of a struct: its size is in the struct
                 if a.args is not None or not self.field_array(a):
                     self.refuse("size() of anything but a whole array field", e)
-                if self.field_source(a, e) is not None and not self.types[id(a.base)].optional:
+                if not self.growing(a) and self.field_source(a, e) is not None and not self.types[id(a.base)].optional:
                     self.skip.add(id(a))
                     self.size_known.add(id(a))          # (what a call gives, an element or an optional struct is worked out first)
         elif name in ("maxval", "minval", "sum", "product"):
@@ -3859,9 +3883,7 @@ class Compiler:
             ft = self.types[id(e)]
             if self.field_source(e, e) is None:                    # a field of what a call gives
                 base = self.value(e.base)
-                place = f"{base.atom}.m_{e.field}"
-                if e.args is not None:
-                    place += f"[{self.field_offset(e)}]"
+                place = f"{base.atom}.m_{e.field}" if e.args is None else self.field_item(base.atom, e)
                 res = self.tmp(cscalar(ft), place)
             else:
                 place = self.field_lvalue(e) if e.args is not None else None
@@ -4888,9 +4910,24 @@ class Compiler:
             self.emit(f"rt_same_shape({view}.shape, {view}.rank, {v.atom}.shape, {v.atom}.rank, 1, {line});")
             self.copy_into(view, ft.kind, v, line, f"line {line % FILE_LINES}")
 
-    def field_offset(self, e):
-        """Where the element `a.f[i, j]` lies in the array field `a.f`, each subscript checked as soon as it is worked out."""
+    def need_field(self, e, arr):
+        """Stop when the allocatable field `e`, whose array is the C lvalue `arr`, is not allocated."""
+        self.emit(f'rt_need_alloc({arr}.data, "{self.dotted(e) or e.field}", {self.line});')
+
+    def field_item(self, base, e):
+        """The C lvalue of the element `a.f[i, j]`, where `base` is `a` in C."""
+        arr = f"{base}.m_{e.field}"
+        if not self.growing(e):
+            return f"{arr}[{self.field_offset(e)}]"
+        self.need_field(e, arr)
+        return f"{arr}.data[{self.field_offset(e, arr)}]"
+
+    def field_offset(self, e, arr=None):
+        """Where the element `a.f[i, j]` lies in the array field `a.f`, each subscript checked as soon as it is worked out.
+        `arr` is the C lvalue of the array of an allocatable field, which knows its own extents."""
         shape = self.field_shape(e)
+        if arr is not None:
+            shape = [f"{arr}.shape[{d}]" for d in range(len(shape))]
         if len(e.args) != len(shape):                                  # Boreas stops before any subscript is worked out
             self.emit(f'rt_fail({self.line}, "\'{self.dotted(e)}\' has {len(shape)} dimension(s) but {len(e.args)} subscript(s) were given");')
             return "0"
@@ -4899,7 +4936,7 @@ class Compiler:
             i = self.tmp("int64_t", self.scalar(a, "int"))
             self.emit(f"rt_check_index({i}, {n}, {d + 1}, {len(shape)}, {self.line});")
             off.append(f"({i} - 1)" if stride == 1 else f"({i} - 1) * {stride}")
-            stride *= n
+            stride = n if stride == 1 else f"{stride} * {n}" if arr is not None else stride * n
         return " + ".join(off)
 
     def view_of(self, place, shape):
@@ -4917,6 +4954,10 @@ class Compiler:
             place = self.field_lvalue(e)
         self.n += 1
         name = f"t{self.n}"
+        if self.growing(e):
+            self.need_field(e, place)
+            self.emit(f"rt_{akind(ft)}_arr {name} = {place};")
+            return name
         self.emit(f"rt_{akind(ft)}_arr {name} = {self.view_of(place, self.field_shape(e))};")
         return name
 
@@ -4948,6 +4989,8 @@ class Compiler:
             message = f"'{self.dotted(e.base)}' is null, so it has no fields (check with present())"
             self.emit(f"if (!{base}.has) rt_fail({self.line}, {c_string(message)});")
             base += ".v"
+        if e.args is not None and self.growing(e):
+            return self.field_item(base, e)
         if e.args is not None:                                        # an element of an array field: checked against its size
             off = self.field_offset(e)
             if self.out_array(e) is not None:
@@ -4972,6 +5015,9 @@ class Compiler:
             if ftp.kind in COLLECTIONS:
                 src = self.coll_value(value, ftp, f"field '{fname}' of {e.name}")
                 self.emit(f"rt_map_set(&{res}.m_{fname}, &{src}, {self.line});")
+                continue
+            if by_name[fname].allocatable:
+                self.grow_array(f"{res}.m_{fname}", fname, Type(ftp.kind, len(by_name[fname].dims), False, ftp.name), value, self.line)
                 continue
             if by_name[fname].dims is not None and isrec(ftp):     # an array field of structs: an array of its size
                 view = self.view_of(f"{res}.m_{fname}", self.shape_of(by_name[fname]))
@@ -5909,6 +5955,8 @@ class Compiler:
                 return V(Type("int"), self.tmp("int64_t", f"INT64_C({prod(shape) if len(e.args) == 1 else shape[e.args[1].value - 1]})"))
             self.emit(f'rt_fail({line}, "size(): dimension must be 1..{len(shape)}");')
             return V(Type("int"), self.tmp("int64_t", "0"))
+        if name == "allocated" and isinstance(e.args[0], FieldAccess):
+            return V(Type("logical"), self.tmp("bool", f"({self.field_lvalue(e.args[0])}.data != NULL)"))
         if name == "allocated":
             return V(Type("logical"), self.tmp("bool", f"({self.vars[e.args[0].name][1]}.data != NULL)"))
         if name == "atan" and len(e.args) == 2:
@@ -6340,6 +6388,27 @@ class Compiler:
             self.emit(f'for (int64_t {k} = 0; {k} < {v.atom}.n; {k}++) if ({v.atom}.data[{k}].tag == 0) '
                       f'rt_fail({line}, "field \'{field[0]}\' of {field[1]}: cannot assign ? to {t.name}");')
         self.copy_structs(name, v.atom, t.name)
+
+    def grow_array(self, name, shown, t, value, line):
+        """`value` stored in the allocatable field `name` (a C lvalue) of type `t`: it becomes a copy of an array, whatever its
+        size was; one value goes into every element it has."""
+        if isrec(t):
+            self.grow_structs(name, shown, t, value, line)
+            return
+        v = self.value(value)
+        if v.t.rank == 0:
+            self.emit(f'rt_need_alloc({name}.data, "{shown}", {line});')
+            self.store_whole(name, t, v, line)
+            return
+        if v.t.rank != t.rank:
+            self.emit(f'rt_fail({line}, "\'{shown}\' has {t.rank} dimension(s) but the value has {v.t.rank}");')
+            return
+        new = self.tmp_array(t.kind, t.rank)                   # (all of it first: the value may be this array)
+        self.emit(f"rt_like_{t.kind}(&{new}, {v.atom}.shape, {v.atom}.rank, {line});")
+        self.copy_into(new, t.kind, v, line, f"line {line % FILE_LINES}")
+        self.emit(f"rt_free_{t.kind}(&{name});")
+        self.emit(f"{name} = {new};")
+        self.emit(f"{new}.data = NULL;                                  /* now owned by {name} */")
 
     def grow_structs(self, name, shown, t, value, line):
         """`ps = value` for an allocatable array of structs or interface values: it becomes a copy of the array `value`, of the
@@ -6811,6 +6880,9 @@ class Compiler:
             node = self.entry_view(target)
             self.assign_section(SimpleNamespace(target=node, value=s.value), self.vars[node.name][0])
             return
+        if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1 and not target.chain and self.growing(target):
+            self.grow_array(self.field_lvalue(target), self.dotted(target) or target.field, self.types[id(target)], s.value, line)
+            return
         if isinstance(target, FieldAccess) and self.types[id(target)].rank >= 1 and isrec(self.types[id(target)]):
             self.store_structs(lambda: self.field_view(target, read=False), self.types[id(target)], s.value, line)     # q.pts = [...]
             self.out_mark(target)
@@ -6990,12 +7062,17 @@ class Compiler:
         self.section_loops(target, plan, lambda pos, k: self.emit(f"{arr}.data[{pos}] = {x(k)};"))
         return plan
 
+    def allocated_place(self, s):
+        """What `allocate` or `deallocate` works on: its type, its C lvalue and its name in a message."""
+        if s.place is None:
+            return (*self.vars[s.name], s.name)
+        return self.types[id(s.place)], self.field_lvalue(s.place), self.dotted(s.place)
+
     def st_allocate(self, s):
-        line, t = self.line, self.vars[s.name][0]
-        name = self.vars[s.name][1]
-        self.emit(f"if ({name}.data) rt_fail({line}, \"cannot allocate '{s.name}': it is already allocated (deallocate it first)\");")
+        line, (t, name, shown) = self.line, self.allocated_place(s)
+        self.emit(f"if ({name}.data) rt_fail({line}, \"cannot allocate '{shown}': it is already allocated (deallocate it first)\");")
         if len(s.dims) != t.rank:
-            self.emit(f'rt_fail({line}, "\'{s.name}\' has {t.rank} dimension(s) but {len(s.dims)} extent(s) were given to allocate");')
+            self.emit(f'rt_fail({line}, "\'{shown}\' has {t.rank} dimension(s) but {len(s.dims)} extent(s) were given to allocate");')
             return
         dims = []
         for d in s.dims:
@@ -7011,8 +7088,8 @@ class Compiler:
         self.emit(f"rt_alloc_{akind(t)}(&{name}, {t.rank}, {', '.join(padded)}, {line});")
 
     def st_deallocate(self, s):
-        t, name = self.vars[s.name][0], self.vars[s.name][1]
-        self.emit(f"if (!{name}.data) rt_fail({self.line}, \"cannot deallocate '{s.name}': it is not allocated\");")
+        t, name, shown = self.allocated_place(s)
+        self.emit(f"if (!{name}.data) rt_fail({self.line}, \"cannot deallocate '{shown}': it is not allocated\");")
         self.emit(f"rt_free_{akind(t)}(&{name});")
 
     def st_if(self, s):
@@ -7728,7 +7805,18 @@ class Compiler:
         t = self.ftype(fd)
         if self.fcoll(fd) is not None:
             return "rt_map"
+        if fd.allocatable:                                    # an array the struct owns
+            return f"rt_{akind(self.field_type(fd))}_arr"
         return f"r_{t}" if t in self.structs or t in self.ifaces or t.startswith(OPT) else CSCALAR[t]
+
+    def drop_default(self, ft, place):
+        """C that frees what rt_alloc gave the element `place` of an array of the struct `ft`, before a copy replaces it."""
+        return f"rt_free_rec_{ft}(&{place}); " if self.deep.get(ft) else ""
+
+    def growing(self, e):
+        """Is the field `e` (`a.f`, `a.f[i]`) an allocatable array?"""
+        bt = self.types.get(id(e.base))
+        return bt is not None and bt.kind == "struct" and any(fd.name == e.field and fd.allocatable for fd in self.structs[bt.name].fields)
 
     def field_shape(self, e):
         """The extents of the array field that `e` (`a.f`, `a.f[i]`) names, or None when it is a single value."""
@@ -7741,17 +7829,26 @@ class Compiler:
         """The C type of a struct, how it is copied, freed, made with its defaults and printed (`point(x=1.0, y=2.0)`)."""
         r = self.structs[name]
         out = []
-        decls = [f"{self.field_ctype(fd)} m_{fd.name}{f'[{max(self.count_of(fd), 1)}]' if fd.dims else ''};" for fd in r.fields]
+        decls = [f"{self.field_ctype(fd)} m_{fd.name}{f'[{max(self.count_of(fd), 1)}]' if fd.dims and not fd.allocatable else ''};"
+                 for fd in r.fields]
         out.append("typedef struct { " + " ".join(decls) + f" }} r_{name};")
         if self.deep[name]:                                   # free, copy, and store (copy, then free the old)
             free, copy = [], []
             for fd in r.fields:
                 ft = self.ftype(fd)
-                own = ft == "string" or self.deep.get(ft) or self.fcoll(fd) is not None
+                own = fd.allocatable or ft == "string" or self.deep.get(ft) or self.fcoll(fd) is not None
                 if not own:
                     continue
                 m = f"m_{fd.name}"
-                if self.fcoll(fd) is not None:
+                if fd.allocatable:                                  # its own array: a copy of the struct has a copy of it
+                    ak = akind(self.field_type(fd))
+                    one = f"rt_str_new(rt_cs(a.{m}.data[i]), a.{m}.data[i].n, 0)" if ft == "string" else \
+                        f"rt_copy_rec_{ft}(a.{m}.data[i])" if self.deep.get(ft) else f"a.{m}.data[i]"
+                    free.append(f"rt_free_{ak}(&r->{m});")
+                    copy.append(f"memset(&r.{m}, 0, sizeof r.{m}); if (a.{m}.data) {{ rt_alloc_{ak}(&r.{m}, a.{m}.rank, a.{m}.shape[0], "
+                                f"a.{m}.shape[1], a.{m}.shape[2], 0); for (int64_t i = 0; i < a.{m}.n; i++) {{ {self.drop_default(ft, f'r.{m}.data[i]')}"
+                                f"r.{m}.data[i] = {one}; }} }}")
+                elif self.fcoll(fd) is not None:
                     free.append(f"rt_map_free(&r->{m});")
                     copy.append(f"memset(&r.{m}, 0, sizeof r.{m}); rt_map_copy(&r.{m}, &a.{m}, 0);")
                 elif ft == "string" and fd.dims:                    # a fixed array of texts: each one its own
@@ -7777,6 +7874,9 @@ class Compiler:
         for fd in r.fields:
             m = f"r.m_{fd.name}"
             fc = self.fcoll(fd)
+            if fd.allocatable:
+                body.append(f"memset(&{m}, 0, sizeof {m});")
+                continue
             if fc is not None:
                 kk, vk = KEYKINDS[fc.args[0]], VALKINDS[fc.args[1]] if fc.kind == "map" else -1
                 body.append(f"memset(&{m}, 0, sizeof {m}); {m}.kk = {kk}; {m}.vk = {vk};")
@@ -7806,7 +7906,10 @@ class Compiler:
             writer = "rt_write_collection" if self.fcoll(fd) is not None else \
                 f"w_{ft}" if ft in self.structs or ft in self.ifaces or self.fopt(fd) else WRITERS[ft]
             label = f'rt_write_str({c_string((", " if i else "") + fd.name + "=")});'
-            if fd.dims and len(fd.dims) > 1:                     # a matrix, by rows
+            if fd.allocatable:
+                ak = akind(self.field_type(fd))
+                parts.append(f'{label} if (r.m_{fd.name}.data) rt_write_{ak}_arr(&r.m_{fd.name}); else rt_write_str("not allocated");')
+            elif fd.dims and len(fd.dims) > 1:                   # a matrix, by rows
                 kind = f"ra_{fd.type}" if fd.type in self.structs or fd.type in self.ifaces else fd.type
                 parts.append(f"{label} {{ rt_{kind}_arr v = {self.view_of(f'r.m_{fd.name}', self.shape_of(fd))}; rt_write_{kind}_arr(&v); }}")
             elif fd.dims:
@@ -7837,9 +7940,9 @@ class Compiler:
         for fd in self.structs[name].fields:
             if not reach(fd.type):
                 continue
-            n = self.count_of(fd)
-            loop = f"for (int i = 0; i < {n}; i++) " if fd.dims else ""
-            item = f"r->m_{fd.name}[i]" if fd.dims else f"r->m_{fd.name}"
+            n = f"r->m_{fd.name}.n" if fd.allocatable else self.count_of(fd)
+            loop = f"for (int64_t i = 0; i < {n}; i++) " if fd.dims else ""
+            item = f"r->m_{fd.name}.data[i]" if fd.allocatable else f"r->m_{fd.name}[i]" if fd.dims else f"r->m_{fd.name}"
             one = ""
             if fd.type in self.ifaces:
                 one += f'if ({item}.tag == 0) {{ snprintf(out, 256, "%s%s", prefix, "{fd.name}"); return out; }} '

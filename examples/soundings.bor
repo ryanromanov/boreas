@@ -1,0 +1,56 @@
+! Balloon soundings: each one has as many levels as the balloon reported, so the arrays in the struct are allocatable.
+
+struct sounding
+  string :: station
+  allocatable real[] :: pressure       ! hPa
+  allocatable real[] :: temperature    ! deg C
+  allocatable real[] :: humidity       ! %
+end struct
+
+subroutine add_level(inout sounding :: s, real :: p, real :: t, real :: rh)
+  if not allocated(s.pressure) then
+    @s.pressure = []
+    @s.temperature = []
+    @s.humidity = []
+  end if
+  @s.pressure = [s.pressure, p]
+  @s.temperature = [s.temperature, t]
+  @s.humidity = [s.humidity, rh]
+end subroutine
+
+subroutine report(sounding :: s)
+  use weather: dewpoint, potential_temperature, lcl_pressure     ! comes with Boreas
+  int :: i
+  real :: td
+  real :: theta
+  println(s.station, "has", size(s.pressure), "levels")
+  do i = 1, size(s.pressure)
+    td = dewpoint(s.temperature[i], s.humidity[i])
+    theta = potential_temperature(s.temperature[i], s.pressure[i])
+    println("  ", nint(s.pressure[i]), "hPa: dewpoint", nint(td), "C, potential temperature", nint(theta), "K")
+  end do
+  td = dewpoint(s.temperature[1], s.humidity[1])
+  println("   clouds would start near", nint(lcl_pressure(s.temperature[1], td, s.pressure[1])), "hPa")
+end subroutine
+
+program soundings
+  allocatable sounding[] :: all
+  sounding :: norman
+  sounding :: denver
+  int :: i
+
+  norman.station = "Norman"
+  call add_level(@norman, 965.0, 29.0, 62.0)
+  call add_level(@norman, 850.0, 20.0, 70.0)
+  call add_level(@norman, 700.0, 9.0, 40.0)
+  call add_level(@norman, 500.0, -10.0, 25.0)
+
+  denver.station = "Denver"
+  call add_level(@denver, 830.0, 27.0, 30.0)
+  call add_level(@denver, 700.0, 12.0, 45.0)
+
+  all = [norman, denver]
+  do i = 1, size(all)
+    call report(all[i])
+  end do
+end program

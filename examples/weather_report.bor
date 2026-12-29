@@ -1,6 +1,6 @@
 ! Tonight's observations, with the `weather` module that comes with Boreas.
 ! Its units are degrees Celsius, knots, hPa and percent; from_fahrenheit and the like turn other units into them.
-! Run it with:  boreas examples/weather.bor
+! Run it with:  boreas examples/weather_report.bor
 
 program observations
   use weather: dewpoint, wind_chill, from_fahrenheit, to_fahrenheit

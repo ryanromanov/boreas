@@ -575,7 +575,7 @@ dimension (the number of colons is the rank), given a size with `allocate`, and 
     println(allocated(a), size(a)) ! true 5
     deallocate a                ! may be allocated again, with any size
 
-Allocatable arrays are locals of functions, subroutines and the program, and have no
+Allocatable arrays are locals of functions, subroutines and the program, module variables or fields of a struct, and have no
 initializer and no `const`. Anything but `allocated(a)` and `allocate` on an unallocated array
 is a run-time error (reading, writing, `size(a)`, passing it, printing it, sections, whole-array
 assignment). `allocate` on an allocated array and `deallocate` on an unallocated one are errors.
@@ -601,6 +601,25 @@ The elements can be structs, or values of an interface, so a program need not kn
     cities[1].temp = 12.5
     allocatable figure[] :: figures           ! circles and boxes, say
     figures = [circle(1.0), box(2.0, 3.0)]
+
+A field of a struct can be allocatable too, so each struct holds as many values as it needs:
+
+    struct sounding
+        string :: station
+        allocatable real[] :: pressure
+    end struct
+
+    sounding :: s                             ! s.pressure is not allocated yet
+    s.pressure = [1000.0, 925.0]
+    s.pressure = [s.pressure, 850.0]          ! one longer
+    allocate t.pressure[50]                   ! or make room first; `deallocate t.pressure` frees it
+    println(allocated(s.pressure))            ! true
+
+The rules are those of a variable: using the field before it has an array is an error, and through an `inout` or `out`
+parameter or a module variable it is `allocate @s.pressure[n]`. A copy of the struct has its own copy of the array.
+Printing the struct shows `pressure=not allocated` for a field that has none. The field has no default (`allocatable real[] :: v = [1.0]`
+is an error), but a constructor can fill it: `sounding(station = "OUN", pressure = [1000.0])`.
+See `examples/soundings.bor`.
 
 `allocate cities[100]` makes 100 structs with their default values; the elements of an array of an interface start unassigned.
 Every `a = [a, x]` copies the whole array: for many thousands of elements, `allocate` the size once instead.
@@ -649,8 +668,8 @@ field per line, with no default values:
     println(p.x + q.y, p)
 
 - A struct is a value: assigning one, passing it, or returning it copies it, so two variables never
-  share fields. Structs can hold other structs and fixed-size array fields (`int[3] :: tags` or `real[2, 2] :: g`,
-  with a literal size), and you can make arrays of structs (`point[10] :: pts`).
+  share fields. Structs can hold other structs, fixed-size array fields (`int[3] :: tags` or `real[2, 2] :: g`,
+  with a literal size) and `allocatable` ones of any size, and you can make arrays of structs (`point[10] :: pts`).
   An array holds one type of struct: `[circle(1.0), square(2.0)]` is allowed only where an array of an interface both
   fit is wanted (`shape[2] :: s = [circle(1.0), square(2.0)]`), and is an error reported before running anywhere else.
   The same goes for any items of different types: `[1, "a"]` is an error, while `[1, 2.5]` is an array of reals.
@@ -678,7 +697,7 @@ field per line, with no default values:
   the same field twice (or a struct and one of its fields) is an aliasing error. Elements of one array may be passed in the same way:
   `call bump(@a[i], @a[j].x)` is an error only when `i` and `j` are equal, which is checked when the call runs.
 - Structs cannot be compared or used in arithmetic (compare the fields) and cannot be `select` subjects.
-  An array of them can be `allocatable` (see Allocatable arrays), but a field of a struct cannot. In a module, a
+  An array of them can be `allocatable`, and so can a field that is an array (see Allocatable arrays). In a module, a
   struct is private unless marked `public`, and is imported by name: `use geometry: point`. See `examples/structs.bor`.
 
 ## Functions in structs, interfaces and `select type`
@@ -1122,7 +1141,7 @@ metres**, and wind directions in degrees, the one the wind comes from.
 | `from_fahrenheit`, `from_mph`, `from_ms`, `from_inhg` | from another unit into the module's |
 
 Given arrays, each gives one answer for each element. The formulas and where they come from are in `boreas/modules/weather.bor`;
-`examples/weather.bor` is a small program.
+`examples/weather_report.bor` is a small program.
 
 ### Types of the same name
 
