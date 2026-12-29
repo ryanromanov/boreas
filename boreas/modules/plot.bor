@@ -1,18 +1,30 @@
-! Graphs, saved as SVG files, which every web browser shows: `use plot: chart`. This module comes with Boreas.
+! Graphs and maps, saved as SVG files, which every web browser shows: `use plot: chart, grid_map`. This module comes with Boreas.
 !
+! Lines:
 !     chart :: c
 !     c.title = "Norman, 28 May"
 !     c.y_label = "Temperature (&deg;C)"
 !     call @c.line("Temperature", hours, temps)
 !     call c.save("norman.svg")
 !
-! A value that is missing is nan(): the line has a gap there. In a title, label or name, &deg; is the degree sign.
-! A chart that cannot be drawn stops the program with exit code 1, after a line that says why.
+! Values on a grid, where v[i, j] belongs to the place x[i], y[j]:
+!     grid_map :: m
+!     m.lon_lat = true
+!     call @m.colors("Temperature (&deg;C)", lon, lat, temps)
+!     call @m.contours("Pressure (hPa)", lon, lat, pressure, 4.0)
+!     call m.save("map.svg")
+!
+! A value that is missing is nan(): the line or the map has a gap there. In a title, label or name, &deg; is the degree sign.
+! A picture that cannot be drawn stops the program with exit code 1, after a line that says why.
 
 module plot
   const int :: most = 8                          ! lines in one chart: more colors than this cannot be told apart
   ! In an order in which neighbors also look different to people who are color-blind.
   const string[8] :: colors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+  ! From light to dark, as red, green and blue: for amounts, and for what lies below and above a middle.
+  const int[6, 3] :: blues = [204, 227, 253; 157, 200, 247; 106, 171, 241; 51, 140, 237; 35, 112, 205; 23, 87, 172]
+  const int[6, 3] :: oranges = [254, 215, 198; 247, 177, 146; 238, 135, 88; 225, 92, 3; 185, 74, 3; 149, 58, 1]
+  const int[6, 3] :: reds = [255, 213, 209; 250, 172, 166; 242, 128, 121; 233, 77, 76; 199, 50, 53; 165, 26, 35]
   const string :: ink = "#191919"
   const string :: gray = "#666666"
   const real :: letter = 6.8                     ! about the width of one, in the size of the labels
@@ -46,19 +58,7 @@ module plot
     end function
 
     function label(self, int :: k) -> string
-      real :: v = k * self.step
-      real :: big = max(abs(self.lo), abs(self.hi))
-      if big >= 1.0e7 and self.step > big * 1.0e-5 or self.step < 1.0e-5 then
-        return general(v, 6)
-      end if
-      int :: decimals = 0
-      do while decimals < 6 and abs(self.step * 10.0 ** decimals - anint(self.step * 10.0 ** decimals)) > 1.0e-6
-        decimals = decimals + 1
-      end do
-      if decimals == 0 then
-        return text(nint(v))
-      end if
-      return fixed(v, decimals)
+      return number(k * self.step, self.step, max(abs(self.lo), abs(self.hi)))
     end function
   end struct
 
@@ -144,13 +144,7 @@ module plot
       end if
 
       file :: f = open(path, "write")
-      writeln(f, "<svg xmlns='http://www.w3.org/2000/svg' width='" + text(self.width) + "' height='" + text(self.height) + &
-        "' viewBox='0 0 " + text(self.width) + " " + text(self.height) + "' role='img' aria-label='" + safe(self.title) + &
-        "' font-family='system-ui, -apple-system, Segoe UI, sans-serif' font-size='12' fill='" + gray + "'>")
-      writeln(f, "<rect width='100%' height='100%' fill='#ffffff'/>")
-      if self.title /= "" then
-        writeln(f, "<text x='20' y='30' font-size='16' font-weight='600' fill='" + ink + "'>" + safe(self.title) + "</text>")
-      end if
+      call draw_head(f, self.width, self.height, self.title)
       call draw_axes(f, across, up)
       if self.x_label /= "" then
         call put(f, (left_edge + right_edge) / 2.0, self.height - 14.0, "middle", self.x_label)
@@ -175,6 +169,210 @@ module plot
         end do
       else if size(self.lines) > 1 then
         call draw_legend(f, self.lines, left_edge, right_edge, top - 20.0 * legend_rows(self.lines, left_edge, right_edge))
+      end if
+      writeln(f, "</svg>")
+      close f
+    end subroutine
+  end struct
+
+  ! One set of values on a grid: v[i, j] is the value at x[i], y[j].
+  struct layer
+    string :: name
+    allocatable real[] :: x
+    allocatable real[] :: y
+    allocatable real[,] :: v
+    real? :: step
+  end struct
+
+  ! The numbers on the contours: what they say, and where.
+  struct notes
+    allocatable real[] :: x
+    allocatable real[] :: y
+    allocatable string[] :: words
+  end struct
+
+  ! The colors of a map: band k, of `bands`, goes from edge(k) to edge(k + 1).
+  struct shades
+    real :: base                                 ! the edges are this plus the multiples first * step, (first + 1) * step ...
+    real :: step
+    int :: first
+    int :: bands
+    logical :: two_sided
+    string :: hue
+
+    function edge(self, int :: k) -> real
+      return self.base + (self.first + k - 1) * self.step
+    end function
+
+    function color(self, int :: k) -> string
+      int :: steps = self.bands
+      int :: nth = k
+      if self.two_sided then
+        steps = max(abs(self.first), abs(self.first + self.bands))
+        nth = self.first + k
+        if nth <= 0 then
+          return shade(blues, 1 - nth, steps)
+        end if
+        return shade(reds, nth, steps)
+      end if
+      if self.hue == "orange" then
+        return shade(oranges, nth, steps)
+      end if
+      return shade(blues, nth, steps)
+    end function
+  end struct
+
+  public struct grid_map
+    string :: title = ""
+    string :: x_label = ""
+    string :: y_label = ""
+    int :: width = 720
+    int :: height = 520
+    logical :: lon_lat = false                   ! x and y are degrees of longitude and latitude
+    real? :: x_step                              ! between two numbers of the axis
+    real? :: y_step
+    real? :: low                                 ! the colors go from here (null: from the data) ...
+    real? :: high                                ! ... to here; what lies beyond has the first or the last color
+    real? :: middle                              ! blue below it, red above it
+    real? :: color_step                          ! between two colors
+    string :: hue = "blue"                       ! or "orange", when there is no middle
+    allocatable layer[] :: filled
+    allocatable layer[] :: lines
+
+    ! Colors for the values v, with a scale beside the map.
+    subroutine colors(inout self, string :: name, real[] :: x, real[] :: y, real[,] :: v)
+      call check_grid(name, x, y, v)
+      if allocated(self.filled) then
+        call fail("a map shows the colors of one grid; draw '" + name + "' with contours, or in another map")
+      end if
+      @self.filled = [layer(name, x, y, v, null)]
+    end subroutine
+
+    ! Lines through the places of equal value, at the multiples of `step` (left off: chosen from the data).
+    subroutine contours(inout self, string :: name, real[] :: x, real[] :: y, real[,] :: v, real? :: step)
+      real :: lo
+      real :: hi
+      layer :: g = layer(name, x, y, v, step)
+      call check_grid(name, x, y, v)
+      call range_of(g, @lo, @hi)
+      if present(step) then
+        if step <= 0.0 or (hi - lo) / step > 100.0 then
+          call fail("the contour step of '" + name + "' is " + text(step) + ", which does not suit values from " + text(lo) + " to " + text(hi))
+        end if
+      end if
+      if not allocated(self.lines) then
+        @self.lines = []
+      end if
+      if size(self.lines) == 2 then
+        call fail("a map can have the contours of 2 grids; draw '" + name + "' in another map")
+      end if
+      @self.lines = [self.lines, g]
+    end subroutine
+
+    subroutine save(self, string :: path)
+      allocatable layer[] :: all
+      axis :: across
+      axis :: up
+      shades :: tones
+      real :: top = 20.0
+      real :: bottom = self.height - 30.0
+      real :: left_edge
+      real :: right_edge = self.width - 24.0
+      real :: widest = 0.0
+      real :: beside = 0.0                       ! the room for the scale of the colors
+      int :: wide = self.width
+      int :: high = self.height
+      int :: i
+      int :: k
+      if self.width < 200 or self.height < 150 then
+        call fail("a map must be at least 200 wide and 150 high")
+      end if
+      if self.hue /= "blue" and self.hue /= "orange" then
+        call fail("hue is '" + self.hue + "', but must be 'blue' or 'orange'")
+      end if
+      all = []
+      if allocated(self.filled) then
+        all = [all, self.filled]
+        call choose_shades(self.filled[1], self.low, self.high, self.middle, self.color_step, self.hue, @tones)
+        do k = 1, tones.bands + 1
+          widest = max(widest, letter * len(edge_label(tones, k)))
+        end do
+        beside = 14.0 + 14.0 + 6.0 + widest + 24.0
+      end if
+      if allocated(self.lines) then
+        all = [all, self.lines]
+      end if
+      if size(all) == 0 then
+        call fail("the map has no grid")
+      end if
+      call extent(all, true, self.x_step, self.lon_lat, self.width / 90, @across)
+      call extent(all, false, self.y_step, self.lon_lat, self.height / 70, @up)
+      if self.lon_lat and (up.lo < -90.0 or up.hi > 90.0) then
+        call fail("with lon_lat, y is the latitude, but it goes from " + text(up.lo) + " to " + text(up.hi))
+      end if
+
+      if self.title /= "" then
+        top = top + 32.0
+      end if
+      if self.x_label /= "" then
+        bottom = bottom - 22.0
+      end if
+      widest = 0.0
+      do k = up.first(), up.last()
+        widest = max(widest, name_width(place_label(up, k, self.lon_lat, false)))
+      end do
+      left_edge = 20.0 + widest
+      if self.y_label /= "" then
+        left_edge = left_edge + 22.0
+      end if
+      right_edge = right_edge - beside
+      if allocated(self.lines) then
+        top = top + 20.0
+      end if
+      if self.lon_lat then                       ! a kilometre is as long to the north as to the east, in the middle of the map
+        real :: narrow = max(cos((up.lo + up.hi) / 2.0 * pi / 180.0), 0.1)
+        real :: per_degree = min((right_edge - left_edge) / (across.hi - across.lo), (bottom - top) / (up.hi - up.lo) * narrow)
+        real :: spare = bottom - top - per_degree / narrow * (up.hi - up.lo)
+        bottom = bottom - spare
+        high = high - nint(spare)
+        spare = right_edge - left_edge - per_degree * (across.hi - across.lo)
+        right_edge = right_edge - spare
+        spare = min(spare, wide - 40.0 - 9.5 * len(self.title))      ! (the title still has to fit)
+        wide = wide - nint(max(spare, 0.0))
+      end if
+      if right_edge - left_edge < 50.0 or bottom - top < 50.0 then
+        call fail("there is no room for the map: make it larger")
+      end if
+      across.start = left_edge
+      across.stop_at = right_edge
+      up.start = bottom
+      up.stop_at = top
+
+      file :: f = open(path, "write")
+      call draw_head(f, wide, high, self.title)
+      if allocated(self.filled) then
+        do k = 1, tones.bands
+          call draw_band(f, self.filled[1], across, up, k == 1, tones.edge(k), tones.color(k))
+        end do
+        call draw_shades(f, tones, right_edge + 14.0, top, bottom)
+        writeln(f, "<text transform='translate(" + place(right_edge + beside) + " " + place((top + bottom) / 2.0) + ") rotate(-90)' text-anchor='middle'>" + &
+          safe(self.filled[1].name) + "</text>")
+      end if
+      if allocated(self.lines) then
+        call draw_contours(f, self.lines, across, up)
+        real :: x = left_edge
+        do i = 1, size(self.lines)
+          writeln(f, "<path d='M" + place(x) + " " + place(top - 14.0) + "h22' stroke='" + ink + "'" + dashes(i) + "/>")
+          call put(f, x + 28.0, top - 10.0, "start", self.lines[i].name)
+          x = x + 46.0 + name_width(self.lines[i].name)
+        end do
+      end if
+      call draw_frame(f, across, up, self.lon_lat)
+      if self.x_label /= "" then
+        call put(f, (left_edge + right_edge) / 2.0, bottom + 38.0, "middle", self.x_label)
+      end if
+      if self.y_label /= "" then
+        writeln(f, "<text transform='translate(24 " + place((top + bottom) / 2.0) + ") rotate(-90)' text-anchor='middle'>" + safe(self.y_label) + "</text>")
       end if
       writeln(f, "</svg>")
       close f
@@ -243,6 +441,16 @@ module plot
     if not found then
       call fail("the chart has no points")
     end if
+    axis :: found_axis
+    call set_axis(name, lo, hi, low, high, step, n, not is_x, @found_axis)
+    @a = found_axis
+  end subroutine
+
+  ! The axis for values from lo to hi; `widen`: up to the next numbers, as lines are easier to read between two of them.
+  subroutine set_axis(string :: name, real :: least, real :: most_of_all, real? :: low, real? :: high, real? :: step, int :: n, logical :: widen, out axis :: a)
+    real :: lo = least
+    real :: hi = most_of_all
+    real :: v
     if lo == hi then                             ! one value: put it in the middle
       v = max(1.0, abs(lo) * 0.001)
       lo = lo - v
@@ -257,7 +465,7 @@ module plot
     if by <= 0.0 or (hi - lo) / by > 100.0 then
       call fail(name + "_step is " + text(by) + ", which does not suit an axis from " + text(lo) + " to " + text(hi))
     end if
-    if not is_x then                             ! lines are easier to read between two numbers
+    if widen then
       if not present(low) then
         lo = floor(lo / by + 1.0e-6) * by
       end if
@@ -267,6 +475,25 @@ module plot
     end if
     @a = axis(lo, hi, by, 0.0, 0.0)
   end subroutine
+
+  ! v as text, with the digits that tell the multiples of `step` apart; `big`: the largest value beside it.
+  function number(real :: v, real :: step, real :: big) -> string
+    if big >= 1.0e7 and step > big * 1.0e-5 or step < 1.0e-5 then
+      return general(v, 6)
+    end if
+    int :: decimals = 0
+    do while decimals < 6 and (not whole(step * 10.0 ** decimals) or not whole(v * 10.0 ** decimals))
+      decimals = decimals + 1
+    end do
+    if decimals == 0 then
+      return text(nint(v))
+    end if
+    return fixed(v, decimals)
+  end function
+
+  function whole(real :: v) -> logical
+    return abs(v - anint(v)) <= 1.0e-6
+  end function
 
   subroutine draw_axes(file :: f, axis :: across, axis :: up)
     int :: k
@@ -406,12 +633,480 @@ module plot
     end do
   end subroutine
 
+  ! ---- grids -------------------------------------------------------------------------------------------------------
+
+  subroutine check_grid(string :: name, real[] :: x, real[] :: y, real[,] :: v)
+    int :: nx = size(x)
+    int :: ny = size(y)
+    string :: hint = ""
+    if size(v, 1) /= nx or size(v, 2) /= ny then
+      if size(v, 1) == ny and size(v, 2) == nx then
+        hint = " (transpose(v) has these)"
+      end if
+      call fail("'" + name + "' has " + text(nx) + " x values and " + text(ny) + " y values, so its grid must be [" + text(nx) + ", " + text(ny) + &
+        "], but it is [" + text(size(v, 1)) + ", " + text(size(v, 2)) + "]" + hint)
+    end if
+    if nx < 2 or ny < 2 then
+      call fail("the grid of '" + name + "' needs at least 2 x values and 2 y values")
+    end if
+    if not in_order(x) or not in_order(y) then
+      call fail("the x values and the y values of '" + name + "' must each go up all the way, or down all the way")
+    end if
+  end subroutine
+
+  function in_order(real[] :: x) -> logical
+    int :: i
+    do i = 2, size(x)
+      if not known(x[i - 1], x[i]) or x[i] == x[i - 1] or (x[i] > x[i - 1]) /= (x[2] > x[1]) then
+        return false
+      end if
+    end do
+    return true
+  end function
+
+  subroutine extent(layer[] :: layers, logical :: is_x, real? :: step, logical :: lon_lat, int :: n, out axis :: a)
+    real :: lo = min(layers[1].y[1], layers[1].y[size(layers[1].y)])
+    real :: hi = max(layers[1].y[1], layers[1].y[size(layers[1].y)])
+    int :: i
+    if is_x then
+      lo = min(layers[1].x[1], layers[1].x[size(layers[1].x)])
+      hi = max(layers[1].x[1], layers[1].x[size(layers[1].x)])
+    end if
+    do i = 2, size(layers)
+      if is_x then
+        lo = min(lo, layers[i].x[1], layers[i].x[size(layers[i].x)])
+        hi = max(hi, layers[i].x[1], layers[i].x[size(layers[i].x)])
+      else
+        lo = min(lo, layers[i].y[1], layers[i].y[size(layers[i].y)])
+        hi = max(hi, layers[i].y[1], layers[i].y[size(layers[i].y)])
+      end if
+    end do
+    axis :: found_axis
+    real :: by = step ?? round_step(hi - lo, n)
+    if lon_lat and not present(step) and by > 10.0 then
+      by = degree_step((hi - lo) / max(n, 2))
+    end if
+    call set_axis(merge("x", "y", is_x), lo, hi, null, null, by, n, false, @found_axis)
+    @a = found_axis
+  end subroutine
+
+  ! Large steps of degrees divide a circle.
+  function degree_step(real :: rough) -> real
+    if rough <= 15.0 then
+      return 15.0
+    else if rough <= 30.0 then
+      return 30.0
+    else if rough <= 45.0 then
+      return 45.0
+    else if rough <= 60.0 then
+      return 60.0
+    end if
+    return 90.0
+  end function
+
+  ! The least and the greatest value of the grid; it stops when there is none.
+  subroutine range_of(layer :: g, out real :: lo, out real :: hi)
+    int :: i
+    int :: j
+    real :: least = infinity()
+    real :: greatest = -infinity()
+    do j = 1, size(g.y)
+      do i = 1, size(g.x)
+        if known(g.v[i, j], 0.0) then
+          least = min(least, g.v[i, j])
+          greatest = max(greatest, g.v[i, j])
+        end if
+      end do
+    end do
+    if least > greatest then
+      call fail("'" + g.name + "' has no values")
+    end if
+    @lo = least
+    @hi = greatest
+  end subroutine
+
+  ! Are the four corners there? The cell i, j lies between x[i] and x[i + 1], y[j] and y[j + 1].
+  function has_cell(layer :: g, int :: i, int :: j) -> logical
+    return known(g.v[i, j], g.v[i + 1, j]) and known(g.v[i, j + 1], g.v[i + 1, j + 1])
+  end function
+
+  ! ---- colors ------------------------------------------------------------------------------------------------------
+
+  subroutine choose_shades(layer :: g, real? :: low, real? :: high, real? :: middle, real? :: step, string :: hue, out shades :: s)
+    real :: lo
+    real :: hi
+    real :: base = middle ?? 0.0
+    call range_of(g, @lo, @hi)
+    lo = low ?? lo
+    hi = high ?? hi
+    if hi < lo or hi == lo and present(low) and present(high) then
+      call fail("low (" + text(lo) + ") must be less than high (" + text(hi) + ")")
+    end if
+    if lo == hi then
+      hi = lo + max(1.0, abs(lo) * 0.001)
+    end if
+    real :: by = step ?? round_step(hi - lo, 8)
+    if by <= 0.0 or (hi - lo) / by > 24.0 then
+      call fail("color_step is " + text(by) + ", which does not suit values from " + text(lo) + " to " + text(hi) + " (up to 24 colors)")
+    end if
+    int :: from = floor((lo - base) / by + 1.0e-6)
+    int :: to = ceiling((hi - base) / by - 1.0e-6)
+    @s = shades(base, by, from, max(to - from, 1), present(middle), hue)
+  end subroutine
+
+  ! Color number k of n, from light to dark.
+  function shade(int[,] :: ramp, int :: k, int :: n) -> string
+    real :: at = 3.0
+    if n > 1 then
+      at = 1.0 + 5.0 * (k - 1) / (n - 1)
+    end if
+    int :: i = min(floor(at), 5)
+    int[3] :: c
+    int :: j
+    do j = 1, 3
+      c[j] = nint(ramp[i, j] + (at - i) * (ramp[i + 1, j] - ramp[i, j]))
+    end do
+    return "rgb(" + text(c[1]) + "," + text(c[2]) + "," + text(c[3]) + ")"
+  end function
+
+  function edge_label(shades :: s, int :: k) -> string
+    return number(s.edge(k), s.step, max(abs(s.edge(1)), abs(s.edge(s.bands + 1))))
+  end function
+
+  ! Everything from `level` up in one color (all: every value). Each band covers the one before it, so no seams show between them.
+  subroutine draw_band(file :: f, layer :: g, axis :: across, axis :: up, logical :: all, real :: level, string :: color)
+    int :: i
+    int :: j
+    int :: c
+    int :: d
+    int :: from                                  ! the first of a row of cells that lie wholly inside (0: none)
+    int :: inside
+    int[5] :: ci
+    int[5] :: cj
+    real :: a
+    real :: b
+    real :: t
+    string :: go
+    write(f, "<path fill='" + color + "' d='")
+    do j = 1, size(g.y) - 1
+      from = 0
+      do i = 1, size(g.x)
+        inside = 0
+        if i < size(g.x) then
+          if has_cell(g, i, j) then
+            inside = 4
+            if not all then
+              inside = count([g.v[i, j] >= level, g.v[i + 1, j] >= level, g.v[i, j + 1] >= level, g.v[i + 1, j + 1] >= level])
+            end if
+          end if
+        end if
+        if inside == 4 and from == 0 then
+          from = i
+        end if
+        if inside < 4 and from > 0 then
+          write(f, "M" + place(across.at(g.x[from])) + " " + place(up.at(g.y[j])) + "H" + place(across.at(g.x[i])) + "V" + place(up.at(g.y[j + 1])) + &
+            "H" + place(across.at(g.x[from])) + "Z")
+          from = 0
+        end if
+        if inside > 0 and inside < 4 then
+          ci = [i, i + 1, i + 1, i, i]
+          cj = [j, j, j + 1, j + 1, j]
+          go = "M"
+          do c = 1, 4                            ! around the cell: its corners inside, and the places where the level is crossed
+            d = c + 1
+            a = g.v[ci[c], cj[c]]
+            b = g.v[ci[d], cj[d]]
+            if a >= level then
+              write(f, go + place(across.at(g.x[ci[c]])) + " " + place(up.at(g.y[cj[c]])))
+              go = "L"
+            end if
+            if (a >= level) /= (b >= level) then
+              t = (level - a) / (b - a)
+              write(f, go + place(across.at(g.x[ci[c]] + t * (g.x[ci[d]] - g.x[ci[c]]))) + " " + place(up.at(g.y[cj[c]] + t * (g.y[cj[d]] - g.y[cj[c]]))))
+              go = "L"
+            end if
+          end do
+          write(f, "Z")
+        end if
+      end do
+    end do
+    writeln(f, "'/>")
+  end subroutine
+
+  subroutine draw_shades(file :: f, shades :: s, real :: x, real :: top, real :: bottom)
+    int :: k
+    real :: tall = (bottom - top) / s.bands
+    int :: every = 1
+    do while every * tall < 14.0
+      every = every + 1
+    end do
+    do k = 1, s.bands
+      writeln(f, "<rect x='" + place(x) + "' y='" + place(bottom - k * tall) + "' width='14' height='" + place(tall + 0.1) + "' fill='" + s.color(k) + "'/>")
+    end do
+    do k = 1, s.bands + 1, every
+      call put(f, x + 20.0, bottom - (k - 1) * tall + 4.0, "start", edge_label(s, k))
+    end do
+  end subroutine
+
+  ! ---- contours ----------------------------------------------------------------------------------------------------
+
+  function dashes(int :: nth) -> string
+    if nth == 1 then
+      return ""
+    end if
+    return " stroke-dasharray='5 3'"
+  end function
+
+  subroutine draw_contours(file :: f, layer[] :: layers, axis :: across, axis :: up)
+    notes :: said
+    real :: lo
+    real :: hi
+    real :: by
+    int :: i
+    int :: k
+    said.x = []
+    said.y = []
+    said.words = []
+    do i = 1, size(layers)
+      call range_of(layers[i], @lo, @hi)
+      if hi > lo then
+        by = layers[i].step ?? round_step(hi - lo, 8)
+        do k = floor(lo / by) + 1, ceiling(hi / by)
+          allocatable real[] :: px
+          allocatable real[] :: py
+          allocatable int[] :: ends
+          (px, py, ends) = trace(layers[i], k * by, across, up)
+          call draw_level(f, px, py, ends, dashes(i), number(k * by, by, max(abs(lo), abs(hi))), across, up, @said)
+        end do
+      end if
+    end do
+    do i = 1, size(said.words)                        ! last, so that no line runs through them
+      writeln(f, "<text x='" + place(said.x[i]) + "' y='" + place(said.y[i] + 3.5) + "' font-size='10' text-anchor='middle' fill='" + ink + &
+        "' stroke='#ffffff' stroke-width='3' stroke-linejoin='round' paint-order='stroke'>" + said.words[i] + "</text>")
+    end do
+  end subroutine
+
+  ! The lines where the grid crosses `level`: their points one after another, and for each line the number of its last point. A
+  ! closed line ends where it began.
+  !
+  ! A line goes from cell to cell through the sides between them. A side is known by its number: first those along x, then those
+  ! along y. It belongs to two cells at most, so it is linked to two other sides at most.
+  function trace(layer :: g, real :: level, axis :: across, axis :: up) -> (real[] :: px, real[] :: py, int[] :: ends)
+    int :: nx = size(g.x)
+    int :: ny = size(g.y)
+    int :: along_x = (nx - 1) * ny
+    int :: sides = along_x + nx * (ny - 1)
+    allocatable int[,] :: link
+    allocatable logical[] :: done
+    allocatable real[] :: px
+    allocatable real[] :: py
+    allocatable int[] :: ends
+    int[4] :: crossed
+    int[4] :: side
+    logical[5] :: above
+    int :: n
+    int :: i
+    int :: j
+    int :: k
+    int :: pass
+    int :: here
+    int :: next
+    int :: points_so_far = 0
+    int :: lines_so_far = 0
+    int :: first
+    allocate link[2, sides]
+    allocate done[sides]
+    do j = 1, ny - 1
+      do i = 1, nx - 1
+        if has_cell(g, i, j) then
+          above = [g.v[i, j] >= level, g.v[i + 1, j] >= level, g.v[i + 1, j + 1] >= level, g.v[i, j + 1] >= level, g.v[i, j] >= level]
+          side = [(j - 1) * (nx - 1) + i, along_x + (j - 1) * nx + i + 1, j * (nx - 1) + i, along_x + (j - 1) * nx + i]
+          n = 0
+          do k = 1, 4
+            if above[k] /= above[k + 1] then
+              n = n + 1
+              crossed[n] = side[k]
+            end if
+          end do
+          if n == 2 then
+            call join(@link, crossed[1], crossed[2])
+          else if n == 4 and above[1] then       ! two opposite corners inside: they belong together, as in draw_band
+            call join(@link, crossed[1], crossed[2])
+            call join(@link, crossed[3], crossed[4])
+          else if n == 4 then
+            call join(@link, crossed[4], crossed[1])
+            call join(@link, crossed[2], crossed[3])
+          end if
+        end if
+      end do
+    end do
+
+    allocate px[2 * count(link[1, :] > 0) + 1]
+    allocate py[size(px)]
+    allocate ends[size(px)]
+    do pass = 1, 2                               ! the lines that have ends, then the closed ones
+      do k = 1, sides
+        if not done[k] and link[1, k] > 0 and (pass == 2 or link[2, k] == 0) then
+          first = points_so_far + 1
+          here = k
+          do while here > 0
+            done[here] = true
+            points_so_far = points_so_far + 1
+            if here <= along_x then
+              i = mod(here - 1, nx - 1) + 1
+              j = (here - 1) / (nx - 1) + 1
+              px[points_so_far] = across.at(g.x[i] + (level - g.v[i, j]) / (g.v[i + 1, j] - g.v[i, j]) * (g.x[i + 1] - g.x[i]))
+              py[points_so_far] = up.at(g.y[j])
+            else
+              i = mod(here - along_x - 1, nx) + 1
+              j = (here - along_x - 1) / nx + 1
+              px[points_so_far] = across.at(g.x[i])
+              py[points_so_far] = up.at(g.y[j] + (level - g.v[i, j]) / (g.v[i, j + 1] - g.v[i, j]) * (g.y[j + 1] - g.y[j]))
+            end if
+            next = 0
+            do n = 1, 2
+              if link[n, here] > 0 then
+                if not done[link[n, here]] then
+                  next = link[n, here]
+                end if
+              end if
+            end do
+            here = next
+          end do
+          if pass == 2 then
+            points_so_far = points_so_far + 1
+            px[points_so_far] = px[first]
+            py[points_so_far] = py[first]
+          end if
+          lines_so_far = lines_so_far + 1
+          ends[lines_so_far] = points_so_far
+        end if
+      end do
+    end do
+    return px[1:points_so_far], py[1:points_so_far], ends[1:lines_so_far]
+  end function
+
+  subroutine join(inout int[,] :: link, int :: a, int :: b)
+    if link[1, a] == 0 then
+      @link[1, a] = b
+    else
+      @link[2, a] = b
+    end if
+    if link[1, b] == 0 then
+      @link[1, b] = a
+    else
+      @link[2, b] = a
+    end if
+  end subroutine
+
+  subroutine draw_level(file :: f, real[] :: px, real[] :: py, int[] :: ends, string :: dash, string :: words, axis :: across, axis :: up, inout notes :: said)
+    int :: i
+    int :: k
+    int :: from = 1
+    int :: spot
+    real :: long
+    if size(ends) == 0 then
+      return
+    end if
+    write(f, "<path fill='none' stroke='" + ink + "' stroke-linejoin='round'" + dash + " d='")
+    do i = 1, size(ends)
+      do k = from, ends[i]
+        write(f, merge("M", "L", k == from) + place(px[k]) + " " + place(py[k]))
+      end do
+      from = ends[i] + 1
+    end do
+    writeln(f, "'/>")
+
+    from = 1
+    do i = 1, size(ends)                         ! a number on each line that is long enough, near its middle
+      long = 0.0
+      do k = from + 1, ends[i]
+        long = long + hypot(px[k] - px[k - 1], py[k] - py[k - 1])
+      end do
+      if long > 90.0 + 2.0 * letter * len(words) then
+        do k = 1, 9
+          spot = from + (ends[i] - from) * (5 + (k / 2) * merge(1, -1, mod(k, 2) == 0)) / 10
+          if is_free(said, px[spot], py[spot], letter * len(words), across, up) then
+            @said.x = [said.x, px[spot]]
+            @said.y = [said.y, py[spot]]
+            @said.words = [said.words, words]
+            exit
+          end if
+        end do
+      end if
+      from = ends[i] + 1
+    end do
+  end subroutine
+
+  ! Is there room for a number of this width: inside the map, and away from the others?
+  function is_free(notes :: said, real :: x, real :: y, real :: wide, axis :: across, axis :: up) -> logical
+    int :: i
+    if x - wide / 2.0 < across.start + 4.0 or x + wide / 2.0 > across.stop_at - 4.0 or y < up.stop_at + 10.0 or y > up.start - 10.0 then
+      return false
+    end if
+    do i = 1, size(said.x)
+      if abs(said.x[i] - x) < wide + 12.0 and abs(said.y[i] - y) < 18.0 then
+        return false
+      end if
+    end do
+    return true
+  end function
+
+  ! ---- the frame of a map ------------------------------------------------------------------------------------------
+
+  ! The number at a step of an axis; with lon_lat, 100&deg;W and 35&deg;N.
+  function place_label(axis :: a, int :: k, logical :: lon_lat, logical :: is_x) -> string
+    real :: v = k * a.step
+    string :: side = ""
+    if not lon_lat then
+      return a.label(k)
+    end if
+    if is_x then
+      v = modulo(v + 180.0, 360.0) - 180.0       ! 260 is 100 degrees west
+    end if
+    if abs(v) < 1.0e-9 or abs(v) == 180.0 then
+      side = ""
+    else if is_x then
+      side = merge("E", "W", v > 0.0)
+    else
+      side = merge("N", "S", v > 0.0)
+    end if
+    return number(abs(v), a.step, 360.0) + "&deg;" + side
+  end function
+
+  subroutine draw_frame(file :: f, axis :: across, axis :: up, logical :: lon_lat)
+    int :: k
+    real :: p
+    writeln(f, "<rect x='" + place(across.start) + "' y='" + place(up.stop_at) + "' width='" + place(across.stop_at - across.start) + "' height='" + &
+      place(up.start - up.stop_at) + "' fill='none' stroke='#c2c2c2'/>")
+    do k = up.first(), up.last()
+      p = up.at(k * up.step)
+      writeln(f, "<path d='M" + place(across.start) + " " + place(p) + "h-4' stroke='#c2c2c2'/>")
+      call put(f, across.start - 8.0, p + 4.0, "end", place_label(up, k, lon_lat, false))
+    end do
+    do k = across.first(), across.last()
+      p = across.at(k * across.step)
+      writeln(f, "<path d='M" + place(p) + " " + place(up.start) + "v4' stroke='#c2c2c2'/>")
+      call put(f, p, up.start + 18.0, "middle", place_label(across, k, lon_lat, true))
+    end do
+  end subroutine
+
   ! ---- SVG ---------------------------------------------------------------------------------------------------------
 
   function safe(string :: s) -> string
     string :: t = replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
     return replace(replace(t, "'", "&#39;"), "&amp;deg;", "&#176;")
   end function
+
+  subroutine draw_head(file :: f, int :: width, int :: height, string :: title)
+    writeln(f, "<svg xmlns='http://www.w3.org/2000/svg' width='" + text(width) + "' height='" + text(height) + &
+      "' viewBox='0 0 " + text(width) + " " + text(height) + "' role='img' aria-label='" + safe(title) + &
+      "' font-family='system-ui, -apple-system, Segoe UI, sans-serif' font-size='12' fill='" + gray + "'>")
+    writeln(f, "<rect width='100%' height='100%' fill='#ffffff'/>")
+    if title /= "" then
+      writeln(f, "<text x='20' y='30' font-size='16' font-weight='600' fill='" + ink + "'>" + safe(title) + "</text>")
+    end if
+  end subroutine
 
   function place(real :: v) -> string
     return fixed(v, 1)

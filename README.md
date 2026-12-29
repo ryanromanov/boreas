@@ -1146,7 +1146,7 @@ Given arrays, each gives one answer for each element. The formulas and where the
 
 ### The plot module
 
-`plot`, which also comes with Boreas, draws line graphs. It writes SVG files, which every web browser shows:
+`plot`, which also comes with Boreas, draws line graphs and maps. It writes SVG files, which every web browser shows:
 
     program demo
       use plot: chart
@@ -1171,6 +1171,32 @@ Given arrays, each gives one answer for each element. The formulas and where the
   why: `plot: line 'Dewpoint' has 4 x values and 3 y values`.
 
 `examples/meteogram.bor` draws a day of temperature and dewpoint.
+
+A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`, `y[j]`:
+
+    use plot: grid_map
+    grid_map :: m
+    m.title = "A low over the plains"
+    m.lon_lat = true
+    m.middle = 0.0
+    call @m.colors("Temperature (&deg;C)", lon, lat, temperature)
+    call @m.contours("Pressure (hPa)", lon, lat, pressure, 2.0)
+    call m.save("map.svg")
+
+- `colors(name, x, y, v)` fills the map with colors, with a scale beside it. `contours(name, x, y, v, step)` draws lines through
+  equal values, at the multiples of `step` (it can be left off). A map can have either or both: one grid of colors, and up to two
+  of contours, the second with dashed lines. The grids need not be the same.
+- The `x` and the `y` must each go up all the way or down all the way (latitudes from north to south are fine), at any distances. A
+  grid stored the other way round, `v[j, i]`, is `transpose(v)`.
+- Colors go from light to dark blue, or orange with `m.hue = "orange"`. With a `middle`, what is below it is blue and what is above it
+  red. `color_step` is the distance between two colors, and `low` and `high` are where they begin and end (rounded outward to a
+  whole step), so that several maps can have the same ones; values beyond them have the first or the last color.
+- With `m.lon_lat = true`, `x` and `y` are degrees of longitude and latitude: the axes say `100°W` and `35°N`, and the map has
+  the right shape in its middle (`width` and `height`, 720 and 520, are then the most it takes). There are no coastlines or borders yet.
+- A missing value is `nan()`: the squares of the grid that touch it stay white. `x_step`, `y_step`, `x_label` and `y_label` are as in
+  a `chart`.
+
+`examples/weather_map.bor` is a whole program.
 
 ### Types of the same name
 
