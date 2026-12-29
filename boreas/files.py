@@ -1,6 +1,7 @@
 """A program in several files. `use geometry: area` means the module `geometry` of the program's own file, or else the file
 geometry.bor in the folder of the program's file; that file holds this one module and nothing else. The last place is the folder
-`modules` here, with the modules that come with Boreas (weather.bor).
+`modules` here, with the modules that come with Boreas (weather.bor, plot.bor); a program that has the name of one of these
+(weather.bor beside the program, but with a program in it) does not hide it.
 
 Everything after the parser sees one Unit with all the modules in it. The lines of the first other file are numbered from
 FILE_LINES + 1, those of the second from 2 * FILE_LINES + 1, and so on, so a line number also says which file it is in; `shown`
@@ -13,6 +14,7 @@ from .lexer import FILE_LINES, LangError
 from .tree import walk
 
 USE_RE = re.compile(r"\buse\b(?:[ \t\r]|&[ \t]*\n)+([A-Za-z_]\w*)", re.I)
+PROGRAM_RE = re.compile(r"^[ \t]*program\b", re.I | re.M)
 LINE_RE = re.compile(r"\bline (\d+)")
 SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules")
 
@@ -39,7 +41,7 @@ class Files:
         itself: a program is never the module it uses)."""
         ours = name + ".bor" in shipped()
         text = None if ours and self.path and os.path.basename(self.path) == name + ".bor" else self.beside(name)
-        if text is None and ours:
+        if ours and (text is None or isinstance(text, str) and only_a_program(text, name)):
             text = read_text(os.path.join(SHIPPED, name + ".bor"))
         return text
 
@@ -167,6 +169,11 @@ class Files:
 def shipped():
     """The files of the modules that come with Boreas."""
     return {f for f in os.listdir(SHIPPED) if f.endswith(".bor")}
+
+
+def only_a_program(text, name):
+    """Does the file hold a program, and no module `name`? Seen without parsing it, as it may have mistakes of its own."""
+    return bool(PROGRAM_RE.search(text)) and not re.search(rf"^[ \t]*module[ \t]+{name}\b", text, re.I | re.M)
 
 
 def read_text(path):

@@ -105,6 +105,18 @@ class Finding(unittest.TestCase):
         self.assertEqual(self.boreas({"weather.bor": self.MAIN}, "weather.bor"), (0, "9\n", ""))
         self.assertEqual(self.boreas({"weather.bor": self.MAIN}, "check", "weather.bor"), (0, "", ""))
 
+    def test_a_program_beside_it_does_not_hide_it(self):
+        other = "! module weather is what this one uses\nprogram weather\n  println(1)\nend program\n"
+        for text in (other, "program t\n  this has mistakes (\n"):
+            self.assertEqual(self.boreas({"main.bor": self.MAIN, "weather.bor": text}, "main.bor"), (0, "9\n", ""))
+            self.assertEqual(self.boreas({"main.bor": self.MAIN, "weather.bor": text}, "check", "main.bor"), (0, "", ""))
+        # with a module of that name in it too, the file is meant, and has to be put right
+        code, _, err = self.boreas({"main.bor": self.MAIN, "weather.bor": self.OWN + self.MAIN}, "main.bor")
+        self.assertEqual(code, 1)
+        self.assertIn("weather.bor holds a program; a file that other files use holds one module, 'weather', and nothing else", err)
+        code, _, err = self.boreas({"main.bor": self.MAIN, "weather.bor": self.OWN.replace("module weather", "module other")}, "main.bor")
+        self.assertIn("the module in weather.bor is called 'other'", err)
+
     def test_the_programs_own_module_comes_first(self):
         self.assertEqual(self.boreas({"main.bor": self.OWN + self.MAIN}, "main.bor"), (0, "77\n", ""))
 
@@ -128,7 +140,7 @@ class Finding(unittest.TestCase):
         self.assertIn("no module named 'climate'", str(e.exception))
 
     def test_each_one_checks_clean(self):
-        self.assertIn("weather.bor", shipped())
+        self.assertEqual(shipped(), {"plot.bor", "weather.bor"})
         for name in shipped():
             self.assertEqual(self.boreas({}, "check", os.path.join(SHIPPED, name)), (0, "", ""), name)
 

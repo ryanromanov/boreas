@@ -1112,8 +1112,9 @@ listed, and a change in either file is seen the next time.
 
 ### The weather module
 
-Some modules come with Boreas, and `use` finds them from any folder. A module of the same name in the program's file or beside it
-comes first. There is one so far, `weather`:
+Some modules come with Boreas, and `use` finds them from any folder: `weather` and `plot` (below). A module of the same name in
+the program's file or beside it comes first. A program that happens to be called weather.bor does not get in the way. The first
+one, `weather`:
 
     program demo
       use weather: dewpoint, wind_chill, from_fahrenheit, to_fahrenheit
@@ -1142,6 +1143,34 @@ metres**, and wind directions in degrees, the one the wind comes from.
 
 Given arrays, each gives one answer for each element. The formulas and where they come from are in `boreas/modules/weather.bor`;
 `examples/weather_report.bor` is a small program.
+
+### The plot module
+
+`plot`, which also comes with Boreas, draws line graphs. It writes SVG files, which every web browser shows:
+
+    program demo
+      use plot: chart
+      chart :: c
+      c.title = "Norman, 28 May"
+      c.x_label = "Hour"
+      c.y_label = "Temperature (&deg;C)"
+      call @c.line("Temperature", [0.0, 6.0, 12.0, 18.0], [16.0, 14.5, 27.0, 29.5])
+      call @c.line("Dewpoint", [0.0, 6.0, 12.0, 18.0], [13.0, nan(), 14.0, 12.5])
+      call c.save("norman.svg")
+    end program
+
+- `line(name, x, y)` adds a line through the points `x[1], y[1]`, `x[2], y[2]` and so on; `save(file)` writes the picture, over an
+  older one of that name. A chart can have up to 8 lines, which may have points at different `x`.
+- A missing value is `nan()`: the line has a gap there. A value between two gaps is a dot.
+- The axes fit the data by themselves. To choose, set any of `x_min`, `x_max`, `y_min`, `y_max` (what lies outside is cut off), and
+  `x_step` or `y_step`, the distance between two numbers: `c.x_step = 6.0` suits hours. `width` and `height` are 720 and 420.
+- The names of the lines stand at their right ends, or above the graph where they would not fit there. In a browser, the mouse on a
+  point shows its values (in a chart of up to 1000 points).
+- Write `&deg;` for the degree sign in titles, labels and names, as the text of a program is ASCII.
+- A chart that cannot be drawn (no points, `x` and `y` of different sizes) stops the program with exit code 1, after a line that says
+  why: `plot: line 'Dewpoint' has 4 x values and 3 y values`.
+
+`examples/meteogram.bor` draws a day of temperature and dewpoint.
 
 ### Types of the same name
 

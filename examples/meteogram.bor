@@ -1,0 +1,23 @@
+! A day of weather as a graph: the `plot` module, which comes with Boreas, writes SVG files that every web browser shows.
+! Run it with:  boreas examples/meteogram.bor      and then open meteogram.svg, in the folder you ran it from.
+
+program meteogram
+  use plot: chart
+  use weather: dewpoint
+
+  real[25] :: hour = [i - 1.0 do i = 1, 25]
+  real[25] :: temperature = 22.0 - 8.0 * cos((hour - 3.0) * pi / 12.0)
+  real[25] :: humidity = 62.0 + 25.0 * cos((hour - 3.0) * pi / 12.0)
+  humidity[10] = nan()                           ! two hours without a report: the line has a gap there
+  humidity[11] = nan()
+
+  chart :: c
+  c.title = "A clear day"
+  c.x_label = "Hour"
+  c.y_label = "Temperature (&deg;C)"
+  c.x_step = 3.0
+  call @c.line("Temperature", hour, temperature)
+  call @c.line("Dewpoint", hour, dewpoint(temperature, humidity))
+  call c.save("meteogram.svg")
+  println("wrote meteogram.svg")
+end program
