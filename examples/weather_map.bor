@@ -32,7 +32,7 @@ program weather_map
 
   grid_map :: m
   m.title = "A low over the plains"
-  m.lon_lat = true
+  m.background = true                            ! the borders of the states
   m.middle = 0.0                                 ! blue where it freezes
   call @m.colors("Temperature (&deg;C)", lon, lat, temperature)
   call @m.contours("Pressure (hPa)", lon, lat, pressure, 2.0)

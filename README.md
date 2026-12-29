@@ -1177,7 +1177,7 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
     use plot: grid_map
     grid_map :: m
     m.title = "A low over the plains"
-    m.lon_lat = true
+    m.background = true
     m.middle = 0.0
     call @m.colors("Temperature (&deg;C)", lon, lat, temperature)
     call @m.contours("Pressure (hPa)", lon, lat, pressure, 2.0)
@@ -1197,7 +1197,12 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
   red. `color_step` is the distance between two colors, and `low` and `high` are where they begin and end (rounded outward to a
   whole step), so that several maps can have the same ones; values beyond them have the first or the last color.
 - With `m.lon_lat = true`, `x` and `y` are degrees of longitude and latitude: the axes say `100°W` and `35°N`, and the map has
-  the right shape in its middle (`width` and `height`, 720 and 520, are then the most it takes). There are no coastlines or borders yet.
+  the right shape in its middle (`width` and `height`, 720 and 520, are then the most it takes).
+- `m.background = true` draws a map behind the data: coasts, lakes, the borders of countries, and those of states or provinces in
+  the United States, Canada and seven other large countries. Without `colors`, the land is light gray. It turns `lon_lat` on.
+  Longitudes may go from -180 to 180 or from 0 to 360. The outlines are good to about 2 km, so they suit a state or
+  anything larger. They are made with [Natural Earth](https://www.naturalearthdata.com), which is in the public domain and shows borders as
+  they are in practice.
 - A missing value is `nan()`: the squares of the grid that touch it stay white. `x_step`, `y_step`, `x_label` and `y_label` are as in
   a `chart`.
 

@@ -10,6 +10,7 @@
 ! Values on a grid, where v[i, j] belongs to the place x[i], y[j]:
 !     grid_map :: m
 !     m.lon_lat = true
+!     m.background = true                        ! coasts and borders
 !     call @m.colors("Temperature (&deg;C)", lon, lat, temps)
 !     call @m.contours("Pressure (hPa)", lon, lat, pressure, 4.0)
 !     call @m.barbs(lon, lat, u, v)              ! winds in knots
@@ -19,6 +20,8 @@
 ! A picture that cannot be drawn stops the program with exit code 1, after a line that says why.
 
 module plot
+  use plot_outlines: outlines, land, lakes, countries, states
+
   const int :: most = 8                          ! lines in one chart: more colors than this cannot be told apart
   ! In an order in which neighbors also look different to people who are color-blind.
   const string[8] :: colors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
@@ -240,6 +243,7 @@ module plot
     int :: width = 720
     int :: height = 520
     logical :: lon_lat = false                   ! x and y are degrees of longitude and latitude
+    logical :: background = false                ! coasts, lakes and borders behind the map (x and y are degrees then)
     real? :: x_step                              ! between two numbers of the axis
     real? :: y_step
     real? :: low                                 ! the colors go from here (null: from the data) ...
@@ -305,6 +309,7 @@ module plot
       real :: beside = 0.0                       ! the room for the scale of the colors
       int :: wide = self.width
       int :: high = self.height
+      logical :: degrees = self.lon_lat or self.background
       int :: i
       int :: k
       if self.width < 200 or self.height < 150 then
@@ -334,10 +339,10 @@ module plot
       if size(all) == 0 then
         call fail("the map has no grid")
       end if
-      call extent(all, true, self.x_step, self.lon_lat, self.width / 90, @across)
-      call extent(all, false, self.y_step, self.lon_lat, self.height / 70, @up)
-      if self.lon_lat and (up.lo < -90.0 or up.hi > 90.0) then
-        call fail("with lon_lat, y is the latitude, but it goes from " + text(up.lo) + " to " + text(up.hi))
+      call extent(all, true, self.x_step, degrees, self.width / 90, @across)
+      call extent(all, false, self.y_step, degrees, self.height / 70, @up)
+      if degrees and (up.lo < -90.0 or up.hi > 90.0) then
+        call fail("with lon_lat or background, y is the latitude, but it goes from " + text(up.lo) + " to " + text(up.hi))
       end if
 
       if self.title /= "" then
@@ -348,7 +353,7 @@ module plot
       end if
       widest = 0.0
       do k = up.first(), up.last()
-        widest = max(widest, name_width(place_label(up, k, self.lon_lat, false)))
+        widest = max(widest, name_width(place_label(up, k, degrees, false)))
       end do
       left_edge = 20.0 + widest
       if self.y_label /= "" then
@@ -358,7 +363,7 @@ module plot
       if allocated(self.lines) or allocated(self.winds) then
         top = top + 20.0
       end if
-      if self.lon_lat then                       ! a kilometre is as long to the north as to the east, in the middle of the map
+      if degrees then                       ! a kilometre is as long to the north as to the east, in the middle of the map
         real :: narrow = max(cos((up.lo + up.hi) / 2.0 * pi / 180.0), 0.1)
         real :: per_degree = min((right_edge - left_edge) / (across.hi - across.lo), (bottom - top) / (up.hi - up.lo) * narrow)
         real :: spare = bottom - top - per_degree / narrow * (up.hi - up.lo)
@@ -387,6 +392,9 @@ module plot
         writeln(f, "<text transform='translate(" + place(right_edge + beside) + " " + place((top + bottom) / 2.0) + ") rotate(-90)' text-anchor='middle'>" + &
           safe(self.filled[1].name) + "</text>")
       end if
+      if self.background then
+        call draw_background(f, across, up, not allocated(self.filled))
+      end if
       real :: x = left_edge
       if allocated(self.lines) then
         notes :: said
@@ -402,9 +410,9 @@ module plot
           x = x + 46.0 + name_width(self.lines[i].name)
         end do
       end if
-      call draw_frame(f, across, up, self.lon_lat)
+      call draw_frame(f, across, up, degrees)
       if allocated(self.winds) then
-        call draw_barbs(f, self.winds[1], across, up, self.lon_lat, 1.0 * self.barb_spacing)
+        call draw_barbs(f, self.winds[1], across, up, degrees, 1.0 * self.barb_spacing)
         call open_barbs(f, "ink")
         write(f, barb(x + 26.0, top - 12.0, 15.0, 0.0, false))
         writeln(f, "'/>")
@@ -1228,6 +1236,131 @@ module plot
   function feather(real :: x, real :: y, real :: dx, real :: dy) -> string
     return "M" + place(x) + " " + place(y) + "L" + place(x + dx) + " " + place(y + dy)
   end function
+
+  ! ---- the background ----------------------------------------------------------------------------------------------
+
+  ! Coasts, lakes and borders. `shaded`: land in light gray, when no colors are there that this would hide.
+  subroutine draw_background(file :: f, axis :: across, axis :: up, logical :: shaded)
+    real :: wide = across.stop_at - across.start
+    real :: high = up.start - up.stop_at
+    writeln(f, "<svg" + box(across.start, up.stop_at, wide, high) + " stroke-linejoin='round'>")
+    if shaded then
+      call draw_outlines(f, land, across, up, true, "fill='#eeeeea' fill-rule='evenodd'")
+      call draw_outlines(f, lakes, across, up, true, "fill='#ffffff' fill-rule='evenodd'")
+    end if
+    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.4' stroke-width='0.7'")
+    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.55' stroke-width='0.9'")
+    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.45' stroke-width='0.7'")
+    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.6' stroke-width='0.9'")
+    writeln(f, "</svg>")
+  end subroutine
+
+  subroutine draw_outlines(file :: f, string[] :: rows, axis :: across, axis :: up, logical :: filled, string :: look)
+    allocatable real[] :: x
+    allocatable real[] :: y
+    allocatable int[] :: ends
+    int :: turn
+    int :: i
+    int :: from
+    real :: shift
+    (x, y, ends) = outlines(rows)
+    write(f, "<path " + look + " d='")
+    do turn = -1, 1                              ! the longitudes of a grid may go from 0 to 360, those of the outlines from -180 to 180
+      shift = 360.0 * turn
+      from = 1
+      do i = 1, size(ends)
+        if maxval(x[from:ends[i]]) + shift >= across.lo and minval(x[from:ends[i]]) + shift <= across.hi and &
+            maxval(y[from:ends[i]]) >= up.lo and minval(y[from:ends[i]]) <= up.hi then
+          if filled then
+            call draw_area(f, x[from:ends[i]] + shift, y[from:ends[i]], across, up)
+          else
+            call draw_border(f, x[from:ends[i]] + shift, y[from:ends[i]], shift, across, up)
+          end if
+        end if
+        from = ends[i] + 1
+      end do
+    end do
+    writeln(f, "'/>")
+  end subroutine
+
+  ! Which side of the map a place is beyond: 1 west, 2 east, 4 south, 8 north, or the sum of two of them (0: none).
+  function beyond(real :: x, real :: y, axis :: across, axis :: up) -> int
+    int :: side = 0
+    if x < across.lo then
+      side = 1
+    else if x > across.hi then
+      side = 2
+    end if
+    if y < up.lo then
+      side = side + 4
+    else if y > up.hi then
+      side = side + 8
+    end if
+    return side
+  end function
+
+  ! A closed line. A point is left out when it is beyond the same side of the map as all points since the last one drawn and the next
+  ! one, or when it is hardly any distance from the last one: neither changes what is seen.
+  subroutine draw_area(file :: f, real[] :: x, real[] :: y, axis :: across, axis :: up)
+    string :: go = "M"
+    real :: px
+    real :: py
+    real :: last_x = -infinity()
+    real :: last_y = -infinity()
+    int :: before = beyond(x[1], y[1], across, up)         ! what all since the last one drawn have in common
+    int :: here = before
+    int :: after
+    int :: i
+    do i = 1, size(x)
+      after = here
+      if i < size(x) then
+        after = beyond(x[i + 1], y[i + 1], across, up)
+      end if
+      px = across.at(x[i])
+      py = up.at(y[i])
+      if i == 1 or i == size(x) or iand(iand(before, here), after) == 0 and max(abs(px - last_x), abs(py - last_y)) > 0.4 then
+        write(f, go + place(px) + " " + place(py))
+        go = "L"
+        last_x = px
+        last_y = py
+        before = here
+      else
+        before = iand(before, here)
+      end if
+      here = after
+    end do
+    write(f, "Z")
+  end subroutine
+
+  ! A line, without the parts that are off the map, and without the cuts through land at 180 degrees and at the pole.
+  subroutine draw_border(file :: f, real[] :: x, real[] :: y, real :: shift, axis :: across, axis :: up)
+    logical :: drawing = false
+    real :: px
+    real :: py
+    real :: last_x = 0.0
+    real :: last_y = 0.0
+    int :: i
+    do i = 2, size(x)
+      if iand(beyond(x[i - 1], y[i - 1], across, up), beyond(x[i], y[i], across, up)) /= 0 or &
+          abs(x[i] - shift) > 179.98 and abs(x[i - 1] - shift) > 179.98 or y[i] < -89.98 and y[i - 1] < -89.98 then
+        drawing = false
+      else
+        if not drawing then
+          last_x = across.at(x[i - 1])
+          last_y = up.at(y[i - 1])
+          write(f, "M" + place(last_x) + " " + place(last_y))
+        end if
+        drawing = true
+        px = across.at(x[i])
+        py = up.at(y[i])
+        if max(abs(px - last_x), abs(py - last_y)) > 0.4 or i == size(x) then
+          write(f, "L" + place(px) + " " + place(py))
+          last_x = px
+          last_y = py
+        end if
+      end if
+    end do
+  end subroutine
 
   ! ---- the frame of a map ------------------------------------------------------------------------------------------
 

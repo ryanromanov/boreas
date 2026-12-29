@@ -134,6 +134,15 @@ def rings(d):
     return out
 
 
+def is_in(path, x, y):
+    """Is the place in the area of the path (filled by the even-odd rule)?"""
+    crossed = 0
+    for ring in rings(path.get("d")):
+        for (a, b), (c, d) in zip(ring, ring[1:] + ring[:1]):
+            crossed += (b > y) != (d > y) and x < a + (y - b) / (d - b) * (c - a)
+    return crossed % 2 == 1
+
+
 def area(path):
     """The area of polygons that do not overlap."""
     return sum(abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(r, r[1:] + r[:1]))) / 2 for r in rings(path.get("d")))
@@ -343,8 +352,80 @@ c.barb_spacing = 10
                 (f"c.color_step = 0.1\n{fill}", "color_step is 0.1, which does not suit values from 0.0 to 20.0 (up to 24 colors)"),
                 (f"c.low = 30.0\n{fill}", "low (30.0) must be less than high (20.0)"),
                 (f'c.hue = "pink"\n{fill}', "hue is 'pink', but must be 'blue' or 'orange'"),
-                ('c.lon_lat = true\ncall @c.colors("a", x, 5.0 * y, v)', "with lon_lat, y is the latitude, but it goes from 0.0 to 100.0"),
+                ('c.lon_lat = true\ncall @c.colors("a", x, 5.0 * y, v)', "with lon_lat or background, y is the latitude, but it goes from 0.0 to 100.0"),
+                ('c.background = true\ncall @c.colors("a", x, 5.0 * y, v)', "with lon_lat or background, y is the latitude, but it goes from 0.0 to 100.0"),
                 (f"c.width = 100\n{fill}", "a map must be at least 200 wide and 150 high")))
+
+
+class Backgrounds(unittest.TestCase):
+    LAND = {"Norman": (-97.4, 35.2), "Denver": (-105, 39.7), "Paris": (2.3, 48.9), "Moscow": (37.6, 55.8), "Nairobi": (36.8, -1.3), "Alice Springs": (133.9, -23.7),
+            "South Pole": (10, -89), "Yukon": (-134, 63), "Chukotka": (-175, 66.5)}
+    WATER = {"Atlantic": (-40, 30), "Pacific": (-150, 10), "Gulf of Mexico": (-90, 25), "Lake Superior": (-87.5, 47.7), "Hudson Bay": (-86, 60), "Caspian Sea": (51, 40),
+             "Bering Sea": (-178, 58), "Indian Ocean": (80, -20)}
+
+    def draw(self, west, east, south, north, more=""):
+        code, out, err, svg = run(f"""c.background = true
+call @c.contours("a", [{west}, {east}], [{south}, {north}], [1.0, 2.0; 3.0, 4.0])
+{more}""", None, "grid_map")
+        self.assertEqual((code, err), (0, ""), out)
+        frame = next(r for r in svg.iter(SVG + "rect") if r.get("fill") == "none")
+        x, y, w, h = [float(frame.get(k)) for k in ("x", "y", "width", "height")]
+        behind = svg.find(SVG + "svg").findall(SVG + "path")
+        return behind, lambda lon, lat: (x + w * (lon - west) / (east - west), y + h * (north - lat) / (north - south))
+
+    def check(self, west, east, south, north):
+        behind, place = self.draw(float(west), float(east), float(south), float(north))
+        (land, lakes), seen = behind[:2], 0
+        for places, dry in ((self.LAND, True), (self.WATER, False)):
+            for name, (lon, lat) in places.items():
+                lon += 360 if lon < west else 0
+                if west < lon < east and south < lat < north:
+                    seen += 1
+                    with self.subTest(name):
+                        self.assertEqual(is_in(land, *place(lon, lat)) and not is_in(lakes, *place(lon, lat)), dry)
+        return seen
+
+    def test_land_and_water(self):
+        self.assertEqual(self.check(-180, 180, -90, 90), 17)
+        self.assertEqual(self.check(0, 360, -90, 90), 17)
+        self.assertGreater(self.check(-138, -60, 20, 64), 5)
+
+    def test_the_corners_of_a_map_in_the_middle_of_land(self):
+        for west, east, south, north in ((-135.0, -60.0, 18.0, 62.0), (-102.0, -96.0, 34.0, 38.0), (60.0, 100.0, 50.0, 60.0), (15.0, 25.0, -10.0, 10.0)):
+            with self.subTest(west):
+                (land, *_), place = self.draw(west, east, south, north)
+                self.assertTrue(is_in(land, *place(west + 0.5, north - 0.5)))
+                if west != -135.0:
+                    for lon, lat in ((west + 0.5, south + 0.5), (east - 0.5, south + 0.5), (east - 0.5, north - 0.5)):
+                        self.assertTrue(is_in(land, *place(lon, lat)))
+
+    def test_borders(self):
+        (_, _, states, countries, _, coasts), place = self.draw(-106.0, -90.0, 28.0, 40.0)
+        def near(path, lon, lat):
+            x, y = place(lon, lat)
+            for line in rings(path.get("d")):
+                for (a, b), (c, d) in zip(line, line[1:]):
+                    long = (c - a) ** 2 + (d - b) ** 2
+                    t = max(0, min(1, ((x - a) * (c - a) + (y - b) * (d - b)) / long)) if long else 0
+                    if math.hypot(a + t * (c - a) - x, b + t * (d - b) - y) < 1.5:
+                        return True
+            return False
+        self.assertTrue(near(states, -98.0, 37.0))               # Kansas and Oklahoma
+        self.assertTrue(near(states, -100.0, 35.5))              # Oklahoma and Texas
+        self.assertFalse(near(states, -98.0, 38.5))
+        self.assertTrue(near(countries, -99.5, 27.5 + 0.5) or near(countries, -100.3, 28.3))      # the Rio Grande
+        self.assertFalse(near(countries, -98.0, 37.0))
+        self.assertTrue(any(near(coasts, -94.7, 29.3 + d / 20) for d in range(-4, 5)))            # Galveston
+
+    def test_no_cut_at_180_degrees(self):
+        (*_, coasts), place = self.draw(170.0, 200.0, 60.0, 72.0)
+        x, _ = place(180.0, 60.0)
+        upright = [1 for line in rings(coasts.get("d")) for a, b in zip(line, line[1:]) if abs(a[0] - x) < 0.2 and abs(b[0] - x) < 0.2 and abs(a[1] - b[1]) > 5]
+        self.assertEqual(upright, [])
+
+    def test_colors_are_not_hidden(self):
+        behind, _ = self.draw(-106.0, -90.0, 28.0, 40.0, 'call @c.colors("b", [-106.0, -90.0], [28.0, 40.0], [1.0, 2.0; 3.0, 4.0])')
+        self.assertEqual({p.get("fill") for p in behind}, {"none"})
 
 
 class Refusing(unittest.TestCase):
