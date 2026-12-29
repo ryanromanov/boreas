@@ -1,0 +1,432 @@
+! Graphs, saved as SVG files, which every web browser shows: `use plot: chart`. This module comes with Boreas.
+!
+!     chart :: c
+!     c.title = "Norman, 28 May"
+!     c.y_label = "Temperature (&deg;C)"
+!     call @c.line("Temperature", hours, temps)
+!     call c.save("norman.svg")
+!
+! A value that is missing is nan(): the line has a gap there. In a title, label or name, &deg; is the degree sign.
+! A chart that cannot be drawn stops the program with exit code 1, after a line that says why.
+
+module plot
+  const int :: most = 8                          ! lines in one chart: more colors than this cannot be told apart
+  ! In an order in which neighbors also look different to people who are color-blind.
+  const string[8] :: colors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+  const string :: ink = "#191919"
+  const string :: gray = "#666666"
+  const real :: letter = 6.8                     ! about the width of one, in the size of the labels
+  const int :: most_notes = 1000                 ! with more points than this, they do not show their values
+
+  struct series
+    string :: name
+    allocatable real[] :: x
+    allocatable real[] :: y
+  end struct
+
+  ! One axis: the values lo to hi lie between the places `start` and `stop_at` of the picture, with a number at every `step`.
+  struct axis
+    real :: lo
+    real :: hi
+    real :: step
+    real :: start
+    real :: stop_at
+
+    function at(self, real :: v) -> real
+      return self.start + (v - self.lo) / (self.hi - self.lo) * (self.stop_at - self.start)
+    end function
+
+    ! The numbers are the multiples first() * step to last() * step.
+    function first(self) -> int
+      return ceiling(self.lo / self.step - 1.0e-6)
+    end function
+
+    function last(self) -> int
+      return floor(self.hi / self.step + 1.0e-6)
+    end function
+
+    function label(self, int :: k) -> string
+      real :: v = k * self.step
+      real :: big = max(abs(self.lo), abs(self.hi))
+      if big >= 1.0e7 and self.step > big * 1.0e-5 or self.step < 1.0e-5 then
+        return general(v, 6)
+      end if
+      int :: decimals = 0
+      do while decimals < 6 and abs(self.step * 10.0 ** decimals - anint(self.step * 10.0 ** decimals)) > 1.0e-6
+        decimals = decimals + 1
+      end do
+      if decimals == 0 then
+        return text(nint(v))
+      end if
+      return fixed(v, decimals)
+    end function
+  end struct
+
+  public struct chart
+    string :: title = ""
+    string :: x_label = ""
+    string :: y_label = ""
+    int :: width = 720
+    int :: height = 420
+    real? :: x_min                               ! null: from the data
+    real? :: x_max
+    real? :: y_min
+    real? :: y_max
+    real? :: x_step                              ! between two numbers of the axis: 6.0 suits hours
+    real? :: y_step
+    allocatable series[] :: lines
+
+    ! One more line, through the points (x[1], y[1]), (x[2], y[2]) and so on.
+    subroutine line(inout self, string :: name, real[] :: x, real[] :: y)
+      if size(x) /= size(y) then
+        call fail("line '" + name + "' has " + text(size(x)) + " x values and " + text(size(y)) + " y values")
+      end if
+      if not allocated(self.lines) then
+        @self.lines = []
+      end if
+      if size(self.lines) == most then
+        call fail("a chart can have " + text(most) + " lines; draw '" + name + "' in another one")
+      end if
+      @self.lines = [self.lines, series(name, x, y)]
+    end subroutine
+
+    subroutine save(self, string :: path)
+      axis :: across
+      axis :: up
+      real :: top = 20.0
+      real :: bottom = self.height - 30.0
+      real :: left_edge
+      real :: right_edge = self.width - 24.0
+      real :: widest = 0.0
+      logical :: at_ends
+      int :: i
+      int :: k
+      if self.width < 200 or self.height < 150 then
+        call fail("a chart must be at least 200 wide and 150 high")
+      end if
+      if not allocated(self.lines) then
+        call fail("the chart has no lines")
+      end if
+      call scale(self.lines, true, self.x_min, self.x_max, self.x_step, self.width / 90, @across)
+      call scale(self.lines, false, self.y_min, self.y_max, self.y_step, self.height / 70, @up)
+
+      ! What stands around the plot decides how much room it has.
+      if self.title /= "" then
+        top = top + 32.0
+      end if
+      if self.x_label /= "" then
+        bottom = bottom - 22.0
+      end if
+      do k = up.first(), up.last()
+        widest = max(widest, letter * len(up.label(k)))
+      end do
+      left_edge = 20.0 + widest
+      if self.y_label /= "" then
+        left_edge = left_edge + 22.0
+      end if
+      up.start = bottom
+      up.stop_at = top
+      at_ends = named_at_ends(self.lines, across, up)
+      if at_ends then
+        widest = 0.0
+        do i = 1, size(self.lines)
+          widest = max(widest, name_width(self.lines[i].name))
+        end do
+        right_edge = right_edge - widest
+      else if size(self.lines) > 1 then
+        top = top + 20.0 * legend_rows(self.lines, left_edge, right_edge)
+      end if
+      up.stop_at = top
+      across.start = left_edge
+      across.stop_at = right_edge
+      if right_edge - left_edge < 50.0 or bottom - top < 50.0 then
+        call fail("there is no room for the lines: make the chart larger, or its names shorter")
+      end if
+
+      file :: f = open(path, "write")
+      writeln(f, "<svg xmlns='http://www.w3.org/2000/svg' width='" + text(self.width) + "' height='" + text(self.height) + &
+        "' viewBox='0 0 " + text(self.width) + " " + text(self.height) + "' role='img' aria-label='" + safe(self.title) + &
+        "' font-family='system-ui, -apple-system, Segoe UI, sans-serif' font-size='12' fill='" + gray + "'>")
+      writeln(f, "<rect width='100%' height='100%' fill='#ffffff'/>")
+      if self.title /= "" then
+        writeln(f, "<text x='20' y='30' font-size='16' font-weight='600' fill='" + ink + "'>" + safe(self.title) + "</text>")
+      end if
+      call draw_axes(f, across, up)
+      if self.x_label /= "" then
+        call put(f, (left_edge + right_edge) / 2.0, self.height - 14.0, "middle", self.x_label)
+      end if
+      if self.y_label /= "" then
+        writeln(f, "<text transform='translate(24 " + place((top + bottom) / 2.0) + ") rotate(-90)' text-anchor='middle'>" + safe(self.y_label) + "</text>")
+      end if
+      ! An svg inside the svg cuts off what lies outside a range that the program chose.
+      writeln(f, "<svg" + box(left_edge - 4.0, top - 4.0, right_edge - left_edge + 8.0, bottom - top + 8.0) + ">")
+      do i = 1, size(self.lines)
+        call draw_line(f, self.lines[i], colors[i], across, up)
+      end do
+      if points(self.lines) <= most_notes then
+        do i = 1, size(self.lines)
+          call draw_notes(f, self.lines[i], across, up)
+        end do
+      end if
+      writeln(f, "</svg>")
+      if at_ends then
+        do i = 1, size(self.lines)
+          call put(f, right_edge + 10.0, end_height(self.lines[i], up) + 4.0, "start", self.lines[i].name)
+        end do
+      else if size(self.lines) > 1 then
+        call draw_legend(f, self.lines, left_edge, right_edge, top - 20.0 * legend_rows(self.lines, left_edge, right_edge))
+      end if
+      writeln(f, "</svg>")
+      close f
+    end subroutine
+  end struct
+
+  subroutine fail(string :: why)
+    println("plot: " + why)
+    stop 1
+  end subroutine
+
+  ! ---- the axes ----------------------------------------------------------------------------------------------------
+
+  function known(real :: x, real :: y) -> logical
+    return not (isnan(x) or isinf(x) or isnan(y) or isinf(y))
+  end function
+
+  function points(series[] :: lines) -> int
+    int :: n = 0
+    int :: i
+    do i = 1, size(lines)
+      n = n + size(lines[i].x)
+    end do
+    return n
+  end function
+
+  ! 1, 2 or 5 times a power of ten: the step that gives about n numbers.
+  function round_step(real :: distance, int :: n) -> real
+    real :: rough = distance / max(n, 2)
+    real :: power = 10.0 ** floor(log10(rough))
+    if rough <= power then
+      return power
+    else if rough <= 2.0 * power then
+      return 2.0 * power
+    else if rough <= 5.0 * power then
+      return 5.0 * power
+    end if
+    return 10.0 * power
+  end function
+
+  subroutine scale(series[] :: lines, logical :: is_x, real? :: low, real? :: high, real? :: step, int :: n, out axis :: a)
+    string :: name = merge("x", "y", is_x)
+    real :: lo = 0.0
+    real :: hi = 0.0
+    real :: v
+    logical :: found = false
+    int :: i
+    int :: j
+    do i = 1, size(lines)
+      do j = 1, size(lines[i].x)
+        if known(lines[i].x[j], lines[i].y[j]) then
+          v = lines[i].y[j]
+          if is_x then
+            v = lines[i].x[j]
+          end if
+          if not found then
+            lo = v
+            hi = v
+          end if
+          found = true
+          lo = min(lo, v)
+          hi = max(hi, v)
+        end if
+      end do
+    end do
+    if not found then
+      call fail("the chart has no points")
+    end if
+    if lo == hi then                             ! one value: put it in the middle
+      v = max(1.0, abs(lo) * 0.001)
+      lo = lo - v
+      hi = hi + v
+    end if
+    lo = low ?? lo
+    hi = high ?? hi
+    if hi <= lo then
+      call fail(name + "_min (" + text(lo) + ") must be less than " + name + "_max (" + text(hi) + ")")
+    end if
+    real :: by = step ?? round_step(hi - lo, n)
+    if by <= 0.0 or (hi - lo) / by > 100.0 then
+      call fail(name + "_step is " + text(by) + ", which does not suit an axis from " + text(lo) + " to " + text(hi))
+    end if
+    if not is_x then                             ! lines are easier to read between two numbers
+      if not present(low) then
+        lo = floor(lo / by + 1.0e-6) * by
+      end if
+      if not present(high) then
+        hi = ceiling(hi / by - 1.0e-6) * by
+      end if
+    end if
+    @a = axis(lo, hi, by, 0.0, 0.0)
+  end subroutine
+
+  subroutine draw_axes(file :: f, axis :: across, axis :: up)
+    int :: k
+    real :: p
+    do k = up.first(), up.last()
+      p = up.at(k * up.step)
+      writeln(f, "<path d='M" + place(across.start) + " " + place(p) + "H" + place(across.stop_at) + "' stroke='#e7e7e7'/>")
+      call put(f, across.start - 8.0, p + 4.0, "end", up.label(k))
+    end do
+    writeln(f, "<path d='M" + place(across.start) + " " + place(up.start) + "H" + place(across.stop_at) + "' stroke='#c2c2c2'/>")
+    do k = across.first(), across.last()
+      p = across.at(k * across.step)
+      writeln(f, "<path d='M" + place(p) + " " + place(up.start) + "v4' stroke='#c2c2c2'/>")
+      call put(f, p, up.start + 18.0, "middle", across.label(k))
+    end do
+  end subroutine
+
+  ! ---- the lines ---------------------------------------------------------------------------------------------------
+
+  subroutine draw_line(file :: f, series :: s, string :: color, axis :: across, axis :: up)
+    int :: i
+    int :: n = size(s.x)
+    logical :: before = false                    ! is the point before this one there, and the one after it?
+    logical :: here
+    logical :: after
+    write(f, "<path fill='none' stroke='" + color + "' stroke-width='2' stroke-linejoin='round' stroke-linecap='round' d='")
+    do i = 1, n
+      here = known(s.x[i], s.y[i])
+      if here then
+        if before then
+          write(f, "L")
+        else
+          write(f, "M")
+        end if
+        write(f, place(across.at(s.x[i])) + " " + place(up.at(s.y[i])))
+      end if
+      before = here
+    end do
+    writeln(f, "'/>")
+    before = false
+    do i = 1, n                                  ! a point alone is no line: a dot shows it
+      here = known(s.x[i], s.y[i])
+      after = false
+      if i < n then
+        after = known(s.x[i + 1], s.y[i + 1])
+      end if
+      if here and not before and not after then
+        writeln(f, "<circle" + center(across.at(s.x[i]), up.at(s.y[i])) + " r='4' fill='" + color + "'/>")
+      end if
+      before = here
+    end do
+  end subroutine
+
+  ! The value of a point, shown when the mouse is on it.
+  subroutine draw_notes(file :: f, series :: s, axis :: across, axis :: up)
+    int :: i
+    do i = 1, size(s.x)
+      if known(s.x[i], s.y[i]) then
+        writeln(f, "<circle" + center(across.at(s.x[i]), up.at(s.y[i])) + " r='8' fill='none' pointer-events='all'><title>" + &
+          safe(s.name) + ": " + general(s.x[i], 6) + ", " + general(s.y[i], 6) + "</title></circle>")
+      end if
+    end do
+  end subroutine
+
+  ! ---- the names of the lines --------------------------------------------------------------------------------------
+
+  function name_width(string :: name) -> real
+    return letter * len(replace(name, "&deg;", "o"))
+  end function
+
+  ! The number of the last point that is there (0: none).
+  function last_point(series :: s) -> int
+    int :: i
+    do i = size(s.x), 1, -1
+      if known(s.x[i], s.y[i]) then
+        return i
+      end if
+    end do
+    return 0
+  end function
+
+  function end_height(series :: s, axis :: up) -> real
+    return up.at(s.y[last_point(s)])
+  end function
+
+  ! Two to four lines have their names at their right ends, when these are all at the right edge and far enough apart.
+  function named_at_ends(series[] :: lines, axis :: across, axis :: up) -> logical
+    int :: i
+    int :: j
+    int :: p
+    if size(lines) < 2 or size(lines) > 4 then
+      return false
+    end if
+    do i = 1, size(lines)
+      p = last_point(lines[i])
+      if p == 0 or name_width(lines[i].name) > 150.0 then
+        return false
+      end if
+      if abs(lines[i].x[p] - across.hi) > 0.005 * (across.hi - across.lo) or lines[i].y[p] < up.lo or lines[i].y[p] > up.hi then
+        return false
+      end if
+      do j = 1, i - 1
+        if abs(end_height(lines[i], up) - end_height(lines[j], up)) < 16.0 then
+          return false
+        end if
+      end do
+    end do
+    return true
+  end function
+
+  function legend_rows(series[] :: lines, real :: from, real :: to) -> int
+    int :: rows = 1
+    real :: x = from
+    int :: i
+    do i = 1, size(lines)
+      if x > from and x + 22.0 + name_width(lines[i].name) > to then
+        rows = rows + 1
+        x = from
+      end if
+      x = x + 40.0 + name_width(lines[i].name)
+    end do
+    return rows
+  end function
+
+  subroutine draw_legend(file :: f, series[] :: lines, real :: from, real :: to, real :: top)
+    real :: x = from
+    real :: y = top
+    int :: i
+    do i = 1, size(lines)
+      if x > from and x + 22.0 + name_width(lines[i].name) > to then
+        y = y + 20.0
+        x = from
+      end if
+      writeln(f, "<path d='M" + place(x) + " " + place(y) + "h16' stroke='" + colors[i] + "' stroke-width='2' stroke-linecap='round'/>")
+      call put(f, x + 22.0, y + 4.0, "start", lines[i].name)
+      x = x + 40.0 + name_width(lines[i].name)
+    end do
+  end subroutine
+
+  ! ---- SVG ---------------------------------------------------------------------------------------------------------
+
+  function safe(string :: s) -> string
+    string :: t = replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+    return replace(replace(t, "'", "&#39;"), "&amp;deg;", "&#176;")
+  end function
+
+  function place(real :: v) -> string
+    return fixed(v, 1)
+  end function
+
+  function center(real :: x, real :: y) -> string
+    return " cx='" + place(x) + "' cy='" + place(y) + "'"
+  end function
+
+  function box(real :: x, real :: y, real :: w, real :: h) -> string
+    string :: size_of = " width='" + place(w) + "' height='" + place(h) + "'"
+    return " x='" + place(x) + "' y='" + place(y) + "'" + size_of + " viewBox='" + place(x) + " " + place(y) + " " + place(w) + " " + place(h) + "'"
+  end function
+
+  subroutine put(file :: f, real :: x, real :: y, string :: anchor, string :: words)
+    writeln(f, "<text x='" + place(x) + "' y='" + place(y) + "' text-anchor='" + anchor + "'>" + safe(words) + "</text>")
+  end subroutine
+end module
