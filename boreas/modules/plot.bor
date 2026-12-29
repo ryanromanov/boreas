@@ -1248,10 +1248,10 @@ module plot
       call draw_outlines(f, land, across, up, true, "fill='#eeeeea' fill-rule='evenodd'")
       call draw_outlines(f, lakes, across, up, true, "fill='#ffffff' fill-rule='evenodd'")
     end if
-    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.4' stroke-width='0.7'")
-    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.55' stroke-width='0.9'")
-    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.45' stroke-width='0.7'")
-    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.6' stroke-width='0.9'")
+    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.7' stroke-width='1.1'")
+    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.85' stroke-width='1.5'")
+    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.7' stroke-width='1.1'")
+    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.85' stroke-width='1.5'")
     writeln(f, "</svg>")
   end subroutine
 
