@@ -1244,15 +1244,22 @@ module plot
   subroutine draw_background(file :: f, axis :: across, axis :: up, logical :: shaded)
     real :: wide = across.stop_at - across.start
     real :: high = up.start - up.stop_at
+    real :: scale = min(max(wide / (across.hi - across.lo) / 9.0, 0.4), 1.0)       ! thinner lines when a degree is small: a continent or more
+    string :: thin = fixed(1.1 * scale, 2)
+    string :: thick = fixed(1.5 * scale, 2)
+    string :: shade = border
+    if scale < 0.7 then                          ! thin gray lines would not show on dark colors, and thin dark ones do not look like contours
+      shade = ink
+    end if
     writeln(f, "<svg" + box(across.start, up.stop_at, wide, high) + " stroke-linejoin='round'>")
     if shaded then
       call draw_outlines(f, land, across, up, true, "fill='#eeeeea' fill-rule='evenodd'")
       call draw_outlines(f, lakes, across, up, true, "fill='#ffffff' fill-rule='evenodd'")
     end if
-    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.1'")
-    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.5'")
-    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.1'")
-    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.5'")
+    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thin + "'")
+    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thick + "'")
+    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thin + "'")
+    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thick + "'")
     writeln(f, "</svg>")
   end subroutine
 

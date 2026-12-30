@@ -417,6 +417,17 @@ call @c.contours("a", [{west}, {east}], [{south}, {north}], [1.0, 2.0; 3.0, 4.0]
         self.assertFalse(near(countries, -98.0, 37.0))
         self.assertTrue(any(near(coasts, -94.7, 29.3 + d / 20) for d in range(-4, 5)))            # Galveston
 
+    def test_the_lines_are_thinner_on_the_map_of_a_larger_area(self):
+        looks = []
+        for west, east, south, north in ((0.0, 360.0, -90.0, 90.0), (-170.0, -50.0, 10.0, 75.0), (-126.0, -66.0, 24.0, 50.0), (-103.0, -94.0, 33.0, 37.0)):
+            (_, _, states, countries, _, coasts), _ = self.draw(west, east, south, north)
+            self.assertLess(float(states.get("stroke-width")), float(coasts.get("stroke-width")))
+            self.assertLess(float(coasts.get("stroke-width")), 1.6)                                   # that of the contours
+            looks.append((float(coasts.get("stroke-width")), coasts.get("stroke")))
+        world, continent, country, state = looks
+        self.assertTrue(world[0] < continent[0] < country[0] == state[0], looks)
+        self.assertEqual([look[1] for look in looks], ["#191919", "#191919", "#707070", "#707070"])
+
     def test_no_cut_at_180_degrees(self):
         (*_, coasts), place = self.draw(170.0, 200.0, 60.0, 72.0)
         x, _ = place(180.0, 60.0)
