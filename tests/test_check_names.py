@@ -105,7 +105,7 @@ class ParseErrorTests(unittest.TestCase):
     def test_parse_error_comes_alone(self):
         ((_, _, msg, length),) = check_errors(program("x = y", "println(1 +)"))
         self.assertIn("expected an expression", msg)
-        self.assertIsNone(length)
+        self.assertEqual(length, 1)
 
 
 class DiagnosticsTests(unittest.TestCase):

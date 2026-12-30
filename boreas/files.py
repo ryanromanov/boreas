@@ -162,7 +162,7 @@ class Files:
     def renamed(self, err):
         """The LangError `err` as the user is shown it."""
         new = LangError(self.shown(str(err)))
-        new.col = err.col
+        new.col, new.length = err.col, err.length
         return new
 
 

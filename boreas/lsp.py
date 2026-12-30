@@ -19,8 +19,8 @@ def path_of(uri):
 
 
 def diagnostics(src, path=None, read=None):
-    """The LSP diagnostics for a document, [] when it is clean. A range covers the name when
-    the error is about one; otherwise it runs from the error's column to the end of its line, or
+    """The LSP diagnostics for a document, [] when it is clean. A range covers the name or
+    symbol the error is about; if the error does not say, it runs from the error's column to the end of its line, or
     covers the line if the error has no column. `path`: its file, beside which the other files of the program
     are found; `read(path)` gives their text."""
     from .cli import check_errors
