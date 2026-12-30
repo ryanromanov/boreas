@@ -41,11 +41,23 @@ class DiagnosticsTests(unittest.TestCase):
     def test_clean_source_has_none(self):
         self.assertEqual(diagnostics(GOOD), [])
 
-    def test_error_range_starts_at_the_column_and_runs_to_line_end(self):
+    def test_error_at_the_line_end_covers_its_last_character(self):
         (d,) = diagnostics(BAD)
         self.assertEqual(d["range"], {"start": {"line": 1, "character": 13}, "end": {"line": 1, "character": 14}})
         self.assertEqual((d["severity"], d["source"]), (1, "boreas"))
         self.assertIn("expected an expression", d["message"])
+
+    def test_a_syntax_error_covers_what_it_is_about(self):
+        for line, marked in (("  x = (2x)) + 1", "x"), ("  x = (x other) + 1", "other"), ("  x = x) + 1", ")"),
+                             ("  x = 2(x + 1)", "(")):
+            (d,) = diagnostics(f"program t\n  int :: x = 1\n{line}\nend program\n")
+            start, end = d["range"]["start"], d["range"]["end"]
+            self.assertEqual((start["line"], end["line"]), (2, 2), line)
+            self.assertEqual(line[start["character"]:end["character"]], marked, line)
+
+    def test_a_syntax_error_of_unknown_length_runs_to_line_end(self):
+        (d,) = diagnostics("program t\n  int :: x = 1\n  x = x .eq. 1\nend program\n")
+        self.assertEqual((d["range"]["start"]["character"], d["range"]["end"]["character"]), (8, 14))
 
     def test_error_without_a_column_covers_the_line(self):
         (d,) = diagnostics("struct r\n  int :: a\n  int :: a\nend struct\n" + GOOD)
