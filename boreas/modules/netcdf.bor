@@ -1,0 +1,621 @@
+! Reads NetCDF files, the usual kind of file for weather data on a grid: `use netcdf: dataset, open_dataset`. This module comes with Boreas.
+!
+!     dataset :: d = open_dataset("gfs.nc")
+!     call d.show()                                         ! what is in the file
+!     lon = d.values("longitude")                           ! real[], of a variable with one dimension
+!     t = d.grid("Temperature", {"height": 1})              ! real[,]: t[lon, lat], at the first height
+!     v = d.series("Temperature", {"height": 1, "latitude": 3, "longitude": 7})      ! real[]: the values along the dimension that is left
+!     println(d.units("Temperature"))
+!
+! It reads the classic format (NetCDF-3, also with 64-bit offsets), not NetCDF-4, which is HDF5 inside. The dimensions of a variable are
+! named here in Fortran's order, the one that varies fastest first, so `grid` gives an array [lon, lat] where most files say (lat, lon).
+!
+! A missing value is nan(), and numbers that were packed (scale_factor, add_offset) are unpacked. A mistake stops the program with exit
+! code 1, after a line that says why.
+
+module netcdf
+  const int :: as_byte = 1                       ! the types of the format, by its numbers
+  const int :: as_char = 2
+  const int :: as_short = 3
+  const int :: as_int = 4
+  const int :: as_float = 5
+  const int :: as_double = 6
+  const int[6] :: width = [1, 1, 2, 4, 4, 8]     ! bytes
+  const int :: piece = 65536                     ! bytes that are read at once
+
+  struct attribute
+    string :: name
+    string :: words                              ! when it is text
+    allocatable real[] :: numbers                ! when it is not
+  end struct
+
+  struct variable
+    string :: name
+    int :: kind
+    int :: begin                                 ! the place of its first byte, from 0
+    allocatable int[] :: dims                    ! which dimensions, the fastest first
+    allocatable int[] :: steps                   ! bytes from one value to the next, along each
+    allocatable attribute[] :: attributes
+  end struct
+
+  ! Where the header is being read.
+  struct cursor
+    string :: path
+    int :: at = 1
+    allocatable attribute[] :: list              ! the attributes read last
+  end struct
+
+  public struct dataset
+    string :: path
+    allocatable string[] :: dim_names
+    allocatable int[] :: dim_sizes
+    allocatable attribute[] :: attributes
+    allocatable variable[] :: variables
+
+    ! The names of the variables.
+    function names(self) -> string[]
+      return [self.variables[i].name do i = 1, size(self.variables)]
+    end function
+
+    ! How long a dimension is.
+    function length(self, string :: dimension) -> int
+      int :: k = findloc(self.dim_names, dimension)
+      if k == 0 then
+        call fail(self.path + " has no dimension '" + dimension + "'; it has " + join(self.dim_names, ", "))
+      end if
+      return self.dim_sizes[k]
+    end function
+
+    ! What the file says about a variable, or with the name "" about itself; "" when it does not say this.
+    function attribute_of(self, string :: name, string :: which) -> string
+      if name == "" then
+        return said(self.attributes, which)
+      end if
+      return said(self.variables[place_of(self, name)].attributes, which)
+    end function
+
+    function units(self, string :: name) -> string
+      return self.attribute_of(name, "units")
+    end function
+
+    ! All values of a variable that has one dimension (or none, or others of length 1).
+    function values(self, string :: name) -> real[]
+      return self.series(name, {})
+    end function
+
+    ! The values along one dimension; `at` says which place, from 1, to take in each of the others that is longer than 1.
+    function series(self, string :: name, map[string, int] :: at) -> real[]
+      variable :: v = self.variables[place_of(self, name)]
+      allocatable int[] :: open
+      open = left_open(self, v, at, 1)
+      if size(open) == 0 then
+        return numbers_of(self, v, start_of(self, v, at), width[v.kind], 1)
+      end if
+      return numbers_of(self, v, start_of(self, v, at), v.steps[open[1]], self.dim_sizes[v.dims[open[1]]])
+    end function
+
+    ! The values over two dimensions, the fastest first: [lon, lat] for most files.
+    function grid(self, string :: name, map[string, int] :: at) -> real[,]
+      variable :: v = self.variables[place_of(self, name)]
+      allocatable int[] :: open
+      allocatable real[,] :: g
+      int :: start
+      int :: across
+      int :: down
+      int :: j
+      open = left_open(self, v, at, 2)
+      if size(open) < 2 then
+        call fail("'" + name + "' has no two dimensions left for a grid: " + dims_text(self, v) + "; series() gives its values")
+      end if
+      start = start_of(self, v, at)
+      across = self.dim_sizes[v.dims[open[1]]]
+      down = self.dim_sizes[v.dims[open[2]]]
+      if v.steps[open[1]] == width[v.kind] and v.steps[open[2]] == across * width[v.kind] then
+        return reshape(numbers_of(self, v, start, width[v.kind], across * down), [across, down])
+      end if
+      allocate g[across, down]
+      do j = 1, down
+        g[:, j] = numbers_of(self, v, start + (j - 1) * v.steps[open[2]], v.steps[open[1]], across)
+      end do
+      return g
+    end function
+
+    ! Prints the dimensions and the variables.
+    subroutine show(self)
+      allocatable real[] :: x
+      string :: line
+      string :: title
+      int :: n
+      int :: i
+      int :: k
+      println(self.path)
+      println("dimensions:")
+      do i = 1, size(self.dim_names)
+        n = self.dim_sizes[i]
+        line = "  " + self.dim_names[i] + ": " + text(n)
+        do k = 1, size(self.variables)
+          if self.variables[k].name == self.dim_names[i] and size(self.variables[k].dims) == 1 and self.variables[k].kind /= as_char and n > 0 then
+            x = self.values(self.dim_names[i])
+            if n <= 6 then
+              line = line + " (" + join([text(x[k]) do k = 1, n], ", ")
+            else
+              line = line + " (" + text(x[1]) + " to " + text(x[n])
+            end if
+            line = trim(line + " " + self.units(self.dim_names[i])) + ")"
+          end if
+        end do
+        println(line)
+      end do
+      println("variables:")
+      do i = 1, size(self.variables)
+        line = "  " + self.variables[i].name + dims_text(self, self.variables[i])
+        if self.units(self.variables[i].name) /= "" then
+          line = line + ", in " + self.units(self.variables[i].name)
+        end if
+        title = said(self.variables[i].attributes, "long_name")
+        if title /= "" then
+          line = line + ": " + title
+        end if
+        println(line)
+      end do
+    end subroutine
+  end struct
+
+  subroutine fail(string :: why)
+    println("netcdf: " + why)
+    stop 1
+  end subroutine
+
+  ! ---- the header --------------------------------------------------------------------------------------------------
+
+  public function open_dataset(string :: path) -> dataset
+    dataset :: d
+    cursor :: c
+    allocatable int[] :: first
+    file? :: f = try_open(path, "read")
+    if f == null then
+      call fail("cannot open '" + path + "'")
+    end if
+    first = read_bytes(need(f), 1, 4)
+    close need(f)
+    if begins(first, [137, 72, 68, 70]) then
+      call fail("'" + path + "' is a NetCDF-4 file, and this module reads the classic format only; with the NetCDF tools, " + &
+        "nccopy -k classic old.nc new.nc makes such a file of it")
+    end if
+    if begins(first, [71, 82, 73, 66]) then
+      call fail("'" + path + "' is a GRIB file, not a NetCDF file")
+    end if
+    if size(first) < 4 or not begins(first, [67, 68, 70]) then
+      call fail("'" + path + "' is not a NetCDF file")
+    end if
+    if first[4] /= 1 and first[4] /= 2 then
+      call fail("'" + path + "' is a NetCDF file of version " + text(first[4]) + ", and this module reads versions 1 and 2 only")
+    end if
+    d.path = path
+    c.path = path
+    c.at = 5
+    call read_header(@c, 4 * first[4], @d)
+    return d
+  end function
+
+  function begins(int[] :: b, int[] :: with) -> logical
+    if size(b) < size(with) then
+      return false
+    end if
+    return all(b[1:size(with)] == with)
+  end function
+
+  subroutine read_header(inout cursor :: c, int :: offset_width, inout dataset :: d)
+    allocatable int[] :: sizes                   ! as the file has them: 0 for the one that grows, the records
+    allocatable string[] :: names
+    allocatable logical[] :: grows
+    allocatable int[] :: room                    ! the bytes of each variable, of one record when it has records
+    allocatable variable[] :: found
+    int :: records
+    int :: record = 0
+    int :: many = 0
+    int :: n
+    int :: i
+    int :: k
+    int :: step
+    call whole(@c, 4, @records)
+    if records == 4294967295 then
+      call fail("'" + c.path + "' does not say how many records it has: it was not closed properly")
+    end if
+    call entries(@c, @n)
+    allocate sizes[n]
+    allocate names[n]
+    do i = 1, n
+      call word(@c, @names[i])
+      call whole(@c, 4, @sizes[i])
+    end do
+    @d.dim_names = names
+    @d.dim_sizes = merge(records, sizes, sizes == 0)
+    call attribute_list(@c)
+    @d.attributes = c.list
+    call entries(@c, @n)
+    allocate found[n]
+    allocate grows[n]
+    allocate room[n]
+    do i = 1, n
+      variable :: v
+      call word(@c, @v.name)
+      call whole(@c, 4, @k)
+      allocatable int[] :: dims
+      allocate dims[k]
+      do k = size(dims), 1, -1                   ! the file has the fastest last
+        call whole(@c, 4, @dims[k])
+        dims[k] = dims[k] + 1
+        if dims[k] > size(names) then
+          call broken(c.path)
+        end if
+      end do
+      v.dims = dims
+      call attribute_list(@c)
+      v.attributes = c.list
+      call kind_of(@c, @v.kind)
+      call whole(@c, 4, @k)                           ! its size, which is worked out below: here a large one does not fit
+      call whole(@c, offset_width, @v.begin)
+      grows[i] = false
+      if size(dims) > 0 then
+        grows[i] = sizes[dims[size(dims)]] == 0
+      end if
+      allocatable int[] :: steps
+      allocate steps[size(dims)]
+      step = width[v.kind]
+      do k = 1, size(dims)
+        steps[k] = step
+        if k < size(dims) or not grows[i] then
+          step = step * sizes[dims[k]]
+        end if
+      end do
+      v.steps = steps
+      room[i] = step
+      if grows[i] then
+        many = many + 1
+        record = record + (step + 3) / 4 * 4
+      end if
+      found[i] = v
+    end do
+    if many == 1 then                            ! the only one is not filled up to 4 bytes
+      record = sum(merge(room, 0, grows))
+    end if
+    do i = 1, n
+      if grows[i] then
+        found[i].steps[size(found[i].dims)] = record
+      end if
+    end do
+    @d.variables = found
+  end subroutine
+
+  subroutine broken(string :: path)
+    call fail("'" + path + "' ends too early or is damaged")
+  end subroutine
+
+  ! Bytes that must be there; `at` counts from 1.
+  function bytes(string :: path, int :: at, int :: n) -> int[]
+    allocatable int[] :: b
+    file :: f = open(path, "read")
+    b = read_bytes(f, at, n)
+    close f
+    if size(b) < n then
+      call broken(path)
+    end if
+    return b
+  end function
+
+  ! The next whole number of the header, without a sign.
+  subroutine whole(inout cursor :: c, int :: wide, out int :: n)
+    allocatable int[] :: b
+    int :: k
+    @n = 0
+    b = bytes(c.path, c.at, wide)
+    @c.at = c.at + wide
+    if b[1] > 127 and wide == 8 then
+      call broken(c.path)
+    end if
+    do k = 1, wide
+      @n = 256 * n + b[k]
+    end do
+  end subroutine
+
+  ! How many things are in the list that comes next.
+  subroutine entries(inout cursor :: c, out int :: n)
+    int :: tag
+    call whole(@c, 4, @tag)
+    call whole(@c, 4, @n)
+    if tag /= 0 and tag /= 10 and tag /= 11 and tag /= 12 or tag == 0 and n /= 0 then
+      call broken(c.path)
+    end if
+  end subroutine
+
+  subroutine kind_of(inout cursor :: c, out int :: kind)
+    call whole(@c, 4, @kind)
+    if kind < 1 or kind > 6 then
+      call broken(c.path)
+    end if
+  end subroutine
+
+  ! A name: the bytes are filled up to a multiple of 4.
+  subroutine word(inout cursor :: c, out string :: s)
+    int :: n
+    call whole(@c, 4, @n)
+    @s = as_text(bytes(c.path, c.at, n))
+    @c.at = c.at + (n + 3) / 4 * 4
+  end subroutine
+
+  ! Text in Boreas is ASCII: any other character is shown as a question mark.
+  function as_text(int[] :: b) -> string
+    string :: s = ""
+    int :: i
+    do i = 1, size(b)
+      if b[i] > 0 and b[i] < 128 then
+        s = s + achar(b[i])
+      else if b[i] >= 192 then                   ! (the first byte of a character of several)
+        s = s + "?"
+      end if
+    end do
+    return s
+  end function
+
+  subroutine attribute_list(inout cursor :: c)
+    allocatable attribute[] :: list
+    allocatable int[] :: b
+    int :: kind
+    int :: count_of
+    int :: n
+    int :: i
+    call entries(@c, @n)
+    allocate list[n]
+    do i = 1, n
+      attribute :: a
+      call word(@c, @a.name)
+      call kind_of(@c, @kind)
+      call whole(@c, 4, @count_of)
+      b = bytes(c.path, c.at, count_of * width[kind])
+      @c.at = c.at + (size(b) + 3) / 4 * 4
+      a.words = ""
+      a.numbers = []
+      if kind == as_char then
+        a.words = as_text(b)
+      else
+        a.numbers = decoded(b, kind, width[kind], count_of)
+      end if
+      list[i] = a
+    end do
+    @c.list = list
+  end subroutine
+
+  ! ---- what the header says ----------------------------------------------------------------------------------------
+
+  function place_of(dataset :: d, string :: name) -> int
+    int :: i
+    do i = 1, size(d.variables)
+      if d.variables[i].name == name then
+        return i
+      end if
+    end do
+    call fail("'" + d.path + "' has no variable '" + name + "'; it has " + join(d.names(), ", "))
+    return 0
+  end function
+
+  function said(attribute[] :: list, string :: name) -> string
+    int :: i
+    int :: k
+    do i = 1, size(list)
+      if list[i].name == name then
+        if size(list[i].numbers) > 0 then
+          return join([text(list[i].numbers[k]) do k = 1, size(list[i].numbers)], ", ")
+        end if
+        return list[i].words
+      end if
+    end do
+    return ""
+  end function
+
+  function numbers_said(attribute[] :: list, string :: name) -> real[]
+    int :: i
+    do i = 1, size(list)
+      if list[i].name == name then
+        return list[i].numbers
+      end if
+    end do
+    return []
+  end function
+
+  ! (longitude 61, latitude 27)
+  function dims_text(dataset :: d, variable :: v) -> string
+    int :: k
+    if size(v.dims) == 0 then
+      return ""
+    end if
+    return "(" + join([d.dim_names[v.dims[k]] + " " + text(d.dim_sizes[v.dims[k]]) do k = 1, size(v.dims)], ", ") + ")"
+  end function
+
+  ! ---- the values --------------------------------------------------------------------------------------------------
+
+  ! Which `wanted` dimensions of v are left when those in `at` are taken out. Those of length 1 need not be in it, but they fill up a
+  ! grid that has too few.
+  function left_open(dataset :: d, variable :: v, map[string, int] :: at, int :: wanted) -> int[]
+    allocatable int[] :: open
+    allocatable string[] :: choices
+    int :: k
+    int :: n
+    string :: name
+    if v.kind == as_char then
+      call fail("'" + v.name + "' holds text, not numbers")
+    end if
+    do name, k in at
+      n = findloc(d.dim_names, name)
+      if n == 0 or count(v.dims == n) == 0 then
+        call fail("'" + v.name + "' has no dimension '" + name + "': it is " + v.name + dims_text(d, v))
+      end if
+      if k < 1 or k > d.dim_sizes[n] then
+        call fail("'" + name + "' goes from 1 to " + text(d.dim_sizes[n]) + ", so there is no place " + text(k))
+      end if
+    end do
+    open = [0 do k = 1, size(v.dims)]
+    do k = 1, size(v.dims)
+      if not has(at, d.dim_names[v.dims[k]]) then
+        open[k] = merge(1, 2, d.dim_sizes[v.dims[k]] == 1)
+      end if
+    end do
+    if count(open == 2) > wanted then
+      choices = []
+      n = 0
+      do k = 1, size(open)
+        if open[k] == 2 then
+          n = n + 1
+          if n > wanted then
+            choices = [choices, '"' + d.dim_names[v.dims[k]] + '": 1']
+          end if
+        end if
+      end do
+      call fail("'" + v.name + "' has more than " + merge("one dimension", "two dimensions", wanted == 1) + ": " + v.name + dims_text(d, v) + &
+        "; choose a place in the others, for example " + merge("series", "grid", wanted == 1) + '("' + v.name + '", {' + join(choices, ", ") + "})")
+    end if
+    do k = 1, size(open)
+      if open[k] == 1 and count(open == 2) < wanted then
+        open[k] = 2
+      end if
+    end do
+    return pack([k do k = 1, size(open)], open == 2)
+  end function
+
+  ! The place of the byte, from 1, where the values that `at` chooses begin.
+  function start_of(dataset :: d, variable :: v, map[string, int] :: at) -> int
+    int :: start = v.begin + 1
+    int :: k
+    do k = 1, size(v.dims)
+      if has(at, d.dim_names[v.dims[k]]) then
+        start = start + (at[d.dim_names[v.dims[k]]] - 1) * v.steps[k]
+      end if
+    end do
+    return start
+  end function
+
+  ! n values that begin `step` bytes from one another, unpacked, with nan() for the missing ones.
+  function numbers_of(dataset :: d, variable :: v, int :: start, int :: step, int :: n) -> real[]
+    allocatable real[] :: x
+    allocatable real[] :: missing
+    allocatable real[] :: scale
+    allocatable real[] :: offset
+    allocatable int[] :: b
+    int :: wide = width[v.kind]
+    int :: many = max(piece / step, 1)           ! how many are read at once
+    int :: from
+    int :: i
+    int :: k
+    real :: wrap = 0.0
+    allocate x[n]
+    file :: f = open(d.path, "read")
+    do from = 1, n, many
+      k = min(many, n - from + 1)
+      b = read_bytes(f, start + (from - 1) * step, (k - 1) * step + wide)
+      if size(b) < (k - 1) * step + wide then
+        call broken(d.path)
+      end if
+      x[from:from + k - 1] = decoded(b, v.kind, step, k)
+    end do
+    close f
+    missing = [numbers_said(v.attributes, "_FillValue"), numbers_said(v.attributes, "missing_value")]
+    if size(numbers_said(v.attributes, "_FillValue")) == 0 then            ! what the format puts where nothing was written
+      if v.kind == as_short then
+        missing = [missing, -32767.0]
+      else if v.kind == as_int then
+        missing = [missing, -2147483647.0]
+      else if v.kind == as_float or v.kind == as_double then
+        missing = [missing, 9.969209968386869e36]
+      end if
+    end if
+    if said(v.attributes, "_Unsigned") == "true" and v.kind <= as_int then
+      wrap = 256.0 ** wide
+    end if
+    scale = numbers_said(v.attributes, "scale_factor")
+    offset = numbers_said(v.attributes, "add_offset")
+    do i = 1, n
+      do k = 1, size(missing)
+        if x[i] == missing[k] then
+          x[i] = nan()
+        end if
+      end do
+      if x[i] < 0.0 then
+        x[i] = x[i] + wrap
+      end if
+      if size(scale) > 0 then
+        x[i] = x[i] * scale[1]
+      end if
+      if size(offset) > 0 then
+        x[i] = x[i] + offset[1]
+      end if
+    end do
+    return x
+  end function
+
+  ! n numbers in b that begin `step` bytes from one another. The first byte of each is the highest.
+  function decoded(int[] :: b, int :: kind, int :: step, int :: n) -> real[]
+    allocatable real[] :: x
+    real :: size_of_one = 0.0                    ! of the last bit of a number with this exponent
+    real :: value
+    int :: last = -1
+    int :: wide = width[kind]
+    int :: high                                  ! the largest exponent: infinity and NaN
+    int :: bits                                  ! of the fraction
+    int :: exponent
+    int :: fraction
+    int :: whole_number
+    int :: i
+    int :: k
+    int :: at
+    allocate x[n]
+    if kind < as_float then
+      do i = 1, n
+        at = (i - 1) * step
+        whole_number = b[at + 1]
+        if whole_number > 127 then
+          whole_number = whole_number - 256
+        end if
+        do k = 2, wide
+          whole_number = 256 * whole_number + b[at + k]
+        end do
+        x[i] = whole_number
+      end do
+      return x
+    end if
+    bits = merge(23, 52, kind == as_float)
+    high = merge(255, 2047, kind == as_float)
+    do i = 1, n
+      at = (i - 1) * step
+      if kind == as_float then
+        exponent = mod(b[at + 1], 128) * 2 + b[at + 2] / 128
+        fraction = (mod(b[at + 2], 128) * 256 + b[at + 3]) * 256 + b[at + 4]
+      else
+        exponent = mod(b[at + 1], 128) * 16 + b[at + 2] / 16
+        fraction = mod(b[at + 2], 16)
+        do k = 3, 8
+          fraction = 256 * fraction + b[at + k]
+        end do
+      end if
+      if exponent == high then
+        value = infinity()
+        if fraction /= 0 then
+          value = nan()
+        end if
+      else
+        if exponent /= last then
+          size_of_one = 2.0 ** (max(exponent, 1) - high / 2 - bits)
+          last = exponent
+        end if
+        if exponent > 0 then
+          fraction = fraction + ishft(1, bits)
+        end if
+        value = fraction * size_of_one
+      end if
+      if b[at + 1] > 127 then
+        value = -value
+      end if
+      x[i] = value
+    end do
+    return x
+  end function
+end module
