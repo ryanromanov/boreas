@@ -415,9 +415,9 @@ module plot
       if allocated(self.winds) then
         call draw_barbs(f, self.winds[1], across, up, degrees, 1.0 * self.barb_spacing)
         call open_barbs(f, "ink")
-        write(f, barb(x + 30.0, top - 12.0, 15.0, 0.0, false))
+        write(f, barb(x + 27.0, top - 12.0, 15.0, 0.0, false))
         writeln(f, "'/>")
-        call put(f, x + 38.0, top - 10.0, "start", "Wind (knots)")
+        call put(f, x + 35.0, top - 10.0, "start", "Wind (knots)")
       end if
       if self.x_label /= "" then
         call put(f, (left_edge + right_edge) / 2.0, bottom + 38.0, "middle", self.x_label)
@@ -1112,7 +1112,7 @@ module plot
 
   ! How long the staff is, for a wind of `fives` times 5 knots: a strong one needs room for more barbs.
   function staff(int :: fives) -> real
-    return 26.0 + 4.0 * max(fives / 10 * 2 + mod(fives, 10) / 2 - 4, 0)
+    return 23.4 + 3.6 * max(fives / 10 * 2 + mod(fives, 10) / 2 - 4, 0)
   end function
 
   ! How far the longest barb goes from its place, in whatever direction, with the light around it.
@@ -1127,7 +1127,7 @@ module plot
         end if
       end do
     end do
-    return hypot(longest + 4.0, 11.0) + 2.0
+    return hypot(longest + 3.6, 9.9) + 2.0
   end function
 
   ! The places in x whose points on the picture are at least `apart` from one another, and `margin` from the edges.
@@ -1178,8 +1178,8 @@ module plot
           speed = max(hypot(w.u[i, j], w.v[i, j]), 0.1)
           do k = 0, 2
             n = n + 1
-            x[n] = across.at(w.x[i]) - 13.0 * k * w.u[i, j] / speed
-            y[n] = up.at(w.y[j]) + 13.0 * k * w.v[i, j] / speed
+            x[n] = across.at(w.x[i]) - 11.7 * k * w.u[i, j] / speed
+            y[n] = up.at(w.y[j]) + 11.7 * k * w.v[i, j] / speed
           end do
         end if
       end do
@@ -1228,7 +1228,7 @@ module plot
     real :: speed = hypot(u, v)
     int :: fives = nint(speed / 5.0)
     if speed < 2.5 then
-      return "M" + place(x - 3.0) + " " + place(y) + "a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"
+      return "M" + place(x - 2.7) + " " + place(y) + "a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0 -5.4 0"
     end if
     real :: dx = -u / speed                      ! along the staff
     real :: dy = v / speed
@@ -1239,19 +1239,19 @@ module plot
     string :: d = "M" + place(x) + " " + place(y) + "L" + place(x + at * dx) + " " + place(y + at * dy)
     int :: k
     do k = 1, fives / 10
-      d = d + "M" + place(x + at * dx) + " " + place(y + at * dy) + "L" + place(x + at * dx + 11.0 * px) + " " + place(y + at * dy + 11.0 * py) + &
-        "L" + place(x + (at - 6.0) * dx) + " " + place(y + (at - 6.0) * dy) + "Z"
-      at = at - 8.0
+      d = d + "M" + place(x + at * dx) + " " + place(y + at * dy) + "L" + place(x + at * dx + 9.9 * px) + " " + place(y + at * dy + 9.9 * py) + &
+        "L" + place(x + (at - 5.4) * dx) + " " + place(y + (at - 5.4) * dy) + "Z"
+      at = at - 7.2
     end do
     do k = 1, mod(fives, 10) / 2
-      d = d + feather(x + at * dx, y + at * dy, 10.0 * px + 4.0 * dx, 10.0 * py + 4.0 * dy)
-      at = at - 4.0
+      d = d + feather(x + at * dx, y + at * dy, 9.0 * px + 3.6 * dx, 9.0 * py + 3.6 * dy)
+      at = at - 3.6
     end do
     if fives == 1 then                           ! not at the end, where it would look like a whole one
-      at = at - 4.0
+      at = at - 3.6
     end if
     if mod(fives, 2) == 1 then
-      d = d + feather(x + at * dx, y + at * dy, 5.0 * px + 2.0 * dx, 5.0 * py + 2.0 * dy)
+      d = d + feather(x + at * dx, y + at * dy, 4.5 * px + 1.8 * dx, 4.5 * py + 1.8 * dy)
     end if
     return d
   end function

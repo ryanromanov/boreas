@@ -293,7 +293,7 @@ c.barb_spacing = 10
                     staff = near
                 elif math.hypot(*near[0]) < 45 and abs(near[0][0]) < 0.45 * w / (n + 1):
                     (triangles if part.endswith("Z") else barbs).append(near)
-            found.append((staff, barbs, triangles, any(abs(float(a) + 3 - px) < 0.2 for a in re.findall(r"M([\d.]+) [\d.]+a", circles))))
+            found.append((staff, barbs, triangles, any(abs(float(a) + 2.7 - px) < 0.2 for a in re.findall(r"M([\d.]+) [\d.]+a", circles))))
         return found
 
     def test_the_strength_of_the_wind(self):
@@ -306,21 +306,21 @@ c.barb_spacing = 10
 
     def test_where_it_comes_from_and_the_side(self):
         winds = [(20.0, 0.0), (0.0, 20.0), (-20.0, 0.0), (0.0, -20.0)]                 # from the west, south, east and north
-        ends = [(-26, 0), (0, 26), (26, 0), (0, -26)]
+        ends = [(-23.4, 0), (0, 23.4), (23.4, 0), (0, -23.4)]
         sides = [(0, -1), (-1, 0), (0, 1), (1, 0)]                                     # the left of the wind, for the north
         for low, sign in ((None, 1), (10.0, 1), (-30.0, -1)):
             for (staff, barbs, _, _), end, side in zip(self.barbs(winds, low), ends, sides):
                 with self.subTest(f"{low} {end}"):
-                    self.assertEqual([round(c) for c in staff[1]], list(end))
+                    self.assertLess(math.dist(staff[1], end), 0.2)
                     self.assertEqual(len(barbs), 2)
                     for a, b in barbs:
-                        self.assertAlmostEqual((b[0] - a[0]) * side[0] + (b[1] - a[1]) * side[1], 10 * sign, delta=0.2)
+                        self.assertAlmostEqual((b[0] - a[0]) * side[0] + (b[1] - a[1]) * side[1], 9 * sign, delta=0.2)
 
     def test_barbs_of_a_fine_grid(self):
         svg = self.draw('c.barb_spacing = 60\ncall @c.barbs(x, y, v, v)', "1.0")                       # calm: circles
         x, y, w, h = self.frame(svg)
         circles = next(p for p in svg.iter(SVG + "path") if p.get("stroke-width") == "1.2" and p.get("fill") == "none")
-        places = [(float(a) + 3, float(b)) for a, b in re.findall(r"M([\d.]+) ([\d.]+)a", circles.get("d"))]
+        places = [(float(a) + 2.7, float(b)) for a, b in re.findall(r"M([\d.]+) ([\d.]+)a", circles.get("d"))]
         for coordinates, start, end in zip(zip(*places), (x, y), (x + w, y + h)):
             steps = sorted(set(coordinates))
             self.assertGreater(len(steps), 4)
