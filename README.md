@@ -1177,22 +1177,32 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
     use plot: grid_map
     grid_map :: m
     m.title = "A low over the plains"
-    m.lon_lat = true
+    m.background = true
     m.middle = 0.0
     call @m.colors("Temperature (&deg;C)", lon, lat, temperature)
     call @m.contours("Pressure (hPa)", lon, lat, pressure, 2.0)
+    call @m.barbs(lon, lat, u, v)
     call m.save("map.svg")
 
 - `colors(name, x, y, v)` fills the map with colors, with a scale beside it. `contours(name, x, y, v, step)` draws lines through
-  equal values, at the multiples of `step` (it can be left off). A map can have either or both: one grid of colors, and up to two
-  of contours, the second with dashed lines. The grids need not be the same.
+  equal values, at the multiples of `step` (it can be left off). A map can have any of these: one grid of colors, up to two
+  of contours, the second with dashed lines, and one wind. The grids need not be the same.
+- `barbs(x, y, u, v)` draws wind barbs, for a wind that blows `u` knots toward the east and `v` toward the north (`from_ms` of the
+  weather module turns metres per second into knots). A half barb is 5 knots, a whole one 10, a triangle 50, and a circle is calm;
+  the staff points to where the wind comes from. With `lon_lat`, those south of the equator have their barbs on the other side.
+  Barbs are at least `barb_spacing` apart (40, of the 720 of the width), so a fine grid shows only some, and none close to the edge.
 - The `x` and the `y` must each go up all the way or down all the way (latitudes from north to south are fine), at any distances. A
   grid stored the other way round, `v[j, i]`, is `transpose(v)`.
 - Colors go from light to dark blue, or orange with `m.hue = "orange"`. With a `middle`, what is below it is blue and what is above it
   red. `color_step` is the distance between two colors, and `low` and `high` are where they begin and end (rounded outward to a
   whole step), so that several maps can have the same ones; values beyond them have the first or the last color.
 - With `m.lon_lat = true`, `x` and `y` are degrees of longitude and latitude: the axes say `100°W` and `35°N`, and the map has
-  the right shape in its middle (`width` and `height`, 720 and 520, are then the most it takes). There are no coastlines or borders yet.
+  the right shape in its middle (`width` and `height`, 720 and 520, are then the most it takes).
+- `m.background = true` draws a map behind the data: coasts, lakes, the borders of countries, and those of states or provinces in
+  the United States, Canada and seven other large countries. Without `colors`, the land is light gray. It turns `lon_lat` on.
+  Longitudes may go from -180 to 180 or from 0 to 360. The outlines are good to about 2 km, so they suit a state or
+  anything larger. They are made with [Natural Earth](https://www.naturalearthdata.com), which is in the public domain and shows borders as
+  they are in practice.
 - A missing value is `nan()`: the squares of the grid that touch it stay white. `x_step`, `y_step`, `x_label` and `y_label` are as in
   a `chart`.
 

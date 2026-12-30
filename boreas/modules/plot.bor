@@ -10,14 +10,18 @@
 ! Values on a grid, where v[i, j] belongs to the place x[i], y[j]:
 !     grid_map :: m
 !     m.lon_lat = true
+!     m.background = true                        ! coasts and borders
 !     call @m.colors("Temperature (&deg;C)", lon, lat, temps)
 !     call @m.contours("Pressure (hPa)", lon, lat, pressure, 4.0)
+!     call @m.barbs(lon, lat, u, v)              ! winds in knots
 !     call m.save("map.svg")
 !
 ! A value that is missing is nan(): the line or the map has a gap there. In a title, label or name, &deg; is the degree sign.
 ! A picture that cannot be drawn stops the program with exit code 1, after a line that says why.
 
 module plot
+  use plot_outlines: outlines, land, lakes, countries, states
+
   const int :: most = 8                          ! lines in one chart: more colors than this cannot be told apart
   ! In an order in which neighbors also look different to people who are color-blind.
   const string[8] :: colors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
@@ -26,6 +30,7 @@ module plot
   const int[6, 3] :: oranges = [254, 215, 198; 247, 177, 146; 238, 135, 88; 225, 92, 3; 185, 74, 3; 149, 58, 1]
   const int[6, 3] :: reds = [255, 213, 209; 250, 172, 166; 242, 128, 121; 233, 77, 76; 199, 50, 53; 165, 26, 35]
   const string :: ink = "#191919"
+  const string :: border = "#707070"             ! of the background, lighter than the contours
   const string :: gray = "#666666"
   const real :: letter = 6.8                     ! about the width of one, in the size of the labels
   const int :: most_notes = 1000                 ! with more points than this, they do not show their values
@@ -184,11 +189,21 @@ module plot
     real? :: step
   end struct
 
+  ! Winds: u toward the east, v toward the north, in knots.
+  struct wind
+    allocatable real[] :: x
+    allocatable real[] :: y
+    allocatable real[,] :: u
+    allocatable real[,] :: v
+  end struct
+
   ! The numbers on the contours: what they say, and where.
   struct notes
     allocatable real[] :: x
     allocatable real[] :: y
     allocatable string[] :: words
+    allocatable real[] :: busy_x                 ! points that the numbers keep away from: the wind barbs
+    allocatable real[] :: busy_y
   end struct
 
   ! The colors of a map: band k, of `bands`, goes from edge(k) to edge(k + 1).
@@ -229,6 +244,7 @@ module plot
     int :: width = 720
     int :: height = 520
     logical :: lon_lat = false                   ! x and y are degrees of longitude and latitude
+    logical :: background = false                ! coasts, lakes and borders behind the map (x and y are degrees then)
     real? :: x_step                              ! between two numbers of the axis
     real? :: y_step
     real? :: low                                 ! the colors go from here (null: from the data) ...
@@ -237,7 +253,9 @@ module plot
     real? :: color_step                          ! between two colors
     string :: hue = "blue"                       ! or "orange", when there is no middle
     allocatable layer[] :: filled
+    int :: barb_spacing = 40                     ! wind barbs are at least this far apart
     allocatable layer[] :: lines
+    allocatable wind[] :: winds
 
     ! Colors for the values v, with a scale beside the map.
     subroutine colors(inout self, string :: name, real[] :: x, real[] :: y, real[,] :: v)
@@ -269,6 +287,16 @@ module plot
       @self.lines = [self.lines, g]
     end subroutine
 
+    ! Wind barbs, for a wind that blows u knots toward the east and v knots toward the north.
+    subroutine barbs(inout self, real[] :: x, real[] :: y, real[,] :: u, real[,] :: v)
+      call check_grid("u", x, y, u)
+      call check_grid("v", x, y, v)
+      if allocated(self.winds) then
+        call fail("a map can have the barbs of one wind")
+      end if
+      @self.winds = [wind(x, y, u, v)]
+    end subroutine
+
     subroutine save(self, string :: path)
       allocatable layer[] :: all
       axis :: across
@@ -282,6 +310,7 @@ module plot
       real :: beside = 0.0                       ! the room for the scale of the colors
       int :: wide = self.width
       int :: high = self.height
+      logical :: degrees = self.lon_lat or self.background
       int :: i
       int :: k
       if self.width < 200 or self.height < 150 then
@@ -302,13 +331,19 @@ module plot
       if allocated(self.lines) then
         all = [all, self.lines]
       end if
+      if allocated(self.winds) then              ! (only its x and y matter here)
+        all = [all, layer("wind", self.winds[1].x, self.winds[1].y, self.winds[1].u, null)]
+        if self.barb_spacing < 10 then
+          call fail("barb_spacing is " + text(self.barb_spacing) + ", but must be at least 10")
+        end if
+      end if
       if size(all) == 0 then
         call fail("the map has no grid")
       end if
-      call extent(all, true, self.x_step, self.lon_lat, self.width / 90, @across)
-      call extent(all, false, self.y_step, self.lon_lat, self.height / 70, @up)
-      if self.lon_lat and (up.lo < -90.0 or up.hi > 90.0) then
-        call fail("with lon_lat, y is the latitude, but it goes from " + text(up.lo) + " to " + text(up.hi))
+      call extent(all, true, self.x_step, degrees, self.width / 90, @across)
+      call extent(all, false, self.y_step, degrees, self.height / 70, @up)
+      if degrees and (up.lo < -90.0 or up.hi > 90.0) then
+        call fail("with lon_lat or background, y is the latitude, but it goes from " + text(up.lo) + " to " + text(up.hi))
       end if
 
       if self.title /= "" then
@@ -319,17 +354,17 @@ module plot
       end if
       widest = 0.0
       do k = up.first(), up.last()
-        widest = max(widest, name_width(place_label(up, k, self.lon_lat, false)))
+        widest = max(widest, name_width(place_label(up, k, degrees, false)))
       end do
       left_edge = 20.0 + widest
       if self.y_label /= "" then
         left_edge = left_edge + 22.0
       end if
       right_edge = right_edge - beside
-      if allocated(self.lines) then
+      if allocated(self.lines) or allocated(self.winds) then
         top = top + 20.0
       end if
-      if self.lon_lat then                       ! a kilometre is as long to the north as to the east, in the middle of the map
+      if degrees then                       ! a kilometre is as long to the north as to the east, in the middle of the map
         real :: narrow = max(cos((up.lo + up.hi) / 2.0 * pi / 180.0), 0.1)
         real :: per_degree = min((right_edge - left_edge) / (across.hi - across.lo), (bottom - top) / (up.hi - up.lo) * narrow)
         real :: spare = bottom - top - per_degree / narrow * (up.hi - up.lo)
@@ -358,16 +393,32 @@ module plot
         writeln(f, "<text transform='translate(" + place(right_edge + beside) + " " + place((top + bottom) / 2.0) + ") rotate(-90)' text-anchor='middle'>" + &
           safe(self.filled[1].name) + "</text>")
       end if
+      if self.background then
+        call draw_background(f, across, up, not allocated(self.filled))
+      end if
+      real :: x = left_edge
       if allocated(self.lines) then
-        call draw_contours(f, self.lines, across, up)
-        real :: x = left_edge
+        notes :: said
+        said.busy_x = []
+        said.busy_y = []
+        if allocated(self.winds) then
+          (said.busy_x, said.busy_y) = staffs(self.winds[1], across, up, 1.0 * self.barb_spacing)
+        end if
+        call draw_contours(f, self.lines, across, up, said)
         do i = 1, size(self.lines)
-          writeln(f, "<path d='M" + place(x) + " " + place(top - 14.0) + "h22' stroke='" + ink + "'" + dashes(i) + "/>")
+          writeln(f, "<path d='M" + place(x) + " " + place(top - 14.0) + "h22' stroke='" + ink + "' stroke-width='1.6'" + dashes(i) + "/>")
           call put(f, x + 28.0, top - 10.0, "start", self.lines[i].name)
           x = x + 46.0 + name_width(self.lines[i].name)
         end do
       end if
-      call draw_frame(f, across, up, self.lon_lat)
+      call draw_frame(f, across, up, degrees)
+      if allocated(self.winds) then
+        call draw_barbs(f, self.winds[1], across, up, degrees, 1.0 * self.barb_spacing)
+        call open_barbs(f, "ink")
+        write(f, barb(x + 27.0, top - 12.0, 15.0, 0.0, false))
+        writeln(f, "'/>")
+        call put(f, x + 35.0, top - 10.0, "start", "Wind (knots)")
+      end if
       if self.x_label /= "" then
         call put(f, (left_edge + right_edge) / 2.0, bottom + 38.0, "middle", self.x_label)
       end if
@@ -857,8 +908,8 @@ module plot
     return " stroke-dasharray='5 3'"
   end function
 
-  subroutine draw_contours(file :: f, layer[] :: layers, axis :: across, axis :: up)
-    notes :: said
+  subroutine draw_contours(file :: f, layer[] :: layers, axis :: across, axis :: up, notes :: around)
+    notes :: said = around
     real :: lo
     real :: hi
     real :: by
@@ -1008,7 +1059,7 @@ module plot
     if size(ends) == 0 then
       return
     end if
-    write(f, "<path fill='none' stroke='" + ink + "' stroke-linejoin='round'" + dash + " d='")
+    write(f, "<path fill='none' stroke='" + ink + "' stroke-width='1.6' stroke-linejoin='round'" + dash + " d='")
     do i = 1, size(ends)
       do k = from, ends[i]
         write(f, merge("M", "L", k == from) + place(px[k]) + " " + place(py[k]))
@@ -1024,8 +1075,8 @@ module plot
         long = long + hypot(px[k] - px[k - 1], py[k] - py[k - 1])
       end do
       if long > 90.0 + 2.0 * letter * len(words) then
-        do k = 1, 9
-          spot = from + (ends[i] - from) * (5 + (k / 2) * merge(1, -1, mod(k, 2) == 0)) / 10
+        do k = 1, 39
+          spot = from + (ends[i] - from) * (20 + (k / 2) * merge(1, -1, mod(k, 2) == 0)) / 40
           if is_free(said, px[spot], py[spot], letter * len(words), across, up) then
             @said.x = [said.x, px[spot]]
             @said.y = [said.y, py[spot]]
@@ -1049,8 +1100,297 @@ module plot
         return false
       end if
     end do
+    do i = 1, size(said.busy_x)
+      if abs(said.busy_x[i] - x) < wide / 2.0 + 8.0 and abs(said.busy_y[i] - y) < 13.0 then
+        return false
+      end if
+    end do
     return true
   end function
+
+  ! ---- wind barbs --------------------------------------------------------------------------------------------------
+
+  ! How long the staff is, for a wind of `fives` times 5 knots: a strong one needs room for more barbs.
+  function staff(int :: fives) -> real
+    return 23.4 + 3.6 * max(fives / 10 * 2 + mod(fives, 10) / 2 - 4, 0)
+  end function
+
+  ! How far the longest barb goes from its place, in whatever direction, with the light around it.
+  function reach(wind :: w) -> real
+    real :: longest = staff(0)
+    int :: i
+    int :: j
+    do j = 1, size(w.y)
+      do i = 1, size(w.x)
+        if known(w.u[i, j], w.v[i, j]) then
+          longest = max(longest, staff(nint(hypot(w.u[i, j], w.v[i, j]) / 5.0)))
+        end if
+      end do
+    end do
+    return hypot(longest + 3.6, 9.9) + 2.0
+  end function
+
+  ! The places in x whose points on the picture are at least `apart` from one another, and `margin` from the edges.
+  function spread_out(real[] :: x, axis :: a, real :: apart, real :: margin) -> int[]
+    allocatable int[] :: chosen
+    real :: p
+    real :: last = -infinity()
+    real :: from = min(a.start, a.stop_at) + margin
+    real :: to = max(a.start, a.stop_at) - margin
+    int :: n = 0
+    int :: i
+    int :: k
+    allocate chosen[size(x)]
+    do k = 1, size(x)
+      i = k
+      if a.at(x[size(x)]) < a.at(x[1]) then      ! always from left to right, or from top to bottom
+        i = size(x) + 1 - k
+      end if
+      p = a.at(x[i])
+      if p >= from and p <= to and p - last >= apart - 0.01 then
+        n = n + 1
+        chosen[n] = i
+        last = p
+      end if
+    end do
+    return chosen[1:n]
+  end function
+
+  ! Three points on the staff of each barb.
+  function staffs(wind :: w, axis :: across, axis :: up, real :: apart) -> (real[] :: x, real[] :: y)
+    allocatable int[] :: columns
+    allocatable int[] :: rows
+    allocatable real[] :: x
+    allocatable real[] :: y
+    real :: speed
+    real :: margin = reach(w)
+    int :: n = 0
+    int :: i
+    int :: j
+    int :: k
+    columns = spread_out(w.x, across, apart, margin)
+    rows = spread_out(w.y, up, apart, margin)
+    allocate x[3 * size(columns) * size(rows)]
+    allocate y[size(x)]
+    do j in rows
+      do i in columns
+        if known(w.u[i, j], w.v[i, j]) then
+          speed = max(hypot(w.u[i, j], w.v[i, j]), 0.1)
+          do k = 0, 2
+            n = n + 1
+            x[n] = across.at(w.x[i]) - 11.7 * k * w.u[i, j] / speed
+            y[n] = up.at(w.y[j]) + 11.7 * k * w.v[i, j] / speed
+          end do
+        end if
+      end do
+    end do
+    return x[1:n], y[1:n]
+  end function
+
+  subroutine open_barbs(file :: f, string :: layer_name)
+    string :: look = "stroke='#ffffff' stroke-opacity='0.75' stroke-width='4' fill='none'"
+    if layer_name == "ink" then
+      look = "stroke='" + ink + "' stroke-width='1.2' fill='" + ink + "'"
+    else if layer_name == "calm" then
+      look = "stroke='" + ink + "' stroke-width='1.2' fill='none'"
+    end if
+    write(f, "<path " + look + " stroke-linejoin='round' stroke-linecap='round' d='")
+  end subroutine
+
+  subroutine draw_barbs(file :: f, wind :: w, axis :: across, axis :: up, logical :: lon_lat, real :: apart)
+    allocatable int[] :: columns
+    allocatable int[] :: rows
+    string[3] :: passes = ["halo", "ink", "calm"]          ! light around the ink, so that it shows on dark colors; empty circles
+    logical :: calm
+    real :: margin = reach(w)
+    int :: i
+    int :: j
+    int :: pass
+    columns = spread_out(w.x, across, apart, margin)
+    rows = spread_out(w.y, up, apart, margin)
+    do pass = 1, 3
+      call open_barbs(f, passes[pass])
+      do j in rows
+        do i in columns
+          calm = hypot(w.u[i, j], w.v[i, j]) < 2.5
+          if known(w.u[i, j], w.v[i, j]) and (pass == 1 or calm == (pass == 3)) then
+            write(f, barb(across.at(w.x[i]), up.at(w.y[j]), w.u[i, j], w.v[i, j], lon_lat and w.y[j] < 0.0))
+          end if
+        end do
+      end do
+      writeln(f, "'/>")
+    end do
+  end subroutine
+
+  ! One barb, as the d of a path: the staff goes from the place to where the wind comes from. A half barb is 5 knots, a whole one 10
+  ! and a triangle 50; calm is a circle. They stand on the side of the lower pressure: `south` of the equator that is the other one.
+  function barb(real :: x, real :: y, real :: u, real :: v, logical :: south) -> string
+    real :: speed = hypot(u, v)
+    int :: fives = nint(speed / 5.0)
+    if speed < 2.5 then
+      return "M" + place(x - 2.7) + " " + place(y) + "a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0 -5.4 0"
+    end if
+    real :: dx = -u / speed                      ! along the staff
+    real :: dy = v / speed
+    real :: side = merge(-1.0, 1.0, south)
+    real :: px = -dy * side                      ! along the barbs
+    real :: py = dx * side
+    real :: at = staff(fives)
+    string :: d = "M" + place(x) + " " + place(y) + "L" + place(x + at * dx) + " " + place(y + at * dy)
+    int :: k
+    do k = 1, fives / 10
+      d = d + "M" + place(x + at * dx) + " " + place(y + at * dy) + "L" + place(x + at * dx + 9.9 * px) + " " + place(y + at * dy + 9.9 * py) + &
+        "L" + place(x + (at - 5.4) * dx) + " " + place(y + (at - 5.4) * dy) + "Z"
+      at = at - 7.2
+    end do
+    do k = 1, mod(fives, 10) / 2
+      d = d + feather(x + at * dx, y + at * dy, 9.0 * px + 3.6 * dx, 9.0 * py + 3.6 * dy)
+      at = at - 3.6
+    end do
+    if fives == 1 then                           ! not at the end, where it would look like a whole one
+      at = at - 3.6
+    end if
+    if mod(fives, 2) == 1 then
+      d = d + feather(x + at * dx, y + at * dy, 4.5 * px + 1.8 * dx, 4.5 * py + 1.8 * dy)
+    end if
+    return d
+  end function
+
+  function feather(real :: x, real :: y, real :: dx, real :: dy) -> string
+    return "M" + place(x) + " " + place(y) + "L" + place(x + dx) + " " + place(y + dy)
+  end function
+
+  ! ---- the background ----------------------------------------------------------------------------------------------
+
+  ! Coasts, lakes and borders. `shaded`: land in light gray, when no colors are there that this would hide.
+  subroutine draw_background(file :: f, axis :: across, axis :: up, logical :: shaded)
+    real :: wide = across.stop_at - across.start
+    real :: high = up.start - up.stop_at
+    real :: scale = min(max(wide / (across.hi - across.lo) / 9.0, 0.4), 1.0)       ! thinner lines when a degree is small: a continent or more
+    string :: thin = fixed(1.1 * scale, 2)
+    string :: thick = fixed(1.5 * scale, 2)
+    string :: shade = border
+    if scale < 0.7 then                          ! thin gray lines would not show on dark colors, and thin dark ones do not look like contours
+      shade = ink
+    end if
+    writeln(f, "<svg" + box(across.start, up.stop_at, wide, high) + " stroke-linejoin='round'>")
+    if shaded then
+      call draw_outlines(f, land, across, up, true, "fill='#eeeeea' fill-rule='evenodd'")
+      call draw_outlines(f, lakes, across, up, true, "fill='#ffffff' fill-rule='evenodd'")
+    end if
+    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thin + "'")
+    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thick + "'")
+    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thin + "'")
+    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + shade + "' stroke-width='" + thick + "'")
+    writeln(f, "</svg>")
+  end subroutine
+
+  subroutine draw_outlines(file :: f, string[] :: rows, axis :: across, axis :: up, logical :: filled, string :: look)
+    allocatable real[] :: x
+    allocatable real[] :: y
+    allocatable int[] :: ends
+    int :: turn
+    int :: i
+    int :: from
+    real :: shift
+    (x, y, ends) = outlines(rows)
+    write(f, "<path " + look + " d='")
+    do turn = -1, 1                              ! the longitudes of a grid may go from 0 to 360, those of the outlines from -180 to 180
+      shift = 360.0 * turn
+      from = 1
+      do i = 1, size(ends)
+        if maxval(x[from:ends[i]]) + shift >= across.lo and minval(x[from:ends[i]]) + shift <= across.hi and &
+            maxval(y[from:ends[i]]) >= up.lo and minval(y[from:ends[i]]) <= up.hi then
+          if filled then
+            call draw_area(f, x[from:ends[i]] + shift, y[from:ends[i]], across, up)
+          else
+            call draw_border(f, x[from:ends[i]] + shift, y[from:ends[i]], shift, across, up)
+          end if
+        end if
+        from = ends[i] + 1
+      end do
+    end do
+    writeln(f, "'/>")
+  end subroutine
+
+  ! Which side of the map a place is beyond: 1 west, 2 east, 4 south, 8 north, or the sum of two of them (0: none).
+  function beyond(real :: x, real :: y, axis :: across, axis :: up) -> int
+    int :: side = 0
+    if x < across.lo then
+      side = 1
+    else if x > across.hi then
+      side = 2
+    end if
+    if y < up.lo then
+      side = side + 4
+    else if y > up.hi then
+      side = side + 8
+    end if
+    return side
+  end function
+
+  ! A closed line. A point is left out when it is beyond the same side of the map as all points since the last one drawn and the next
+  ! one, or when it is hardly any distance from the last one: neither changes what is seen.
+  subroutine draw_area(file :: f, real[] :: x, real[] :: y, axis :: across, axis :: up)
+    string :: go = "M"
+    real :: px
+    real :: py
+    real :: last_x = -infinity()
+    real :: last_y = -infinity()
+    int :: before = beyond(x[1], y[1], across, up)         ! what all since the last one drawn have in common
+    int :: here = before
+    int :: after
+    int :: i
+    do i = 1, size(x)
+      after = here
+      if i < size(x) then
+        after = beyond(x[i + 1], y[i + 1], across, up)
+      end if
+      px = across.at(x[i])
+      py = up.at(y[i])
+      if i == 1 or i == size(x) or iand(iand(before, here), after) == 0 and max(abs(px - last_x), abs(py - last_y)) > 0.4 then
+        write(f, go + place(px) + " " + place(py))
+        go = "L"
+        last_x = px
+        last_y = py
+        before = here
+      else
+        before = iand(before, here)
+      end if
+      here = after
+    end do
+    write(f, "Z")
+  end subroutine
+
+  ! A line, without the parts that are off the map, and without the cuts through land at 180 degrees and at the pole.
+  subroutine draw_border(file :: f, real[] :: x, real[] :: y, real :: shift, axis :: across, axis :: up)
+    logical :: drawing = false
+    real :: px
+    real :: py
+    real :: last_x = 0.0
+    real :: last_y = 0.0
+    int :: i
+    do i = 2, size(x)
+      if iand(beyond(x[i - 1], y[i - 1], across, up), beyond(x[i], y[i], across, up)) /= 0 or &
+          abs(x[i] - shift) > 179.98 and abs(x[i - 1] - shift) > 179.98 or y[i] < -89.98 and y[i - 1] < -89.98 then
+        drawing = false
+      else
+        if not drawing then
+          last_x = across.at(x[i - 1])
+          last_y = up.at(y[i - 1])
+          write(f, "M" + place(last_x) + " " + place(last_y))
+        end if
+        drawing = true
+        px = across.at(x[i])
+        py = up.at(y[i])
+        if max(abs(px - last_x), abs(py - last_y)) > 0.4 or i == size(x) then
+          write(f, "L" + place(px) + " " + place(py))
+          last_x = px
+          last_y = py
+        end if
+      end if
+    end do
+  end subroutine
 
   ! ---- the frame of a map ------------------------------------------------------------------------------------------
 
