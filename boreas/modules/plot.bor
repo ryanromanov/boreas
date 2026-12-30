@@ -415,9 +415,9 @@ module plot
       if allocated(self.winds) then
         call draw_barbs(f, self.winds[1], across, up, degrees, 1.0 * self.barb_spacing)
         call open_barbs(f, "ink")
-        write(f, barb(x + 26.0, top - 12.0, 15.0, 0.0, false))
+        write(f, barb(x + 30.0, top - 12.0, 15.0, 0.0, false))
         writeln(f, "'/>")
-        call put(f, x + 34.0, top - 10.0, "start", "Wind (knots)")
+        call put(f, x + 38.0, top - 10.0, "start", "Wind (knots)")
       end if
       if self.x_label /= "" then
         call put(f, (left_edge + right_edge) / 2.0, bottom + 38.0, "middle", self.x_label)
@@ -1110,13 +1110,33 @@ module plot
 
   ! ---- wind barbs --------------------------------------------------------------------------------------------------
 
-  ! The places in x whose points on the picture are at least `apart` from one another, and not at the very edge.
-  function spread_out(real[] :: x, axis :: a, real :: apart) -> int[]
+  ! How long the staff is, for a wind of `fives` times 5 knots: a strong one needs room for more barbs.
+  function staff(int :: fives) -> real
+    return 26.0 + 4.0 * max(fives / 10 * 2 + mod(fives, 10) / 2 - 4, 0)
+  end function
+
+  ! How far the longest barb goes from its place, in whatever direction, with the light around it.
+  function reach(wind :: w) -> real
+    real :: longest = staff(0)
+    int :: i
+    int :: j
+    do j = 1, size(w.y)
+      do i = 1, size(w.x)
+        if known(w.u[i, j], w.v[i, j]) then
+          longest = max(longest, staff(nint(hypot(w.u[i, j], w.v[i, j]) / 5.0)))
+        end if
+      end do
+    end do
+    return hypot(longest + 4.0, 11.0) + 2.0
+  end function
+
+  ! The places in x whose points on the picture are at least `apart` from one another, and `margin` from the edges.
+  function spread_out(real[] :: x, axis :: a, real :: apart, real :: margin) -> int[]
     allocatable int[] :: chosen
     real :: p
     real :: last = -infinity()
-    real :: from = min(a.start, a.stop_at) + 26.0
-    real :: to = max(a.start, a.stop_at) - 26.0
+    real :: from = min(a.start, a.stop_at) + margin
+    real :: to = max(a.start, a.stop_at) - margin
     int :: n = 0
     int :: i
     int :: k
@@ -1143,12 +1163,13 @@ module plot
     allocatable real[] :: x
     allocatable real[] :: y
     real :: speed
+    real :: margin = reach(w)
     int :: n = 0
     int :: i
     int :: j
     int :: k
-    columns = spread_out(w.x, across, apart)
-    rows = spread_out(w.y, up, apart)
+    columns = spread_out(w.x, across, apart, margin)
+    rows = spread_out(w.y, up, apart, margin)
     allocate x[3 * size(columns) * size(rows)]
     allocate y[size(x)]
     do j in rows
@@ -1181,11 +1202,12 @@ module plot
     allocatable int[] :: rows
     string[3] :: passes = ["halo", "ink", "calm"]          ! light around the ink, so that it shows on dark colors; empty circles
     logical :: calm
+    real :: margin = reach(w)
     int :: i
     int :: j
     int :: pass
-    columns = spread_out(w.x, across, apart)
-    rows = spread_out(w.y, up, apart)
+    columns = spread_out(w.x, across, apart, margin)
+    rows = spread_out(w.y, up, apart, margin)
     do pass = 1, 3
       call open_barbs(f, passes[pass])
       do j in rows
@@ -1213,7 +1235,7 @@ module plot
     real :: side = merge(-1.0, 1.0, south)
     real :: px = -dy * side                      ! along the barbs
     real :: py = dx * side
-    real :: at = 26.0 + 4.0 * max(fives / 10 * 2 + mod(fives, 10) / 2 - 4, 0)      ! strong winds need a longer staff
+    real :: at = staff(fives)
     string :: d = "M" + place(x) + " " + place(y) + "L" + place(x + at * dx) + " " + place(y + at * dy)
     int :: k
     do k = 1, fives / 10

@@ -328,6 +328,24 @@ c.barb_spacing = 10
             self.assertTrue(start + 25.9 <= steps[0] and steps[-1] <= end - 25.9)
         self.assertIn("Wind (knots)", self.words(svg))
 
+    def test_barbs_stay_inside_the_frame(self):
+        for speed in (15.0, 95.0, 145.0):                 # toward the middle, so that all staffs point to the edges
+            with self.subTest(speed):
+                svg = self.draw(f"""real[21, 11] :: u
+c.barb_spacing = 10
+do j = 1, 11
+  do i = 1, 21
+    u[i, j] = {speed} * (10.0 - x[i]) / max(hypot(x[i] - 10.0, y[j] - 10.0), 0.1)
+    v[i, j] = {speed} * (10.0 - y[j]) / max(hypot(x[i] - 10.0, y[j] - 10.0), 0.1)
+  end do
+end do
+call @c.barbs(x, y, u, v)""", "0.0")
+                x, y, w, h = self.frame(svg)
+                light = next(p for p in svg.iter(SVG + "path") if p.get("stroke-width") == "4")
+                points = [(float(a), float(b)) for a, b in re.findall(r"[ML]([-\d.]+) ([-\d.]+)", light.get("d"))]
+                self.assertGreater(len(points), 200)
+                self.assertTrue(all(x + 2 <= a <= x + w - 2 and y + 2 <= b <= y + h - 2 for a, b in points))
+
     def test_the_example(self):
         with open(os.path.join(ROOT, "examples", "weather_map.bor")) as f:
             svg = self.draw("", text=f.read())
