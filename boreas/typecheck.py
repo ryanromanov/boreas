@@ -256,7 +256,7 @@ BUILTIN_RULES.update({
     "values": lambda args: Type(args[0].args[1], 1) if len(args) == 1 and args[0].kind == "map" and len(args[0].args) == 2
     and args[0].args[1] in TAKES_SCALAR else UNKNOWN,
     "huge": epsilon_like, "epsilon": epsilon_like, "tiny": epsilon_like,
-    "open": fixed(Type("file")), "try_open": fixed(Type("file", 0, True)),
+    "read_bytes": vector_of("int"), "open": fixed(Type("file")), "try_open": fixed(Type("file", 0, True)),
 })
 VALUE_DEPENDENT = set()          # functions whose type depends on a value: there are none now (see D77)
 
@@ -1548,6 +1548,14 @@ class Checker:
             return t.known and t.rank == 0 and not t.optional
         def whole(t):
             return t.kind in T.INTEGERS
+        if name == "read_bytes":
+            if len(args) != 3:
+                return f"read_bytes() takes a file, the place of the first byte and the number of bytes: read_bytes(f, 1, 100), got {len(args)} argument{'s' * (len(args) != 1)}"
+            for t, good, what in zip(args, (lambda t: t.kind == "file", whole, whole), ("a file that is open for reading", "the place of the first byte as a whole number",
+                                                                                        "the number of bytes as a whole number")):
+                if t.known and not t.optional and (t.rank != 0 or not good(t)):
+                    return f"read_bytes() needs {what}, got {'an array' if t.rank != 0 else t.name or t.kind}"
+            return None
         def shown(node):                 # how Boreas describes a value written out, or None
             if isinstance(node, ArrayLit) and node.items and all(not isinstance(i, Gen) and self.type_of_node(i).known
                                                                  and self.type_of_node(i).rank == 0 for i in node.items):

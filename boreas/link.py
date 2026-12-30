@@ -52,7 +52,7 @@ class Scope:
         self.interfaces = {} if interfaces is None else interfaces
 
 
-RUN_TIME_BUILTINS = {"random", "clock", "read_line", "argument", "argument_count", "open", "try_open", "exists"}
+RUN_TIME_BUILTINS = {"random", "clock", "read_line", "argument", "argument_count", "open", "try_open", "exists", "read_bytes"}
 
 
 class Starter:

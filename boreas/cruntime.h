@@ -1907,7 +1907,7 @@ static const char *rt_mode_names[] = {"", "read", "write", "append"};
 static rt_file rt_open(rt_str name, rt_str mode, bool must, int line, bool *ok) {
     int m = !strcmp(rt_cs(mode), "read") ? 1 : !strcmp(rt_cs(mode), "write") ? 2 : !strcmp(rt_cs(mode), "append") ? 3 : 0;
     if (!m) rt_fail(line, "open mode must be \"read\", \"write\" or \"append\", got \"%s\"", rt_cs(mode));
-    FILE *fh = fopen(rt_cs(name), m == 1 ? "r" : m == 2 ? "w" : "a");
+    FILE *fh = fopen(rt_cs(name), m == 1 ? "rb" : m == 2 ? "w" : "a");
     if (fh) {
         struct stat st;
         if (fstat(fileno(fh), &st) == 0 && S_ISDIR(st.st_mode)) { fclose(fh); fh = NULL; errno = EISDIR; }
@@ -1961,6 +1961,25 @@ static bool rt_read_line(FILE *fh, rt_str *out, bool universal, int line) {
 static bool rt_read_line_file(rt_file f, rt_str *out, int line) {
     if (!f || !f->fh || f->mode != 1) rt_fail(line, "read_line(): needs a file that is open for reading");
     return rt_read_line(f->fh, out, true, line);
+}
+/* count bytes from place `at` (from 1), each as 0 to 255: fewer where the file ends. read_line goes on where it was. */
+static void rt_read_bytes(rt_file f, int64_t at, int64_t count, rt_int_arr *out, int line) {
+    if (!f || !f->fh || f->mode != 1) rt_fail(line, "read_bytes(): needs a file that is open for reading");
+    if (at < 1) rt_fail(line, "read_bytes(): the first byte of a file is at 1, got %lld", (long long)at);
+    if (count < 0) rt_fail(line, "read_bytes(): the number of bytes must not be negative, got %lld", (long long)count);
+    off_t before = ftello(f->fh);
+    struct stat st;
+    if (before < 0 || fstat(fileno(f->fh), &st) != 0 || !S_ISREG(st.st_mode)) rt_fail(line, "read_bytes(): '%s' is not an ordinary file", f->name);
+    int64_t left = at > (int64_t)st.st_size ? 0 : (int64_t)st.st_size - at + 1;
+    if (count > left) count = left;
+    rt_alloc_int(out, 1, count, 1, 1, line);
+    if (count == 0) return;
+    unsigned char *b = (unsigned char *)out->data + 7 * count;         /* the end of the array itself: widened from the front */
+    if (fseeko(f->fh, (off_t)(at - 1), SEEK_SET) != 0 || fread(b, 1, (size_t)count, f->fh) != (size_t)count)
+        rt_fail(line, "read_bytes(): '%s' cannot be read", f->name);
+    for (int64_t i = 0; i < count; i++) { unsigned char c = b[i]; out->data[i] = c; }
+    clearerr(f->fh);
+    if (fseeko(f->fh, before, SEEK_SET) != 0) rt_fail(line, "read_bytes(): '%s' cannot be read", f->name);
 }
 
 /* ---- gamma, log_gamma and hypot: CPython's own code (Modules/mathmodule.c: m_tgamma, m_lgamma, m_sinpi, lanczos_sum, and

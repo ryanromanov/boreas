@@ -265,7 +265,9 @@ and `close` use it:
 - A file value is a handle, not a number: it cannot be mixed up with an int, it can be passed to
   a procedure or kept in a module variable, and using it after `close` (or before `open`) is an error.
   Files still open when the program ends are closed for you.
-- Text files read or written one line at a time only; there is no binary or direct access yet.
+- Text is read and written one line at a time. `read_bytes(f, at, count)` reads any file, also one that is not text: `count` bytes from
+  place `at` (the first byte is at 1), as an `int[]` of numbers from 0 to 255. It gives fewer where the file ends, and does not
+  change which line `read_line` reads next. Bytes cannot be written yet.
 
 ## Infinity and NaN
 
@@ -1207,6 +1209,32 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
   a `chart`.
 
 `examples/weather_map.bor` is a whole program.
+
+### The netcdf module
+
+`use netcdf: dataset, open_dataset` reads NetCDF files, the usual kind of file for weather data on a grid:
+
+    use netcdf: dataset, open_dataset
+    dataset :: d = open_dataset("gfs.nc")
+    call d.show()                                              ! what is in the file
+    lon = d.values("longitude")                                ! real[]
+    lat = d.values("latitude")
+    t = d.grid("Temperature", {"height": 1})                   ! real[,]: t[lon, lat], at the first height
+    v = d.series("Temperature", {"height": 1, "latitude": 3, "longitude": 7})     ! real[]: over time
+
+- `values(name)` is a variable with one dimension, `grid(name, at)` a matrix over two dimensions and `series(name, at)` the values along
+  one. `at` says which place, counted from 1, to take in each of the other dimensions; one of length 1 can be left out, and `{}` is
+  nothing to choose. When a choice is missing, the message says which.
+- The dimensions are named with the one that varies fastest first, as Fortran does, so most files give `t[lon, lat]`, which is what a
+  `grid_map` takes.
+- The numbers are `real`, in the units of the file: `d.units(name)`. Missing values are `nan()`, and packed ones (`scale_factor`,
+  `add_offset`) are unpacked.
+- `d.names()` are the variables, `d.length(dimension)` is how long a dimension is, and `d.attribute_of(name, which)` is what the file says
+  about a variable, or with the name `""` about itself (`""` when it says nothing). Times are numbers, such as hours since a date.
+- It reads the classic format, NetCDF-3. A NetCDF-4 file is refused with a message; `nccopy -k classic old.nc new.nc`, of the NetCDF
+  tools, turns one into the classic format. Files cannot be written.
+
+`examples/forecast.bor` draws the map of a real forecast, and says how to get the file.
 
 ### Types of the same name
 

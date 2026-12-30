@@ -38,7 +38,7 @@ COMPLEX_OK = {*CMATH, "abs", "real", "aimag", "conjg", "cmplx", "sum", "product"
 CSCALAR = {"int": "int64_t", "int32": "int32_t", "int8": "int8_t", "int16": "int16_t", "real": "double", "real32": "float", "logical": "bool", "string": "rt_str", "complex": "rt_cx", "file": "rt_file"}
 CONVERSIONS = {"to_integer": "int", "to_real": "real", "to_logical": "logical"}      # text to an optional number or logical
 MORETEXT = {"join", "field", "achar", "random", "clock"}  # text pieces, joined text, a character, a random number, the time
-FILEFUNCS = {"open", "try_open", "read_line"}                      # a file is opened; a line is read from it (or from the input)
+FILEFUNCS = {"open", "try_open", "read_line", "read_bytes"}        # a file is opened; a line (or from the input) or bytes are read from it
 TEXTARR = {"split", "fields"}                         # text to an array of texts
 STRFUNCS = {"trim", "upper", "lower", "len", "len_trim", "repeat", "contains", "starts_with", "ends_with", "index", "scan", "verify", "replace", "adjustl", "adjustr", "iachar"} | set(CONVERSIONS)
 FORMATFUNCS = {"text", "tf", "right", "left", "fixed", "scientific", "general"}
@@ -3215,7 +3215,7 @@ class Compiler:
                     at = self.types.get(id(a))
                     if isrec(at) and at.rank >= 1 and e.name == "size" or e.name == "text" and at is not None and self.shown_text(at):
                         continue
-                    if at is not None and at.kind == "file" and not (e.name in ("read_line", "present") and at.rank == 0):
+                    if at is not None and at.kind == "file" and not (e.name in ("read_line", "read_bytes", "present") and at.rank == 0):
                         self.refuse(f"a file as an argument of '{e.name}'", e)
                     if e.name in ("max", "min", "merge") and self.text_pick(e):
                         continue
@@ -3470,6 +3470,11 @@ class Compiler:
             return
         if name in FILEFUNCS:
             kinds = [self.types[id(a)] for a in e.args]
+            if name == "read_bytes":
+                if len(kinds) != 3 or any(t.rank != 0 or t.optional or isinstance(a, NamedArg) for t, a in zip(kinds, e.args)) \
+                        or kinds[0].kind != "file" or any(t.kind not in WHOLE for t in kinds[1:]):
+                    self.refuse("read_bytes() of anything but a file, a place and a number of bytes", e)
+                return
             want = ("string", "string") if name in ("open", "try_open") else ("file",)
             if len(kinds) not in ((2,) if name in ("open", "try_open") else (0, 1)) \
                     or any(t.kind != w or t.rank != 0 or t.optional or isinstance(a, NamedArg) for t, a, w in zip(kinds, e.args, want)):
@@ -5973,6 +5978,11 @@ class Compiler:
             res = self.tmp(cscalar(ot), "{0}")
             self.emit(f"{res}.v = rt_open({vals[0].atom}, {vals[1].atom}, false, {line}, &{res}.has);")
             return V(ot, res)
+        if name == "read_bytes":
+            vals = [self.value(a) for a in e.args]
+            res = self.tmp_array("int", 1)
+            self.emit(f"rt_read_bytes({vals[0].atom}, {self.cast(vals[1].atom, vals[1].t.kind, 'int')}, {self.cast(vals[2].atom, vals[2].t.kind, 'int')}, &{res}, {line});")
+            return V(Type("int", 1), res)
         if name == "read_line":
             ot = Type("string", 0, True)
             res = self.tmp(cscalar(ot), "{0}")

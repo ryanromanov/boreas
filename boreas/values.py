@@ -1402,7 +1402,7 @@ BUILTINS = {
     "text": None,                                     # (see call_builtin)
     "random": None, "clock": None, "argument": None, "argument_count": None, "read_line": None,      # only known when the program runs
     "nan": lambda: float("nan"), "infinity": lambda: kinds.INF,
-    "open": None, "try_open": None, "exists": None,
+    "open": None, "try_open": None, "exists": None, "read_bytes": None,
     "size": _size, "shape": _shape, "reshape": _reshape, "matmul": _matmul,
     "flatten": _flatten, "transpose": _transpose, "cshift": _cshift, "sort": _sort, "sort_index": _sort_index, "dot_product": _dot_product, "allocated": _allocated, "present": _present, "need": _need,
     "sum": _reduce("sum", _plain_sum, numbers=True), "maxval": _reduce("maxval", max, numbers=True, nonempty=True),
@@ -1520,11 +1520,11 @@ def ieee_math(name, args, err):
 
 SUBROUTINE_BUILTINS = {"add", "remove", "seed"}      # `call add(@set, x)`, `call remove(@map_or_set, key)`, `call seed(42)`
 NAMED_ARGUMENTS = {"sort": "descending", "sort_index": "descending"}      # the built-ins with an argument that is written with its name
-YIELDING = {"sort", "sort_index", "clock"}           # a struct may have the name of one of these (they came later): the program's own wins
+YIELDING = {"sort", "sort_index", "clock", "read_bytes"}           # a struct may have the name of one of these (they came later): the program's own wins
 
 
 PURE_BUILTINS = (set(BUILTINS) | set(ELEMENTAL)) - {"allocated", "present", "random", "clock", "read_line", "argument", "open", "try_open", "exists",
-                                                    "argument_count"}
+                                                    "argument_count", "read_bytes"}
 
 
 INT_RE = re.compile(r"[+-]?\d+")
