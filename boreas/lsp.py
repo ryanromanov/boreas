@@ -1,5 +1,5 @@
 """A minimal language server: `boreas lsp` speaks LSP over stdin/stdout and reports the
-errors `boreas check` finds as diagnostics, whenever a document is opened or changed. It also
+errors and warnings `boreas check` finds as diagnostics, whenever a document is opened or changed. It also
 completes names (see completion.py) and formats documents (see formatter.py)."""
 import json
 import os
@@ -8,6 +8,7 @@ from .files import Files
 from .lexer import LangError
 
 PARSE_ERROR, METHOD_NOT_FOUND, INVALID_REQUEST, INVALID_PARAMS = -32700, -32601, -32600, -32602
+ERROR, WARNING = 1, 2              # LSP: DiagnosticSeverity
 REQUEST_FAILED = -32803            # LSP: the request was valid but couldn't be carried out
 
 
@@ -20,13 +21,14 @@ def path_of(uri):
 
 def diagnostics(src, path=None, read=None):
     """The LSP diagnostics for a document, [] when it is clean. A range covers the name or
-    symbol the error is about; if the error does not say, it runs from the error's column to the end of its line, or
-    covers the line if the error has no column. `path`: its file, beside which the other files of the program
+    symbol the mistake is about; if it does not say, it runs from the mistake's column to the end of its line, or
+    covers the line if there is no column. `path`: its file, beside which the other files of the program
     are found; `read(path)` gives their text."""
-    from .cli import check_errors
+    from .cli import check_source
     lines = src.split("\n")
     found = []
-    for line, col, msg, length in check_errors(src, path, read):
+    errors, warnings = check_source(src, path, read)
+    for severity, (line, col, msg, length) in [(ERROR, e) for e in errors] + [(WARNING, w) for w in warnings]:
         row = min(max((line or 1) - 1, 0), len(lines) - 1)
         text = lines[row].rstrip("\r")
         start = (col or 1) - 1
@@ -35,7 +37,7 @@ def diagnostics(src, path=None, read=None):
         end = start + length if length else len(text)
         found.append({"range": {"start": {"line": row, "character": start},
                                 "end": {"line": row, "character": end}},
-                      "severity": 1, "source": "boreas", "message": msg})
+                      "severity": severity, "source": "boreas", "message": msg})
     return found
 
 
