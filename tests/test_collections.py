@@ -463,7 +463,7 @@ class EditorTests(unittest.TestCase):
         from test_lsp import talk, open_doc
         replies, _ = talk({"id": 1, "method": "initialize", "params": {}}, open_doc(self.SRC))
         diags = [r for r in replies if r.get("method") == "textDocument/publishDiagnostics"]
-        self.assertEqual(diags[0]["params"]["diagnostics"], [])
+        self.assertEqual([d for d in diags[0]["params"]["diagnostics"] if d["severity"] == 1], [])
 
 
 if __name__ == "__main__":

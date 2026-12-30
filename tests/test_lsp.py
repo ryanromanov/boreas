@@ -59,6 +59,15 @@ class DiagnosticsTests(unittest.TestCase):
         (d,) = diagnostics("program t\n  int :: x = 1\n  x = x .eq. 1\nend program\n")
         self.assertEqual((d["range"]["start"]["character"], d["range"]["end"]["character"]), (8, 14))
 
+    def test_an_unused_variable_is_a_warning(self):
+        (d,) = diagnostics("program t\n  int :: total = 0\n  println(1)\nend program\n")
+        self.assertEqual((d["severity"], d["message"]), (2, "'total' is never used"))
+        self.assertEqual(d["range"], {"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 14}})
+
+    def test_errors_and_warnings_come_together(self):
+        found = diagnostics("program t\n  int :: total = 0\n  println(missing)\nend program\n")
+        self.assertEqual([(d["severity"], d["range"]["start"]["line"]) for d in found], [(1, 2), (2, 1)])
+
     def test_error_without_a_column_covers_the_line(self):
         (d,) = diagnostics("struct r\n  int :: a\n  int :: a\nend struct\n" + GOOD)
         self.assertEqual(d["range"]["start"], {"line": 2, "character": 0})

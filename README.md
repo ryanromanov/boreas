@@ -1328,8 +1328,8 @@ read and need not exist. Without `--path` the messages say `untitled`, and no ot
 It also warns about a variable that is declared in a program or procedure and never used:
 `file:line:col: warning: 'total' is never used`. Storing into a variable, or into an element or field of it, is not a use;
 reading it, passing it to a call (also as `@x`) and being a loop's variable are. Unused parameters, constants and module
-variables are not reported. Warnings alone leave the exit status 0, and only `boreas check` shows them: running,
-building and the language server do not.
+variables are not reported. Warnings alone leave the exit status 0, and only `boreas check` and the language server show
+them: running and building do not.
 
 Common slips from Fortran, C and Python get a message that says what to write instead: `.eq.` and `.and.`
 (write `==` and `and`), `!=` (`!` starts a comment here; write `/=`), `&&`, `||`, `%`, `^` and `//` (write `and`,
@@ -1353,7 +1353,7 @@ and a line continued after `&` keeps how far it was indented past the statement'
 
     boreas lsp
 
-Speaks the Language Server Protocol on stdin/stdout. It reports the errors `boreas check`
+Speaks the Language Server Protocol on stdin/stdout. It reports the errors and warnings `boreas check`
 finds as diagnostics when a document is opened or changed, and suggests completions:
 keywords, types, built-ins, the names declared in the file, and struct fields after `.`.
 It also answers go to definition (a name's declaration in the file, including struct fields

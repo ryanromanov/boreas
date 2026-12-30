@@ -110,7 +110,7 @@ class ParseErrorTests(unittest.TestCase):
 
 class DiagnosticsTests(unittest.TestCase):
     def test_one_diagnostic_per_name_covering_only_the_name(self):
-        first, second = diagnostics(program("int :: x", "x = yy + zzz"))
+        first, second = diagnostics(program("int :: x", "x = yy + zzz", "println(x)"))
         self.assertEqual(first["range"], {"start": {"line": 2, "character": 6}, "end": {"line": 2, "character": 8}})
         self.assertEqual(second["range"], {"start": {"line": 2, "character": 11}, "end": {"line": 2, "character": 14}})
         self.assertEqual(first["message"], "'yy' is not declared")
