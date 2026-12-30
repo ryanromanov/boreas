@@ -1,6 +1,7 @@
 """Better messages for mistakes made out of habit from Fortran, C, Python and friends. They are only looked up once
 a parse has already failed, so a hint never changes what a correct program means."""
 import difflib
+import re
 
 from .lexer import FILE_LINES
 
@@ -14,6 +15,8 @@ RUN_TOGETHER = {"endif": "end if", "enddo": "end do", "elseif": "else if", "elif
                 "endinterface": "end interface", "endwhere": "end where", "selectcase": "select case"}
 LOOPS = {"while": "a loop with a condition is `do while cond ... end do`",
          "for": "a counting loop is `do i = 1, n ... end do`"}
+# What other languages write at the end of a number, such as 1.0d0, 1.0_dp and 1.0f: no missing `*`.
+NUMBER_TAIL = re.compile(r"[de]\d*|f|_\w*")
 KINDS = ("real", "integer", "complex", "logical", "character")
 # Names other languages have that Boreas spells differently (used when a name is not declared).
 FOREIGN = {"continue": "to go on with the next iteration, write `cycle`", "elif": "write `else if`",
@@ -82,7 +85,8 @@ def _comment_bang_equals(text):
 
 
 def parse_hint(toks, i, msg, src_lines):
-    """For a parse error at token `i`: (line, col, message) with a better message, or None."""
+    """For a parse error at token `i`: (line, col, message) with a better message, or None. The length of what the
+    message is about can follow."""
     here = toks[i]
     # a run-together keyword at the start of a line, anywhere up to the error
     prev_kind = "nl"
@@ -138,6 +142,13 @@ def parse_hint(toks, i, msg, src_lines):
             return here.line, tok.col, f"there is no '{tok.text * 2}'; write {first} = {first} {tok.text} 1"
     if here.text == "*" and i > 0 and toks[i - 1].text in KINDS:
         return here.line, here.col, "write a kind as a type name: real, real32, int8, int16, int32, int"
+    prev = toks[i - 1] if i > 0 else None
+    if prev is not None and prev.kind in ("int", "real") and (here.kind == "ident" or here.text == "(") \
+            and here.line == prev.line and here.col == prev.col + len(prev.text) \
+            and not (here.kind == "ident" and (prev.text == "0" or NUMBER_TAIL.fullmatch(here.text))):
+        product = f"{prev.text} * {here.text}" + ("...)" if here.text == "(" else "")
+        return here.line, here.col, f"missing operator between '{prev.text}' and '{here.text}'; to multiply, write '{product}'", \
+            len(here.text)
     if msg == "expected 'then'" and here.text == "=":
         return here.line, here.col, "a condition compares with '=='; a single '=' assigns"
     return None

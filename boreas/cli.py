@@ -37,7 +37,7 @@ def run_source(src, out=print, args=(), stdin=None):
 def check_source(src, path=None, read=None):
     """Parse, link and look for mistakes without running. Returns (errors, warnings), each a list of
     (line, col, message, length). A parse or link error stops the check, so it comes alone, and
-    its line and col are None when it does not carry them; its length is always None. A mistake in another file of the
+    its line, col and length are None when it does not carry them. A mistake in another file of the
     program is given at the `use` that leads to that file."""
     files = Files(src, path, read)
     errors, warnings = check_files(files)
@@ -80,7 +80,7 @@ def check_files(files):
         return errors, warnings
     except LangError as e:
         m = re.match(r"line (\d+): (.*)", str(e), re.S)
-        return [(int(m.group(1)) if m else None, e.col, m.group(2) if m else str(e), None)], []
+        return [(int(m.group(1)) if m else None, e.col, m.group(2) if m else str(e), e.length)], []
 
 
 def check_errors(src, path=None, read=None):

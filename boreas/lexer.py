@@ -7,6 +7,7 @@ FILE_LINES = 1_000_000      # the lines of a program's second file are numbered 
 
 class LangError(Exception):
     col = None      # 1-based column, set only by the lexer and parser errors that know it
+    length = None   # of what the error is about, from `col` on; set only by the parser errors that know it
 
 
 @dataclass

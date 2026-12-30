@@ -45,6 +45,13 @@ CASES = [
      "line 5:", "'elseif' is written 'else if'"),
     ("  int :: i\n  do i = 1, 3\n    continue\n  end do", "line 4:", "write `cycle`"),
     ("  println(1)\n  return", "line 3:", "'return' leaves a function or subroutine; to end the program early, write 'stop'"),
+    ("  int :: x = 1\n  x = (2x)) + 1", "line 3:", "missing operator between '2' and 'x'; to multiply, write '2 * x'"),
+    ("  int :: x = 1\n  if 2.5x > 1 then\n    println(x)\n  end if", "line 3:", "to multiply, write '2.5 * x'"),
+    ("  int :: x = 1\n  println(2(x + 1))", "line 3:", "to multiply, write '2 * (...)'"),
+    ("  int :: x = 1\n  println((x x))", "line 3:", "expected an operator or ')' (at 'x')"),
+    ("  int :: x = 1\n  println(x x)", "line 3:", "expected an operator, ',' or ')' (at 'x')"),
+    ("  println([1 2])", "line 2:", "expected an operator, ',' or ']' (at '2')"),
+    (IF % "(x > 0", "line 3:", "expected ')' (at 'then')"),
 ]
 
 
@@ -54,6 +61,10 @@ class HintTests(unittest.TestCase):
             got = message(body)
             self.assertTrue(got.startswith(line), (body, got))
             self.assertIn(text, got, body)
+
+    def test_the_end_of_a_number_is_no_missing_operator(self):
+        for number in ("1.0d0", "1d", "1.0_dp", "1.0f", "0x1F"):
+            self.assertNotIn("missing operator", message(f"  real :: r\n  r = ({number})"), number)
 
     def test_a_misspelled_name_suggests_the_close_one(self):
         self.assertIn("did you mean 'count'?", message("  int :: count = 1\n  println(cuont)"))

@@ -613,12 +613,15 @@ class Parser:
     def error(self, msg):
         better = parse_hint(self.toks, self.i, msg, self.src_lines)
         if better is not None:
-            line, col, text = better
+            line, col, text, *length = better
             err = LangError(f"line {line}: {text}")
             err.col = col or None
+            err.length = length[0] if length else None
             raise err
         err = LangError(f"line {self.tok.line}: {msg} (at {self.tok.text!r})")
         err.col = self.tok.col or None
+        if self.tok.kind not in ("nl", "eof"):
+            err.length = len(self.tok.text)
         raise err
 
     def next(self):
@@ -637,6 +640,12 @@ class Parser:
         if not self.at(text):
             self.error(f"expected {text!r}")
         return self.next()
+
+    def close(self, text, listed=True):
+        """The `text` that closes a parenthesis or bracket after an expression (one of a list of them, when `listed`)."""
+        if self.tok.kind in ("ident", "int", "real", "str") and not self.at("then", "do"):
+            self.error(f"expected an operator, ',' or {text!r}" if listed else f"expected an operator or {text!r}")
+        return self.expect(text)
 
     def ident(self):
         if self.tok.kind != "ident":
@@ -1218,7 +1227,7 @@ class Parser:
                 args.append(self.expr())
                 while self.accept(","):
                     args.append(self.expr())
-            self.expect(")")
+            self.close(")")
             self.newline()
             newline = word.endswith("ln")
             if not args and not newline:
@@ -1254,7 +1263,7 @@ class Parser:
                     args.append(self.arg())
                     while self.accept(","):
                         args.append(self.arg())
-                self.expect(")")
+                self.close(")")
             args, marks = self.split_marks(args)
             self.newline()
             return Call(name, args, t.line, col, None, marks)
@@ -1908,7 +1917,7 @@ class Parser:
             e = self.expr()
             if self.at("do"):
                 self.error("a generator belongs in an array literal: [(value do i = 1, n)]")
-            self.expect(")")
+            self.close(")", listed=False)
             return e
         if self.at("{"):
             return self.collection_literal()
@@ -1924,7 +1933,7 @@ class Parser:
                     if len(items) != 1:
                         self.error("with several items, write the generator in parentheses: [x, (0.0 do i = 1, n)]")
                     items = [self.generator_tail(items)]
-            self.expect("]")
+            self.close("]")
             return ArrayLit(items)
         if self.at("select"):
             return self.select_expr()
@@ -1957,7 +1966,7 @@ class Parser:
                 args.append(self.arg(close))
                 if not self.accept(","):
                     break
-        self.expect(close)
+        self.close(close)
         named = [isinstance(a, NamedArg) for a in args]
         if named != sorted(named):
             self.error("positional arguments must come before named arguments")
