@@ -194,6 +194,7 @@ class Mistakes(unittest.TestCase):
         files = {"four.nc": (b"\x89HDF\r\n\x1a\n" + bytes(50), "NetCDF-4 file"), "grib.nc": (b"GRIB" + bytes(50), "GRIB file"), "text.nc": (b"hello world", "is not a NetCDF file"),
                  "empty.nc": (b"", "is not a NetCDF file"), "five.nc": (b"CDF\x05" + bytes(50), "version 5"), "none.nc": (None, "cannot open 'none.nc'"),
                  "header.nc": (FORECAST[:300], "'header.nc' ends too early or is damaged"), "values.nc": (FORECAST[:-100], "'values.nc' ends too early or is damaged"),
+                 "many.nc": (FORECAST[:12] + b"\x7f\xff\xff\xff" + FORECAST[16:], "'many.nc' ends too early or is damaged"),       # 2 billion dimensions
                  "open.nc": (FORECAST[:4] + b"\xff" * 4 + FORECAST[8:], "how many records")}
         with tempfile.TemporaryDirectory() as d:
             for name, (data, _) in files.items():

@@ -134,7 +134,7 @@ module netcdf
         n = self.dim_sizes[i]
         line = "  " + self.dim_names[i] + ": " + text(n)
         do k = 1, size(self.variables)
-          if self.variables[k].name == self.dim_names[i] and size(self.variables[k].dims) == 1 and self.variables[k].kind /= as_char and n > 0 then
+          if is_axis(self.variables[k], self.dim_names[i], i) and n > 0 then
             x = self.values(self.dim_names[i])
             if n <= 6 then
               line = line + " (" + join([text(x[k]) do k = 1, n], ", ")
@@ -242,6 +242,7 @@ module netcdf
       call word(@c, @v.name)
       call whole(@c, 4, @k)
       allocatable int[] :: dims
+      call must_reach(c.path, c.at - 1 + 4 * k)
       allocate dims[k]
       do k = size(dims), 1, -1                   ! the file has the fastest last
         call whole(@c, 4, @dims[k])
@@ -292,6 +293,15 @@ module netcdf
     call fail("'" + path + "' ends too early or is damaged")
   end subroutine
 
+  ! Stops unless the file has at least n bytes.
+  subroutine must_reach(string :: path, int :: n)
+    file :: f = open(path, "read")
+    if n > 0 and size(read_bytes(f, max(n, 1), 1)) == 0 then
+      call broken(path)
+    end if
+    close f
+  end subroutine
+
   ! Bytes that must be there; `at` counts from 1.
   function bytes(string :: path, int :: at, int :: n) -> int[]
     allocatable int[] :: b
@@ -327,6 +337,7 @@ module netcdf
     if tag /= 0 and tag /= 10 and tag /= 11 and tag /= 12 or tag == 0 and n /= 0 then
       call broken(c.path)
     end if
+    call must_reach(c.path, c.at - 1 + 8 * n)    ! each has 8 bytes at least: a damaged number is not believed
   end subroutine
 
   subroutine kind_of(inout cursor :: c, out int :: kind)
@@ -423,6 +434,14 @@ module netcdf
     return []
   end function
 
+  ! Whether v has the places along dimension i, whose name is `name`.
+  function is_axis(variable :: v, string :: name, int :: i) -> logical
+    if v.name /= name or v.kind == as_char or size(v.dims) /= 1 then
+      return false
+    end if
+    return v.dims[1] == i
+  end function
+
   ! (longitude 61, latitude 27)
   function dims_text(dataset :: d, variable :: v) -> string
     int :: k
@@ -507,6 +526,9 @@ module netcdf
     int :: i
     int :: k
     real :: wrap = 0.0
+    if n > 0 then
+      call must_reach(d.path, start - 1 + (n - 1) * step + wide)
+    end if
     allocate x[n]
     file :: f = open(d.path, "read")
     do from = 1, n, many
