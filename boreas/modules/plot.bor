@@ -30,6 +30,7 @@ module plot
   const int[6, 3] :: oranges = [254, 215, 198; 247, 177, 146; 238, 135, 88; 225, 92, 3; 185, 74, 3; 149, 58, 1]
   const int[6, 3] :: reds = [255, 213, 209; 250, 172, 166; 242, 128, 121; 233, 77, 76; 199, 50, 53; 165, 26, 35]
   const string :: ink = "#191919"
+  const string :: border = "#707070"             ! of the background, lighter than the contours
   const string :: gray = "#666666"
   const real :: letter = 6.8                     ! about the width of one, in the size of the labels
   const int :: most_notes = 1000                 ! with more points than this, they do not show their values
@@ -405,7 +406,7 @@ module plot
         end if
         call draw_contours(f, self.lines, across, up, said)
         do i = 1, size(self.lines)
-          writeln(f, "<path d='M" + place(x) + " " + place(top - 14.0) + "h22' stroke='" + ink + "'" + dashes(i) + "/>")
+          writeln(f, "<path d='M" + place(x) + " " + place(top - 14.0) + "h22' stroke='" + ink + "' stroke-width='1.6'" + dashes(i) + "/>")
           call put(f, x + 28.0, top - 10.0, "start", self.lines[i].name)
           x = x + 46.0 + name_width(self.lines[i].name)
         end do
@@ -1058,7 +1059,7 @@ module plot
     if size(ends) == 0 then
       return
     end if
-    write(f, "<path fill='none' stroke='" + ink + "' stroke-linejoin='round'" + dash + " d='")
+    write(f, "<path fill='none' stroke='" + ink + "' stroke-width='1.6' stroke-linejoin='round'" + dash + " d='")
     do i = 1, size(ends)
       do k = from, ends[i]
         write(f, merge("M", "L", k == from) + place(px[k]) + " " + place(py[k]))
@@ -1248,10 +1249,10 @@ module plot
       call draw_outlines(f, land, across, up, true, "fill='#eeeeea' fill-rule='evenodd'")
       call draw_outlines(f, lakes, across, up, true, "fill='#ffffff' fill-rule='evenodd'")
     end if
-    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.7' stroke-width='1.1'")
-    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.85' stroke-width='1.5'")
-    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.7' stroke-width='1.1'")
-    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + ink + "' stroke-opacity='0.85' stroke-width='1.5'")
+    call draw_outlines(f, states, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.1'")
+    call draw_outlines(f, countries, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.5'")
+    call draw_outlines(f, lakes, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.1'")
+    call draw_outlines(f, land, across, up, false, "fill='none' stroke='" + border + "' stroke-width='1.5'")
     writeln(f, "</svg>")
   end subroutine
 
