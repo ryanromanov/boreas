@@ -1,15 +1,17 @@
-! A map of a real forecast: reads a NetCDF file with the `netcdf` module and draws it with `plot`. Both come with Boreas.
+! A map of a real forecast: reads a NetCDF file with the `netcdf` module and draws it with `plot`. They come with Boreas.
 !
 ! First get the forecast for now, of the American GFS model, from the server of Unidata (about 120 KB; one line):
 !   curl -o gfs.nc "https://thredds.ucar.edu/thredds/ncss/grid/grib/NCEP/GFS/Global_onedeg/Best?var=Temperature_height_above_ground&var=Pressure_reduced_to_MSL_msl&var=u-component_of_wind_height_above_ground&var=v-component_of_wind_height_above_ground&north=50&south=24&west=234&east=294&temporal=present&accept=netcdf"
 ! Then run it with:  boreas examples/forecast.bor      and open forecast.svg. Both files are in the folder you run it from.
 
 program forecast
+  use dates: datetime
   use netcdf: dataset, open_dataset
   use plot: grid_map
   use weather: from_ms
 
   dataset :: d = open_dataset("gfs.nc")
+  allocatable datetime[] :: times
   allocatable real[] :: lon
   allocatable real[] :: lat
   allocatable real[,] :: temperature
@@ -19,6 +21,7 @@ program forecast
 
   call d.show()                                  ! what is in the file: the names below are from this list
 
+  times = d.times("time")
   lon = d.values("longitude")
   lat = d.values("latitude")
   temperature = d.grid("Temperature_height_above_ground", {"height_above_ground3": 1}) - 273.15          ! at 2 m, from K
@@ -27,7 +30,7 @@ program forecast
   v = from_ms(d.grid("v-component_of_wind_height_above_ground", {"height_above_ground2": 1}))
 
   grid_map :: m
-  m.title = "GFS forecast"
+  m.title = "GFS forecast for " + times[1].text()
   m.background = true
   m.middle = 0.0                                 ! blue where it freezes
   call @m.colors("Temperature (&deg;C)", lon, lat, temperature)

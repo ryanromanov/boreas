@@ -153,6 +153,7 @@ variables:
         """examples/forecast.bor, with a small file of the same names as the real one."""
         wind = ["time", "height_above_ground2", "latitude", "longitude"]
         data = netcdf({"time": 1, "latitude": 3, "longitude": 4, "height_above_ground2": 2, "height_above_ground3": 2}, {
+            "time": ("d", ["time"], [735.0], {"units": "Hour since 2026-11-30T00:00:00Z", "calendar": "proleptic_gregorian"}),
             "latitude": ("f", ["latitude"], [50.0, 40.0, 30.0], {}), "longitude": ("f", ["longitude"], [240.0, 255.0, 270.0, 285.0], {}),
             "Temperature_height_above_ground": ("f", ["time", "height_above_ground3", "latitude", "longitude"], [260.0 + i for i in range(24)], {}),
             "Pressure_reduced_to_MSL_msl": ("f", ["time", "latitude", "longitude"], [100000.0 + 200 * i for i in range(12)], {}),
@@ -164,7 +165,9 @@ variables:
                                env={**os.environ, "PYTHONPATH": ROOT})
             self.assertEqual((r.returncode, r.stdout.splitlines()[-1:], r.stderr), (0, ["wrote forecast.svg"], ""))
             with open(os.path.join(d, "forecast.svg")) as f:
-                self.assertIn("Wind (knots)", f.read())
+                picture = f.read()
+            self.assertIn("Wind (knots)", picture)
+            self.assertIn("GFS forecast for 2026-12-30 15:00 UTC", picture)
 
 
 class Mistakes(unittest.TestCase):

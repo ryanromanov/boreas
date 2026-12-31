@@ -20,6 +20,7 @@
 ! A picture that cannot be drawn stops the program with exit code 1, after a line that says why.
 
 module plot
+  use dates: datetime
   use plot_outlines: outlines, land, lakes, countries, states
 
   const int :: most = 8                          ! lines in one chart: more colors than this cannot be told apart
@@ -48,18 +49,24 @@ module plot
     real :: step
     real :: start
     real :: stop_at
+    datetime? :: zero = null                     ! the time at 0, when the values are hours after it
+    real :: shift = 0.0                          ! the numbers are the multiples of step, less this: hours count from midnight
 
     function at(self, real :: v) -> real
       return self.start + (v - self.lo) / (self.hi - self.lo) * (self.stop_at - self.start)
     end function
 
-    ! The numbers are the multiples first() * step to last() * step.
+    ! The numbers are value(first()) to value(last()).
+    function value(self, int :: k) -> real
+      return k * self.step - self.shift
+    end function
+
     function first(self) -> int
-      return ceiling(self.lo / self.step - 1.0e-6)
+      return ceiling((self.lo + self.shift) / self.step - 1.0e-6)
     end function
 
     function last(self) -> int
-      return floor(self.hi / self.step + 1.0e-6)
+      return floor((self.hi + self.shift) / self.step + 1.0e-6)
     end function
 
     function label(self, int :: k) -> string
@@ -73,6 +80,7 @@ module plot
     string :: y_label = ""
     int :: width = 720
     int :: height = 420
+    datetime? :: x_start                         ! x is hours after this: the axis shows times and dates (UTC)
     real? :: x_min                               ! null: from the data
     real? :: x_max
     real? :: y_min
@@ -112,10 +120,14 @@ module plot
       if not allocated(self.lines) then
         call fail("the chart has no lines")
       end if
-      call scale(self.lines, true, self.x_min, self.x_max, self.x_step, self.width / 90, @across)
-      call scale(self.lines, false, self.y_min, self.y_max, self.y_step, self.height / 70, @up)
+      call scale(self.lines, true, self.x_min, self.x_max, self.x_step, self.x_start, self.width / 90, @across)
+      call scale(self.lines, false, self.y_min, self.y_max, self.y_step, null, self.height / 70, @up)
 
       ! What stands around the plot decides how much room it has.
+      if present(self.x_start) then
+        bottom = bottom - 16.0                   ! two rows, and a date is wider than a number
+        right_edge = right_edge - 20.0
+      end if
       if self.title /= "" then
         top = top + 32.0
       end if
@@ -464,7 +476,7 @@ module plot
     return 10.0 * power
   end function
 
-  subroutine scale(series[] :: lines, logical :: is_x, real? :: low, real? :: high, real? :: step, int :: n, out axis :: a)
+  subroutine scale(series[] :: lines, logical :: is_x, real? :: low, real? :: high, real? :: step, datetime? :: zero, int :: n, out axis :: a)
     string :: name = merge("x", "y", is_x)
     real :: lo = 0.0
     real :: hi = 0.0
@@ -493,7 +505,20 @@ module plot
       call fail("the chart has no points")
     end if
     axis :: found_axis
-    call set_axis(name, lo, hi, low, high, step, n, not is_x, @found_axis)
+    if present(zero) and lo == hi then
+      lo = lo - 1.0
+      hi = hi + 1.0
+    end if
+    if present(zero) then
+      call set_axis(name, lo, hi, low, high, step ?? hour_step((high ?? hi) - (low ?? lo), n), n, false, @found_axis)
+      found_axis.zero = zero
+      found_axis.shift = need(zero).hours_since(datetime(need(zero).year, need(zero).month, need(zero).day))
+      if found_axis.step < 1.0 / 3600.0 then
+        call fail("x_step is " + text(found_axis.step) + " hours, which is less than a second")
+      end if
+    else
+      call set_axis(name, lo, hi, low, high, step, n, not is_x, @found_axis)
+    end if
     @a = found_axis
   end subroutine
 
@@ -527,6 +552,22 @@ module plot
     @a = axis(lo, hi, by, 0.0, 0.0)
   end subroutine
 
+  ! The step in hours that gives about n times: a part of a minute, an hour or a day, or whole days.
+  function hour_step(real :: distance, int :: n) -> real
+    real[16] :: seconds = [1, 5, 10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400]
+    real :: rough = distance * 3600.0 / max(n, 2)
+    int :: i
+    if rough > 0.0 then
+      do i = 1, size(seconds)
+        if rough <= seconds[i] then
+          return seconds[i] / 3600.0
+        end if
+      end do
+      return max(24.0 * round_step(distance / 24.0, n), 48.0)
+    end if
+    return 1.0
+  end function
+
   ! v as text, with the digits that tell the multiples of `step` apart; `big`: the largest value beside it.
   function number(real :: v, real :: step, real :: big) -> string
     if big >= 1.0e7 and step > big * 1.0e-5 or step < 1.0e-5 then
@@ -556,11 +597,61 @@ module plot
     end do
     writeln(f, "<path d='M" + place(across.start) + " " + place(up.start) + "H" + place(across.stop_at) + "' stroke='#c2c2c2'/>")
     do k = across.first(), across.last()
-      p = across.at(k * across.step)
+      p = across.at(across.value(k))
       writeln(f, "<path d='M" + place(p) + " " + place(up.start) + "v4' stroke='#c2c2c2'/>")
-      call put(f, p, up.start + 18.0, "middle", across.label(k))
+      if not present(across.zero) then
+        call put(f, p, up.start + 18.0, "middle", across.label(k))
+      end if
+    end do
+    if present(across.zero) then
+      call draw_times(f, across, need(across.zero), up.start + 18.0)
+    end if
+  end subroutine
+
+  ! Two rows: the time, and the date where it is a new one; or for whole days the date, and the year where it is a new one.
+  subroutine draw_times(file :: f, axis :: across, datetime :: zero, real :: y)
+    logical :: days = abs(across.step / 24.0 - nint(across.step / 24.0)) < 1.0e-9
+    logical :: seconds = abs(across.step * 60.0 - nint(across.step * 60.0)) > 1.0e-9
+    string :: above
+    string :: below
+    datetime :: t
+    datetime :: before = zero                    ! the one drawn last
+    logical :: is_first = true
+    int :: k
+    do k = across.first(), across.last()
+      t = zero.plus_hours(across.value(k))
+      below = ""
+      if days then
+        above = date_of(t)
+      else
+        above = two(t.hour) + ":" + two(t.minute)
+        if seconds then
+          above = above + ":" + two(t.second)
+        end if
+        if is_first or date_of(t) /= date_of(before) then
+          below = date_of(t)
+        end if
+      end if
+      if is_first or t.year /= before.year then
+        below = below + merge(", ", "", below /= "") + text(t.year)
+      end if
+      call put(f, across.at(across.value(k)), y, "middle", above)
+      if below /= "" then
+        call put(f, across.at(across.value(k)), y + 16.0, "middle", below)
+      end if
+      before = t
+      is_first = false
     end do
   end subroutine
+
+  function date_of(datetime :: t) -> string
+    const string[12] :: months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return months[t.month] + " " + text(t.day)
+  end function
+
+  function two(int :: n) -> string
+    return merge("0", "", n < 10) + text(n)
+  end function
 
   ! ---- the lines ---------------------------------------------------------------------------------------------------
 
@@ -604,10 +695,17 @@ module plot
     do i = 1, size(s.x)
       if known(s.x[i], s.y[i]) then
         writeln(f, "<circle" + center(across.at(s.x[i]), up.at(s.y[i])) + " r='8' fill='none' pointer-events='all'><title>" + &
-          safe(s.name) + ": " + general(s.x[i], 6) + ", " + general(s.y[i], 6) + "</title></circle>")
+          safe(s.name) + ": " + x_text(across, s.x[i]) + ", " + general(s.y[i], 6) + "</title></circle>")
       end if
     end do
   end subroutine
+
+  function x_text(axis :: across, real :: x) -> string
+    if present(across.zero) then
+      return need(across.zero).plus_hours(x).text()
+    end if
+    return general(x, 6)
+  end function
 
   ! ---- the names of the lines --------------------------------------------------------------------------------------
 

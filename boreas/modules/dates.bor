@@ -1,0 +1,131 @@
+! Dates and times: `use dates: datetime`. This module comes with Boreas.
+!
+!     datetime :: t = datetime(2026, 12, 30, 15)     ! hour, minute and second can be left out
+!     println(t.text())                              ! 2026-12-30 15:00 UTC
+!     println(t.weekday())                           ! Wednesday
+!     t = t.plus_hours(12.0)
+!     println(t.hours_since(start))                  ! real, negative when t is earlier than start
+!
+! A datetime is always in UTC, as the times of weather data are. The calendar is today's (the Gregorian one) for all years, 1 to 9999.
+!
+! Not every datetime exists: is_valid() tells. Using one that does not stops the program with exit code 1, after a line that says why.
+
+module dates
+  const string[7] :: days_of_week = ["Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday"]    ! from day 0 on
+
+  public struct datetime
+    int :: year
+    int :: month
+    int :: day
+    int :: hour = 0
+    int :: minute = 0
+    int :: second = 0
+
+    ! Is there such a date and time?
+    function is_valid(self) -> logical
+      if self.year < 1 or self.year > 9999 or self.month < 1 or self.month > 12 then
+        return false
+      end if
+      if self.day < 1 or self.day > days_in(self.year, self.month) then
+        return false
+      end if
+      return self.hour >= 0 and self.hour < 24 and self.minute >= 0 and self.minute < 60 and self.second >= 0 and self.second < 60
+    end function
+
+    ! The time so many hours later, or earlier when h is negative, to the nearest second.
+    function plus_hours(self, real :: h) -> datetime
+      int :: total = seconds_of(self)
+      if not (abs(h) < 1.0e8) then                ! also nan()
+        call fail("cannot add " + text(h) + " hours to " + self.text())
+      end if
+      total = total + nint(h * 3600.0)
+      if total < seconds_of(datetime(1, 1, 1)) or total > seconds_of(datetime(9999, 12, 31, 23, 59, 59)) then
+        call fail(self.text() + " plus " + text(h) + " hours is not in the years 1 to 9999")
+      end if
+      return from_seconds(total)
+    end function
+
+    function hours_since(self, datetime :: start) -> real
+      return (seconds_of(self) - seconds_of(start)) / 3600.0
+    end function
+
+    ! The name of the day, in English.
+    function weekday(self) -> string
+      return days_of_week[modulo(seconds_of(self) / 86400, 7) + 1]
+    end function
+
+    ! Such as 2026-12-30 15:00 UTC, with the seconds only when there are any.
+    function text(self) -> string
+      call must_exist(self)
+      return written(self) + " UTC"
+    end function
+  end struct
+
+  subroutine fail(string :: why)
+    println("dates: " + why)
+    stop 1
+  end subroutine
+
+  subroutine must_exist(datetime :: t)
+    if not t.is_valid() then
+      call fail("there is no " + written(t))
+    end if
+  end subroutine
+
+  function written(datetime :: t) -> string
+    string :: s = padded(t.year, 4) + "-" + padded(t.month, 2) + "-" + padded(t.day, 2) + " " + padded(t.hour, 2) + ":" + padded(t.minute, 2)
+    if t.second /= 0 then
+      s = s + ":" + padded(t.second, 2)
+    end if
+    return s
+  end function
+
+  function padded(int :: n, int :: digits) -> string
+    string :: s = text(n)
+    return repeat("0", max(digits - len(s), 0)) + s
+  end function
+
+  function days_in(int :: year, int :: month) -> int
+    if month == 2 then
+      if modulo(year, 4) == 0 and modulo(year, 100) /= 0 or modulo(year, 400) == 0 then
+        return 29
+      end if
+      return 28
+    else if month == 4 or month == 6 or month == 9 or month == 11 then
+      return 30
+    end if
+    return 31
+  end function
+
+  ! Seconds since 1 March of the year 0. A year that starts in March has its leap day at the end, so that the months before it always
+  ! begin on the same days: (153 * month + 2) / 5, where March is month 0.
+  function seconds_of(datetime :: t) -> int
+    int :: y = t.year
+    int :: m = t.month - 3
+    call must_exist(t)
+    if m < 0 then
+      m = m + 12
+      y = y - 1
+    end if
+    int :: days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + t.day - 1
+    return 86400 * days + 3600 * t.hour + 60 * t.minute + t.second
+  end function
+
+  function from_seconds(int :: total) -> datetime
+    int :: day = total / 86400
+    int :: rest = modulo(total, 86400)
+    int :: cycle_no = day / 146097               ! 400 years
+    int :: d = modulo(day, 146097)
+    int :: y = (d - d / 1460 + d / 36524 - d / 146096) / 365
+    d = d - (365 * y + y / 4 - y / 100)
+    int :: m = (5 * d + 2) / 153
+    d = d - (153 * m + 2) / 5 + 1
+    y = y + 400 * cycle_no
+    m = m + 3
+    if m > 12 then
+      m = m - 12
+      y = y + 1
+    end if
+    return datetime(y, m, d, rest / 3600, modulo(rest, 3600) / 60, modulo(rest, 60))
+  end function
+end module
