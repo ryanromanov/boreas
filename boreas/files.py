@@ -42,8 +42,12 @@ class Files:
         ours = name + ".bor" in shipped()
         text = None if ours and self.path and os.path.basename(self.path) == name + ".bor" else self.beside(name)
         if ours and (text is None or isinstance(text, str) and only_a_program(text, name)):
-            text = read_text(os.path.join(SHIPPED, name + ".bor"))
+            text = shipped_text(name)
         return text
+
+    def is_shipped(self, name):
+        """Is the module `name`, for the program, the one that comes with Boreas?"""
+        return name + ".bor" in shipped() and self.text(name) == shipped_text(name)
 
     def beside(self, name):
         if self.folder is None:
@@ -76,6 +80,9 @@ class Files:
                     if isinstance(text, str):
                         found.append((name + ".bor", text))
                         work.append(text)
+                        if name + ".bor" in shipped() and not self.is_shipped(name):       # what another one that comes with Boreas uses
+                            found.append((name + ".bor", shipped_text(name)))
+                            work.append(shipped_text(name))
         return sorted(found)
 
     def load(self, need_program=True):
@@ -85,17 +92,20 @@ class Files:
             self.without_program(unit, need_program)
         own = set(unit.modules)
         unit.missing = {}
+        ours = set()                                            # the files that come with Boreas
         work = [(u, u.line, None) for u in uses_in(unit)]       # (use, the line of the program's file that leads to it, its file)
         while work:
             u, via, home = work.pop(0)
-            name = u.module
+            name = file = u.module
+            if home in ours and name + ".bor" in shipped() and (name in own or not self.is_shipped(name)):
+                name = u.module = "boreas_" + name                 # the program has its own `dates`, and the plot module still needs ours
             if name in own:
                 if home is not None:
                     self.clash(u, name, home, unit)
                 continue
             if name in unit.modules:
                 continue
-            text = self.text(name)
+            text = self.text(name) if name == file else shipped_text(file)
             if text is None:
                 if self.folder is not None:
                     unit.missing[name] = self.nowhere(name)
@@ -105,10 +115,13 @@ class Files:
             self.names.append(name + ".bor")
             self.via.append(via)
             other = P.parse(text, len(self.names) * FILE_LINES, need_program=False)
-            problem = not_one_module(other, name, name + ".bor")
+            problem = not_one_module(other, file, name + ".bor")
             if problem:
                 raise LangError(f"line {u.line}: {problem[1]}")
-            unit.modules[name] = other.modules[name]
+            unit.modules[name] = other.modules[file]
+            unit.modules[name].name = name
+            if name != file or self.is_shipped(name):
+                ours.add(name + ".bor")
             work += [(x, via, name + ".bor") for x in uses_in(other)]
         unit.files = self.names
         return unit
@@ -164,6 +177,10 @@ class Files:
         new = LangError(self.shown(str(err)))
         new.col, new.length = err.col, err.length
         return new
+
+
+def shipped_text(name):
+    return read_text(os.path.join(SHIPPED, name + ".bor"))
 
 
 def shipped():

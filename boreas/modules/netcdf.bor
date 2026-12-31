@@ -6,6 +6,7 @@
 !     t = d.grid("Temperature", {"height": 1})              ! real[,]: t[lon, lat], at the first height
 !     v = d.series("Temperature", {"height": 1, "latitude": 3, "longitude": 7})      ! real[]: the values along the dimension that is left
 !     println(d.units("Temperature"))
+!     when = d.times("time")                                ! datetime[], of the module `dates`
 !
 ! It reads the classic format (NetCDF-3, also with 64-bit offsets), not NetCDF-4, which is HDF5 inside. The dimensions of a variable are
 ! named here in Fortran's order, the one that varies fastest first, so `grid` gives an array [lon, lat] where most files say (lat, lon).
@@ -14,6 +15,8 @@
 ! code 1, after a line that says why.
 
 module netcdf
+  use dates: datetime
+
   const int :: as_byte = 1                       ! the types of the format, by its numbers
   const int :: as_char = 2
   const int :: as_short = 3
@@ -81,6 +84,26 @@ module netcdf
     ! All values of a variable that has one dimension (or none, or others of length 1).
     function values(self, string :: name) -> real[]
       return self.series(name, {})
+    end function
+
+    ! The dates and times (UTC) of a variable that counts from one, as in "hours since 2026-12-30".
+    function times(self, string :: name) -> datetime[]
+      allocatable real[] :: x
+      allocatable datetime[] :: when
+      clock_of :: c = clock_from(self, name)
+      int :: i
+      x = self.values(name)
+      allocate when[size(x)]
+      do i = 1, size(x)
+        if not (abs(x[i] * c.hours) < 9.0e7) then     ! about 10000 years; also nan()
+          call no_times(name, "value " + text(i) + " is " + text(x[i]))
+        end if
+        when[i] = c.start.plus_hours(x[i] * c.hours + c.extra)
+        if c.mixed and when[i].hours_since(datetime(1582, 10, 15)) < 0.0 then
+          call no_times(name, "value " + text(i) + " is before 15 October 1582, when today's calendar began")
+        end if
+      end do
+      return when
     end function
 
     ! The values along one dimension; `at` says which place, from 1, to take in each of the others that is longer than 1.
@@ -165,6 +188,147 @@ module netcdf
     println("netcdf: " + why)
     stop 1
   end subroutine
+
+  ! ---- times -------------------------------------------------------------------------------------------------------
+
+  ! How a variable counts time: `hours` for each unit, since `start`.
+  struct clock_of
+    datetime :: start
+    real :: hours
+    real :: extra = 0.0                          ! what `start` is off by, in hours: a zone, or the calendar before 1582
+    logical :: mixed = false                     ! the calendar that has other leap years before 15 October 1582
+  end struct
+
+  subroutine no_times(string :: name, string :: why)
+    call fail("no dates for '" + name + "': " + why + "; values(" + '"' + name + '"' + ") gives the numbers")
+  end subroutine
+
+  function clock_from(dataset :: d, string :: name) -> clock_of
+    string :: units = d.units(name)
+    string :: calendar = lower(trim(d.attribute_of(name, "calendar")))
+    string :: said_so = "its units are " + '"' + units + '"'
+    int :: k = index(lower(units), " since ")
+    if k == 0 then
+      call no_times(name, said_so + ", not a time since a date")
+    end if
+    real? :: hours = hours_in(lower(trim(units[1:k])))
+    if hours == null then
+      call no_times(name, said_so + ", and only days, hours, minutes and seconds always have the same length")
+    end if
+    if not any(["", "standard", "gregorian", "proleptic_gregorian"] == calendar) then
+      call no_times(name, "it uses the calendar " + '"' + calendar + '"' + ", whose dates are not the real ones")
+    end if
+    clock_of? :: found = start_from(units[k + 7:len(units)])
+    if found == null then
+      call no_times(name, said_so + ", with no date that can be read")
+    end if
+    clock_of :: c = need(found)
+    c.hours = need(hours)
+    if not c.start.is_valid() then
+      call no_times(name, said_so + ", and there is no such date")
+    end if
+    c.mixed = calendar /= "proleptic_gregorian"
+    if c.mixed and c.start.hours_since(datetime(1582, 10, 15)) < 0.0 then
+      k = c.start.year                           ! a date of the old calendar, which had a leap year in every century
+      if c.start.month < 3 then
+        k = k - 1
+      end if
+      c.extra = c.extra + real(24 * (k / 100 - k / 400 - 2))
+    end if
+    return c
+  end function
+
+  function hours_in(string :: unit) -> real?
+    if any(["days", "day", "d"] == unit) then
+      return 24.0
+    else if any(["hours", "hour", "hrs", "hr", "h"] == unit) then
+      return 1.0
+    else if any(["minutes", "minute", "mins", "min"] == unit) then
+      return 1.0 / 60.0
+    else if any(["seconds", "second", "secs", "sec", "s"] == unit) then
+      return 1.0 / 3600.0
+    end if
+    return null
+  end function
+
+  ! The date in 2026-12-30, 2026-12-30T06:00:00Z, 1800-1-1 00:00:0.0 or 2026-12-30 06:00 -5:00, and the hours that its zone (and a part
+  ! of a second) adds; null for other text.
+  function start_from(string :: words) -> clock_of?
+    string :: rest = trim(replace(replace(upper(words), "UTC", "Z"), "GMT", "Z"))
+    allocatable int[] :: day
+    allocatable int[] :: time
+    allocatable int[] :: zone
+    real :: part = 0.0
+    real :: sign = 0.0
+    real :: extra = 0.0
+    int :: k
+    do while starts_with(rest, " ")
+      rest = rest[2:len(rest)]
+    end do
+    k = scan_for(rest, " T")
+    day = numbers_in(rest[1:k - 1], "-")
+    rest = rest[min(k + 1, len(rest) + 1):len(rest)]
+    if ends_with(rest, "Z") then
+      rest = rest[1:len(rest) - 1]
+    end if
+    k = scan_for(rest, "+-")
+    if k <= len(rest) then
+      sign = merge(-1.0, 1.0, rest[k] == "+")    ! ahead of UTC: it was earlier there in UTC
+      zone = numbers_in(rest[k + 1:len(rest)], ":")
+      rest = rest[1:k - 1]
+      if size(zone) == 1 and maxval(zone) > 99 then       ! 0530
+        zone = [zone[1] / 100, modulo(zone[1], 100)]
+      end if
+      if size(zone) < 1 or size(zone) > 2 then
+        return null
+      end if
+      extra = sign * zone[1]
+      if size(zone) == 2 then
+        extra = extra + sign * zone[2] / 60.0
+      end if
+    end if
+    rest = replace(rest, " ", "")
+    k = index(rest, ".")
+    if k > 0 then
+      part = to_real("0" + rest[k:len(rest)]) ?? -1.0
+      rest = rest[1:k - 1]
+    end if
+    time = [0, 0, 0]
+    if rest /= "" then
+      time = [numbers_in(rest, ":"), 0, 0]
+    end if
+    if size(day) /= 3 or size(time) < 3 or size(time) > 5 or part < 0.0 then
+      return null
+    end if
+    return clock_of(datetime(day[1], day[2], day[3], time[1], time[2], time[3]), 0.0, extra + part / 3600.0)
+  end function
+
+  ! Where the first of these characters is; past the end when there is none.
+  function scan_for(string :: s, string :: any_of) -> int
+    int :: i
+    do i = 1, len(s)
+      if contains(any_of, s[i]) then
+        return i
+      end if
+    end do
+    return len(s) + 1
+  end function
+
+  ! The whole numbers between the marks; none at all when something else is there.
+  function numbers_in(string :: s, string :: mark) -> int[]
+    allocatable string[] :: words
+    allocatable int[] :: n
+    int :: i
+    words = split(s, mark)
+    n = []
+    do i = 1, size(words)
+      if len(words[i]) == 0 or len(words[i]) > 6 or scan_for(words[i], "+-. ") <= len(words[i]) or to_integer(words[i]) == null then
+        return []
+      end if
+      n = [n, need(to_integer(words[i]))]
+    end do
+    return n
+  end function
 
   ! ---- the header --------------------------------------------------------------------------------------------------
 

@@ -140,7 +140,7 @@ class Finding(unittest.TestCase):
         self.assertIn("no module named 'climate'", str(e.exception))
 
     def test_each_one_checks_clean(self):
-        self.assertEqual(shipped(), {"netcdf.bor", "plot.bor", "plot_outlines.bor", "weather.bor"})
+        self.assertEqual(shipped(), {"dates.bor", "netcdf.bor", "plot.bor", "plot_outlines.bor", "weather.bor"})
         for name in shipped():
             self.assertEqual(self.boreas({}, "check", os.path.join(SHIPPED, name)), (0, "", ""), name)
 

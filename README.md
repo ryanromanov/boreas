@@ -1114,8 +1114,8 @@ listed, and a change in either file is seen the next time.
 
 ### The weather module
 
-Some modules come with Boreas, and `use` finds them from any folder: `weather` and `plot` (below). A module of the same name in
-the program's file or beside it comes first. A program that happens to be called weather.bor does not get in the way. The first
+Some modules come with Boreas, and `use` finds them from any folder: `weather`, `plot`, `dates` and `netcdf` (below). A module of the
+same name in the program's file or beside it comes first. A program that happens to be called weather.bor does not get in the way. The first
 one, `weather`:
 
     program demo
@@ -1210,6 +1210,33 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
 
 `examples/weather_map.bor` is a whole program.
 
+### The dates module
+
+`use dates: datetime` is for dates and times:
+
+    use dates: datetime
+    datetime :: t = datetime(2026, 12, 30, 15)       ! hour, minute and second can be left out
+    println(t.text())                                ! 2026-12-30 15:00 UTC
+    println(t.weekday())                             ! Wednesday
+    t = t.plus_hours(12.0)                           ! 2026-12-31 03:00 UTC
+    println(t.hours_since(datetime(2026, 12, 30)))   ! 27.0
+
+- A `datetime` is always in UTC, as the times of weather data are. There are no time zones.
+- `plus_hours(h)` goes back when `h` is negative. `hours_since(start)` is negative when `t` is the earlier one, so
+  `t.hours_since(start) < 0.0` compares two of them.
+- `is_valid()` tells whether there is such a date: `datetime(2026, 2, 30).is_valid()` is `false`. Using one that does not exist stops
+  the program with exit code 1, after a line that says why: `dates: there is no 2026-02-30 00:00`.
+- The fields are `year`, `month`, `day`, `hour`, `minute` and `second`, whole numbers. The years go from 1 to 9999, all in today's
+  calendar.
+
+A graph takes an array of them, with one value for each:
+
+    call @c.line_over_time("Temperature", times, temperature)
+
+The axis then says `18:00`, with the date below where a new day begins, or only dates when it is long. When you have hours instead of
+times, `c.x_start = t` says that the `x` of `line` are hours after `t`. With `line_over_time` it is the first time of the first line, unless
+you set it before; `x_min`, `x_max` and `x_step` are in hours too.
+
 ### The netcdf module
 
 `use netcdf: dataset, open_dataset` reads NetCDF files, the usual kind of file for weather data on a grid:
@@ -1230,7 +1257,10 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
 - The numbers are `real`, in the units of the file: `d.units(name)`. Missing values are `nan()`, and packed ones (`scale_factor`,
   `add_offset`) are unpacked.
 - `d.names()` are the variables, `d.length(dimension)` is how long a dimension is, and `d.attribute_of(name, which)` is what the file says
-  about a variable, or with the name `""` about itself (`""` when it says nothing). Times are numbers, such as hours since a date.
+  about a variable, or with the name `""` about itself (`""` when it says nothing).
+- `d.times("time")` gives the times as an array of `datetime`, of the `dates` module. The file has them as numbers, such as hours since a
+  date, which `values("time")` gives. Months and years have no fixed length, and some climate models use calendars of their own, such
+  as years of 360 days: `times` stops with a message for these.
 - It reads the classic format, NetCDF-3. A NetCDF-4 file is refused with a message; `nccopy -k classic old.nc new.nc`, of the NetCDF
   tools, turns one into the classic format. Files cannot be written.
 
