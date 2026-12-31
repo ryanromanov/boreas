@@ -6,6 +6,7 @@
 !     c.y_label = "Temperature (&deg;C)"
 !     call @c.line("Temperature", hours, temps)
 !     call c.save("norman.svg")
+! With dates and times (UTC) below: call @c.line_over_time("Temperature", times, temps), where times is a datetime[] of the module `dates`.
 !
 ! Values on a grid, where v[i, j] belongs to the place x[i], y[j]:
 !     grid_map :: m
@@ -88,6 +89,7 @@ module plot
     real? :: x_step                              ! between two numbers of the axis: 6.0 suits hours
     real? :: y_step
     allocatable series[] :: lines
+    datetime? :: counted_from                    ! what the hours of line_over_time are after
 
     ! One more line, through the points (x[1], y[1]), (x[2], y[2]) and so on.
     subroutine line(inout self, string :: name, real[] :: x, real[] :: y)
@@ -101,6 +103,27 @@ module plot
         call fail("a chart can have " + text(most) + " lines; draw '" + name + "' in another one")
       end if
       @self.lines = [self.lines, series(name, x, y)]
+    end subroutine
+
+    ! One more line, through the values y[1] at the time times[1], and so on. The axis shows times and dates.
+    subroutine line_over_time(inout self, string :: name, datetime[] :: times, real[] :: y)
+      if size(times) /= size(y) then
+        call fail("line '" + name + "' has " + text(size(times)) + " times and " + text(size(y)) + " y values")
+      end if
+      if size(times) == 0 then
+        call @self.line(name, [], [])
+        return
+      end if
+      if not present(self.x_start) then
+        if allocated(self.lines) then
+          call fail("line '" + name + "' has times, but the x of the lines before it are numbers; set x_start to the time at 0")
+        end if
+        @self.x_start = times[1]
+      end if
+      if not present(self.counted_from) then
+        @self.counted_from = self.x_start
+      end if
+      call @self.line(name, [times[i].hours_since(need(self.counted_from)) do i = 1, size(times)], y)
     end subroutine
 
     subroutine save(self, string :: path)
@@ -119,6 +142,13 @@ module plot
       end if
       if not allocated(self.lines) then
         call fail("the chart has no lines")
+      end if
+      if present(self.counted_from) then
+        if not present(self.x_start) then
+          call fail("x_start was taken away after line_over_time")
+        else if need(self.x_start).hours_since(need(self.counted_from)) /= 0.0 then
+          call fail("x_start was changed after line_over_time: set it before the first line")
+        end if
       end if
       call scale(self.lines, true, self.x_min, self.x_max, self.x_step, self.x_start, self.width / 90, @across)
       call scale(self.lines, false, self.y_min, self.y_max, self.y_step, null, self.height / 70, @up)

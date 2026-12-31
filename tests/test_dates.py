@@ -152,6 +152,25 @@ class Axis(Case):
         self.assertEqual((code, out, err), (0, "", ""))
         self.assertEqual([t.text for t in pictures["a.svg"].iter(SVG + "text") if t.get("text-anchor") == "middle"], ["00:00", "Dec 30, 2026", "12:00", "00:00", "Dec 31", "12:00"])
 
+    TIMES = "allocatable datetime[] :: t\nt = [datetime(2026, 12, 30, 15), datetime(2026, 12, 30, 21), datetime(2026, 12, 31, 3)]\nchart :: c\n"
+
+    def test_line_over_time(self):
+        """The same picture as from hours after the first time, also for a second line that begins earlier."""
+        code, out, err, pictures = self.boreas({"main.bor": program(
+            self.TIMES + 'call @c.line_over_time("a", t, [1.0, 2.0, 3.0])\ncall @c.line_over_time("b", [datetime(2026, 12, 30, 9), t[3]], [2.0, 1.0])\ncall c.save("a.svg")\n'
+            'chart :: h\nh.x_start = t[1]\ncall @h.line("a", [0.0, 6.0, 12.0], [1.0, 2.0, 3.0])\ncall @h.line("b", [-6.0, 12.0], [2.0, 1.0])\ncall h.save("b.svg")')})
+        self.assertEqual((code, out, err), (0, "", ""))
+        self.assertEqual(*(ET.tostring(p) for p in pictures.values()))
+        self.assertIn("b: 2026-12-30 09:00 UTC, 2", [t.text for t in pictures["a.svg"].iter(SVG + "title")])
+
+    def test_line_over_time_mistakes(self):
+        v = "[1.0, 2.0, 3.0]"
+        self.each([('call @c.line_over_time("a", t, [1.0])', "plot: line 'a' has 3 times and 1 y values"),
+                   (f'call @c.line("n", {v}, {v})\ncall @c.line_over_time("a", t, {v})', "plot: line 'a' has times, but the x of the lines before it are numbers; set x_start to the time at 0"),
+                   (f'call @c.line_over_time("a", t, {v})\nc.x_start = t[2]\ncall c.save("a.svg")', "plot: x_start was changed after line_over_time: set it before the first line"),
+                   (f'call @c.line_over_time("a", t, {v})\nc.x_start = null\ncall c.save("a.svg")', "plot: x_start was taken away after line_over_time"),
+                   ("t = []\ncall @c.line_over_time(\"a\", t, [])\ncall c.save(\"a.svg\")", "plot: the chart has no points")], before=self.TIMES)
+
 
 if __name__ == "__main__":
     unittest.main()

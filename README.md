@@ -1229,13 +1229,13 @@ A `grid_map` shows values on a grid, where `v[i, j]` belongs to the place `x[i]`
 - The fields are `year`, `month`, `day`, `hour`, `minute` and `second`, whole numbers. The years go from 1 to 9999, all in today's
   calendar.
 
-A graph can have times on its axis: with `c.x_start = t`, the `x` of its lines are hours after `t`. The program below has the times of
-its points in an array `times`:
+A graph takes an array of them, with one value for each:
 
-    c.x_start = times[1]
-    call @c.line("Temperature", [times[i].hours_since(times[1]) do i = 1, size(times)], temperature)
+    call @c.line_over_time("Temperature", times, temperature)
 
-The axis then says `18:00`, with the date below where a new day begins, or only dates when it is long.
+The axis then says `18:00`, with the date below where a new day begins, or only dates when it is long. When you have hours instead of
+times, `c.x_start = t` says that the `x` of `line` are hours after `t`. With `line_over_time` it is the first time of the first line, unless
+you set it before; `x_min`, `x_max` and `x_step` are in hours too.
 
 ### The netcdf module
 
