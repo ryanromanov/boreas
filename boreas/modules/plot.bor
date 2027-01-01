@@ -1041,6 +1041,7 @@ module plot
     real :: lo
     real :: hi
     real :: by
+    real :: wide
     int :: i
     int :: k
     said.x = []
@@ -1060,8 +1061,10 @@ module plot
       end if
     end do
     do i = 1, size(said.words)                        ! last, so that no line runs through them
-      writeln(f, "<text x='" + place(said.x[i]) + "' y='" + place(said.y[i] + 3.5) + "' font-size='10' text-anchor='middle' fill='" + ink + &
-        "' stroke='#ffffff' stroke-width='3' stroke-linejoin='round' paint-order='stroke'>" + said.words[i] + "</text>")
+      wide = 6.0 * len(said.words[i]) + 4.0
+      ! A patch behind it, not an outline of the letters: that takes paint-order, which some programs that show SVG files do not know.
+      writeln(f, "<rect x='" + place(said.x[i] - wide / 2.0) + "' y='" + place(said.y[i] - 6.0) + "' width='" + place(wide) + "' height='12' rx='4' fill='#ffffff'/>" + &
+        "<text x='" + place(said.x[i]) + "' y='" + place(said.y[i] + 3.5) + "' font-size='10' text-anchor='middle' fill='" + ink + "'>" + said.words[i] + "</text>")
     end do
   end subroutine
 

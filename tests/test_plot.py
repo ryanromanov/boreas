@@ -211,6 +211,22 @@ end do
         self.assertEqual(len(rings(lines[2].get("d"))), 4)       # 150 only shows in the corners: four open lines
         self.assertIn("50", self.words(svg, font_size="10"))
 
+    def test_the_numbers_on_contours(self):
+        """Each is there once, in front of a white patch: some programs that show SVG files do not know paint-order, and would hide the number."""
+        svg = self.draw('call @c.contours("a", x, y, v, 50.0)', "x[i] ** 2 + y[j] ** 2")
+        everything = list(svg.iter())
+        numbers = [t for t in everything if t.tag == SVG + "text" and t.get("font-size") == "10"]
+        self.assertGreater(len(numbers), 1)
+        self.assertEqual(len({(t.get("x"), t.get("y")) for t in numbers}), len(numbers))
+        for t in numbers:
+            self.assertEqual((t.get("stroke"), t.get("paint-order")), (None, None))
+            patch = everything[everything.index(t) - 1]
+            x, y, w, h = (float(patch.get(k)) for k in ("x", "y", "width", "height"))
+            self.assertEqual((patch.tag, patch.get("fill")), (SVG + "rect", "#ffffff"))
+            self.assertAlmostEqual(x + w / 2, float(t.get("x")), delta=0.11)
+            self.assertGreater(w, 5.6 * len(t.text))
+            self.assertTrue(y < float(t.get("y")) - 8 and float(t.get("y")) < y + h)
+
     def test_contours_run_along_the_colors(self):
         both = 'c.color_step = 5.0\ncall @c.colors("a", x, y, v)\ncall @c.contours("a", x, y, v, 5.0)'
         svg = self.draw(both, "10.0 * sin(x[i]) * cos(y[j])")    # full of saddles
