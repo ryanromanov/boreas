@@ -75,6 +75,7 @@ module plot
     end function
   end struct
 
+  ! A graph with lines. Set the fields you need, add the lines, then save it.
   public struct chart
     string :: title = ""
     string :: x_label = ""
@@ -126,6 +127,7 @@ module plot
       call @self.line(name, [times[i].hours_since(need(self.counted_from)) do i = 1, size(times)], y)
     end subroutine
 
+    ! Draws the graph and writes it to an SVG file, which every web browser shows.
     subroutine save(self, string :: path)
       axis :: across
       axis :: up
@@ -279,6 +281,7 @@ module plot
     end function
   end struct
 
+  ! A map, or another picture, of values on a grid. Set the fields you need, add colors, contours or barbs, then save it.
   public struct grid_map
     string :: title = ""
     string :: x_label = ""
@@ -339,6 +342,7 @@ module plot
       @self.winds = [wind(x, y, u, v)]
     end subroutine
 
+    ! Draws the map and writes it to an SVG file, which every web browser shows.
     subroutine save(self, string :: path)
       allocatable layer[] :: all
       axis :: across

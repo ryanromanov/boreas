@@ -12,13 +12,13 @@ FUNCTION, VARIABLE, MODULE, KEYWORD, STRUCT, TYPE = 3, 6, 9, 14, 22, 25
 STRING_RE = re.compile(r'"[^"\n]*"?|\'[^\'\n]*\'?')
 PROCEDURE_RE = re.compile(r"(?:(?:public|private)\s+)?(function|subroutine)\s+([A-Za-z_]\w*)\s*(\(.*)?$", re.I)
 END_RE = re.compile(r"end\s+(function|subroutine|program)\b", re.I)
-BLOCK_RE = re.compile(r"(?:(?:public|private)\s+)?(struct|module)\s+([A-Za-z_]\w*)\s*$", re.I)
+BLOCK_RE = re.compile(r"(?:(?:public|private)\s+)?(struct|module|interface)\s+([A-Za-z_]\w*)\s*(?:\bis\s.*)?$", re.I)
 PROGRAM_RE = re.compile(r"program\b", re.I)
 DECL_RE = re.compile(r"(?:\b(?:in|out|inout)\s+)?([A-Za-z_]\w*\??(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?(?:\s*,\s*allocatable)?)\s*::\s*([A-Za-z_]\w*)", re.I)
 
 
 # the value before a dot: `p.`, `s.to.`, `pts[i].` (and the old `pts(i).`)
-CHAIN_RE = re.compile(r"([A-Za-z_]\w*(?:\([^()]*\)|\[[^\[\]]*\])?(?:\.[A-Za-z_]\w*(?:\([^()]*\)|\[[^\[\]]*\])?)*)\.$")
+CHAIN_RE = re.compile(r"([A-Za-z_]\w*(?:\([^()]*\)|\[[^\[\]]*\])*(?:\.[A-Za-z_]\w*(?:\([^()]*\)|\[[^\[\]]*\])*)*)\.$")
 
 
 def code_part(line):
@@ -70,16 +70,23 @@ def declarations(lines):
     """The names the lines declare, as [(name, kind, detail, scope, row)], and the fields of each
     struct, as {struct name: [(field, type, row)]}. `scope` is the index of the line that starts the
     enclosing procedure or program, or None for top-level names; `row` is the index of the line
-    that declares the name."""
-    found, structs, scope, struct = [], {}, None, None
+    that declares the name. The functions of a struct are not among the names (see `methods`), but
+    what they declare is, and `self`."""
+    found, structs, scope, struct, owner = [], {}, None, None, None
     for i, raw in enumerate(lines):
         line = code_part(raw).strip()
         if struct is not None:            # fields are reached through a struct value
-            if re.match(r"end\s+struct\b", line, re.I):
-                struct = None
-            else:
+            if re.match(r"end\s+(struct|interface)\b", line, re.I):
+                struct = scope = None
+                continue
+            if m := PROCEDURE_RE.match(line):
+                scope = i
+                found.append(("self", VARIABLE, owner, scope, i))
+                found.extend((name, kind, t, scope, i) for name, kind, t in parameters(m.group(3) or ""))
+                continue
+            if scope is None:
                 struct.extend((name, t, i) for t, name in DECL_RE.findall(line))
-            continue
+                continue
         if END_RE.match(line):
             scope = None
             continue
@@ -93,14 +100,28 @@ def declarations(lines):
             scope = i
             continue
         if m := BLOCK_RE.match(line):
-            is_struct = m.group(1).lower() == "struct"
+            is_struct = m.group(1).lower() != "module"
             found.append((m.group(2), STRUCT if is_struct else MODULE, m.group(1).lower(), None, i))
             if is_struct:
-                struct = structs.setdefault(m.group(2).lower(), [])
+                struct, owner, scope = structs.setdefault(m.group(2).lower(), []), m.group(2), None
             continue
         for t, name in DECL_RE.findall(line):
             found.append((name, VARIABLE, t, scope, i))
     return found, structs
+
+
+def methods(lines):
+    """The functions of each struct and interface, as {struct name: [(function, row)]}."""
+    found, struct = {}, None
+    for i, raw in enumerate(lines):
+        line = code_part(raw).strip()
+        if re.match(r"end\s+(struct|interface)\b", line, re.I):
+            struct = None
+        elif (m := BLOCK_RE.match(line)) and m.group(1).lower() != "module":
+            struct = found.setdefault(m.group(2).lower(), [])
+        elif struct is not None and (m := PROCEDURE_RE.match(line)):
+            struct.append((m.group(2), i))
+    return found
 
 
 def base_type(t):
@@ -130,7 +151,7 @@ def enclosing_scope(lines, row):
     """The index of the line that starts the procedure or program around `row`, if any."""
     for i in range(min(row, len(lines) - 1), -1, -1):
         line = code_part(lines[i]).strip()
-        if END_RE.match(line) and i < row:
+        if (END_RE.match(line) or re.match(r"end\s+(struct|interface|module)\b", line, re.I)) and i < row:
             return None
         if PROCEDURE_RE.match(line) or PROGRAM_RE.match(line):
             return i

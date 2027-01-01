@@ -48,6 +48,7 @@ module netcdf
     allocatable attribute[] :: list              ! the attributes read last
   end struct
 
+  ! What is in a NetCDF file; open_dataset gives one.
   public struct dataset
     string :: path
     allocatable string[] :: dim_names
@@ -77,6 +78,7 @@ module netcdf
       return said(self.variables[place_of(self, name)].attributes, which)
     end function
 
+    ! The unit of a variable, as the file writes it, such as "K"; "" when it does not say.
     function units(self, string :: name) -> string
       return self.attribute_of(name, "units")
     end function
@@ -332,6 +334,7 @@ module netcdf
 
   ! ---- the header --------------------------------------------------------------------------------------------------
 
+  ! Opens a NetCDF file and reads what is in it. The values are read when they are asked for.
   public function open_dataset(string :: path) -> dataset
     dataset :: d
     cursor :: c
