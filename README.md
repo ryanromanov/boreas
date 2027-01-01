@@ -1414,11 +1414,19 @@ and a line continued after `&` keeps how far it was indented past the statement'
 Speaks the Language Server Protocol on stdin/stdout. It reports the errors and warnings `boreas check`
 finds as diagnostics when a document is opened or changed, and suggests completions:
 keywords, types, built-ins, the names declared in the file, and struct fields after `.`.
-It also answers go to definition (a name's declaration in the file, including struct fields
-and imported module names) and hover (the declaration, or "built-in function"), and formats
+It also answers go to definition (a name's declaration, including struct fields and functions, and names that a `use`
+brings from another file) and hover (the declaration with its help, or "built-in function"), and formats
 a document the way `boreas fmt` does, with the indent width and tabs or spaces the editor sends.
 A mistake in another file of the program is shown at the `use` that leads to it, also when that file is open and not saved yet.
-Completion, go to definition and hover look in the document itself only.
+The help that hover shows is the comment right above a function, struct or module, or beside a field or variable; indented lines in it are
+shown as code:
+
+```
+! The price with tax, in dollars.
+function with_tax(real :: price) -> real
+```
+
+Completion looks in the document itself only.
 Point any editor with LSP support at that command for `.bor` files.
 [Graupel](https://github.com/ryanromanov/graupel), a Mac editor, finds it by itself;
 `editors/graupel` has its Run, Check and Convert scripts.

@@ -49,6 +49,10 @@ class Files:
         """Is the module `name`, for the program, the one that comes with Boreas?"""
         return name + ".bor" in shipped() and self.text(name) == shipped_text(name)
 
+    def where(self, name):
+        """The path of the file `name`.bor that the program uses, if there is one."""
+        return shipped_path(name) if self.is_shipped(name) else os.path.join(self.folder, name + ".bor")
+
     def beside(self, name):
         if self.folder is None:
             return None
@@ -179,8 +183,12 @@ class Files:
         return new
 
 
+def shipped_path(name):
+    return os.path.join(SHIPPED, name + ".bor")
+
+
 def shipped_text(name):
-    return read_text(os.path.join(SHIPPED, name + ".bor"))
+    return read_text(shipped_path(name))
 
 
 def shipped():

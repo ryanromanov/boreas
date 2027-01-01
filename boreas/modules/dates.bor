@@ -13,6 +13,7 @@
 module dates
   const string[7] :: days_of_week = ["Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday"]    ! from day 0 on
 
+  ! A date and a time of day, always in UTC. The hour, minute and second can be left out.
   public struct datetime
     int :: year
     int :: month
@@ -45,6 +46,7 @@ module dates
       return from_seconds(total)
     end function
 
+    ! The hours from `start` to this time; negative when this one is earlier.
     function hours_since(self, datetime :: start) -> real
       return (seconds_of(self) - seconds_of(start)) / 3600.0
     end function

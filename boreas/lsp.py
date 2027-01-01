@@ -150,8 +150,8 @@ class Server:
             except (KeyError, TypeError):
                 return self.error(id, INVALID_PARAMS, "position and textDocument are required")
             src = self.docs.get(uri, "")
-            self.reply(id, definition(src, uri, pos["line"], pos["character"]) if method == "textDocument/definition"
-                       else hover(src, pos["line"], pos["character"]))
+            where = pos["line"], pos["character"], path_of(uri), self.read
+            self.reply(id, definition(src, uri, *where) if method == "textDocument/definition" else hover(src, *where))
         elif method == "textDocument/formatting":
             from .formatter import formatting_edits
             try:
